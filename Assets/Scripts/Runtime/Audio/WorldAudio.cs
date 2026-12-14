@@ -46,7 +46,6 @@ namespace NoHesi.Audio
         float[] droneTargetGain;
         int[] nearestIndex;
         float[] nearestDist;
-        bool[] vehicleInNearest;
         float whooshCooldown, hornCooldown;
         NoiseRng rng = new NoiseRng(99);
         bool built;
@@ -89,7 +88,6 @@ namespace NoHesi.Audio
             droneTargetGain = new float[n];
             nearestIndex = new int[n];
             nearestDist = new float[n];
-            vehicleInNearest = new bool[256];
             var droneClip = ProceduralAudio.VehicleDrone();
             for (int i = 0; i < n; i++)
             {
