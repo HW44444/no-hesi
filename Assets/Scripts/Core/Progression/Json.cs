@@ -350,7 +350,8 @@ namespace NoHesi.Core
             }
             string text = p.s.Substring(start, p.i - start);
             if (isInt && long.TryParse(text, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out long l)) return JsonNode.Of(l);
-            if (!double.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out double d)) throw new JsonParseException("Bad number", start);
+            if (!double.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out double d) || double.IsInfinity(d) || double.IsNaN(d))
+                throw new JsonParseException("Number out of range", start);
             var n = JsonNode.Of(d);
             n.IsInteger = false;
             return n;

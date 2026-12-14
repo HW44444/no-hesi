@@ -46,6 +46,7 @@ namespace NoHesi.Tests.Progression
         public static float TimeToLean(BikeSpec spec, float targetDeg, float speedMs)
         {
             var sim = new LeanResponseSimulator(spec, new LeanModel(spec));
+            var cfg = sim.Config; cfg.Dt = 0.001f; sim.Config = cfg;   // 1 ms so a 10 % difference is resolvable
             sim.Reset(speedMs);
             while (sim.Time < 5f)
             {

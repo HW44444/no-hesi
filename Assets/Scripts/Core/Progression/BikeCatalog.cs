@@ -157,7 +157,7 @@ namespace NoHesi.Core
                 massKg = 190f, riderMassKg = 75f, wheelbaseM = 1.42f, cgHeightM = 0.60f, wheelRadiusM = 0.31f,
                 frontWheelMassKg = 10f, rearWheelMassKg = 13f, seatHeightM = 0.81f,
                 peakPowerHp = 72f, peakTorqueNm = 64f, idleRpm = 1250f, redlineRpm = 11000f, engineBrakingNm = 14f, engineInertia = 0.06f,
-                torqueCurve = new Curve((1500f, 0.60f), (3500f, 0.78f), (5500f, 0.92f), (7000f, 1.0f), (8500f, 0.95f), (9500f, 0.84f), (11000f, 0.70f)),
+                torqueCurve = new Curve((1500f, 0.60f), (3500f, 0.78f), (5500f, 0.92f), (7000f, 1.0f), (8500f, 0.92f), (9500f, 0.845f), (11000f, 0.70f)),
                 primaryRatio = 1.9f, gearRatios = new[] { 2.85f, 2.00f, 1.55f, 1.30f, 1.15f, 1.04f }, finalDriveRatio = 2.75f,
                 drivelineEfficiency = 0.9f, shiftTimeS = 0.13f, quickshifter = 0f,
                 dragCdA = 0.42f, dragCdAUpright = 0.56f, rollingResistance = 0.015f, liftCoefficient = 0.025f,

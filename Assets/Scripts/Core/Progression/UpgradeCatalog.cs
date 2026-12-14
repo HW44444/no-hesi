@@ -39,7 +39,8 @@ namespace NoHesi.Core
             public float[] SuspensionSpringGain = { 0.10f, 0.20f, 0.30f };
             public float[] SuspensionDamperGain = { 0.15f, 0.30f, 0.45f };
             public float[] SuspensionTravelGain = { 0.0f, 0.04f, 0.08f };
-            public float[] SuspensionLeanResponseGain = { 0.05f, 0.10f, 0.15f };
+            /// <summary>τ_lean −5/−10/−15 %: in the lean model the roll-rate cap is the lever, so the lean rate is raised by this fraction.</summary>
+            public float[] SuspensionLeanRateGain = { 0.05f, 0.10f, 0.15f };
 
             // Brakes
             public float[] BrakeTorqueGain = { 0.10f, 0.20f, 0.30f };
@@ -52,9 +53,10 @@ namespace NoHesi.Core
             public float[] TireWarmupReduction = { 0.10f, 0.20f, 0.35f };
 
             // Handling
-            public float[] HandlingLeanRateGain = { 0.03f, 0.08f, 0.20f };
+            /// <summary>Race geometry (tier 3) must make the 45° lean response at least 10 % quicker (design scenario 5); +35 % roll-rate cap does that in the lean model.</summary>
+            public float[] HandlingLeanRateGain = { 0.04f, 0.10f, 0.35f };
             public float[] HandlingSteerResponseGain = { 0.02f, 0.05f, 0.10f };
-            public float[] HandlingCountersteerGain = { 0.03f, 0.06f, 0.12f };
+            public float[] HandlingCountersteerGain = { 0.03f, 0.06f, 0.10f };
             public float[] HandlingDampingGain = { 0.15f, 0.15f, 0.15f };
             public float[] HandlingSelfRightingGain = { 0.0f, 0.0f, 0.10f };
             public float[] HandlingMassReductionKg = { 0f, 2.5f, 5f };
@@ -104,7 +106,7 @@ namespace NoHesi.Core
                     if (tier == 2) return $"Quickshifter: {s.EcuQuickshifterShiftTimeS * 1000f:0} ms clutchless shifts";
                     return $"+{s.EcuTier3RedlineHeadroomRpm:0} rpm limiter headroom, softer engine braking";
                 case UpgradeCategory.Suspension:
-                    return $"+{Pct(s.SuspensionSpringGain[i])} spring, +{Pct(s.SuspensionDamperGain[i])} damping, {Pct(s.SuspensionLeanResponseGain[i])} quicker lean";
+                    return $"+{Pct(s.SuspensionSpringGain[i])} spring, +{Pct(s.SuspensionDamperGain[i])} damping, {Pct(s.SuspensionLeanRateGain[i])} quicker lean";
                 case UpgradeCategory.Brakes:
                     return $"+{Pct(s.BrakeTorqueGain[i])} brake torque, stronger ABS";
                 case UpgradeCategory.Tires:
@@ -217,7 +219,7 @@ namespace NoHesi.Core
             s.frontDamperNs *= damper; s.rearDamperNs *= damper;
             float travel = 1f + current.SuspensionTravelGain[i];
             s.frontTravelM *= travel; s.rearTravelM *= travel;
-            s.leanResponse *= 1f + current.SuspensionLeanResponseGain[i];
+            s.leanRateDegPerS *= 1f + current.SuspensionLeanRateGain[i];
         }
 
         static void ApplyBrakes(BikeSpec s, int level)
