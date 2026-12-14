@@ -1,0 +1,123 @@
+namespace NoHesi.Core
+{
+    /// <summary>
+    /// Centre-of-mass position and axle loads. The bike's local frame has its origin on the ground
+    /// at mid-wheelbase: x right, y up, z forward. The rider offset supplied by the wheelie/crash
+    /// systems (through MotorcycleController.ApplyRiderOffset) moves the combined centre of mass
+    /// directly (1:1, metres). Loads are the quasi-static front/rear normal forces on flat ground
+    /// including longitudinal load transfer; they feed the tyre model and the telemetry predictions.
+    /// </summary>
+    public sealed class WeightTransferModel
+    {
+        public struct Settings
+        {
+            /// <summary>Speed (m/s) where the rider starts to tuck automatically.</summary>
+            public float AutoTuckStartMs;
+            /// <summary>Speed (m/s) where the rider is fully tucked automatically.</summary>
+            public float AutoTuckFullMs;
+            /// <summary>How much of the rider-weight-back input counts as a tuck (0..1).</summary>
+            public float WeightBackTuckFraction;
+            /// <summary>Fraction of the rider's lateral hang-off applied to the CoM when leaned (0.15 per design).</summary>
+            public float HangOffFraction;
+
+            public static Settings Default => new Settings
+            {
+                AutoTuckStartMs = 40f,
+                AutoTuckFullMs = 55f,
+                WeightBackTuckFraction = 1f,
+                HangOffFraction = 0.15f,
+            };
+        }
+
+        public struct Input
+        {
+            /// <summary>Longitudinal acceleration of the bike, m/s², + forward.</summary>
+            public float LongitudinalAccel;
+            /// <summary>Lateral acceleration, m/s², + right (informational; does not change the axle split).</summary>
+            public float LateralAccel;
+            public float SpeedMs;
+            public float FrontBrake, RearBrake;
+            /// <summary>Rider weight input -1 back .. +1 forward (drives aero tuck only; the CoM shift comes through RiderOffset).</summary>
+            public float RiderWeight;
+            /// <summary>Displacement of the combined CoM commanded by the rider position systems.</summary>
+            public PhysicsVec3 RiderOffset;
+            /// <summary>Current lean angle (deg, + right) for the lateral hang-off term.</summary>
+            public float LeanDeg;
+            /// <summary>Lateral CoM shift from the lean model (m, + right); added to the hang-off term when non-zero.</summary>
+            public float LateralShiftM;
+        }
+
+        public struct Output
+        {
+            /// <summary>Centre of mass in the bike's local frame (origin on the ground at mid-wheelbase).</summary>
+            public PhysicsVec3 CenterOfMass;
+            public float FrontLoadN, RearLoadN;
+            public float StaticFrontN, StaticRearN;
+            /// <summary>Horizontal distance from the rear contact patch to the CoM (m).</summary>
+            public float CgFromRearM;
+            public float CgHeightM;
+            /// <summary>0 upright .. 1 fully tucked.</summary>
+            public float Tuck;
+            public float CdA;
+            /// <summary>Acceleration (m/s²) at which the front wheel unloads completely (wheelie threshold).</summary>
+            public float LiftAccel;
+            /// <summary>Deceleration (m/s², positive) at which the rear wheel unloads completely (stoppie threshold).</summary>
+            public float StoppieDecel;
+        }
+
+        readonly BikeSpec spec;
+        Settings cfg;
+
+        public WeightTransferModel(BikeSpec spec) : this(spec, Settings.Default) { }
+        public WeightTransferModel(BikeSpec spec, Settings settings) { this.spec = spec; cfg = settings; }
+
+        public Settings Config { get => cfg; set => cfg = value; }
+        public BikeSpec Spec => spec;
+
+        public float WeightN => spec.TotalMassKg * MathUtil.Gravity;
+
+        public float TuckFraction(float speedMs, float riderWeight)
+        {
+            float auto = MathUtil.SmoothStep(MathUtil.InverseLerp(cfg.AutoTuckStartMs, cfg.AutoTuckFullMs, MathUtil.Abs(speedMs)));
+            float manual = MathUtil.Clamp01(-riderWeight) * MathUtil.Clamp01(cfg.WeightBackTuckFraction);
+            return MathUtil.Max(auto, manual);
+        }
+
+        public Output Compute(in Input i)
+        {
+            var o = new Output();
+            float wb = MathUtil.Max(0.5f, spec.wheelbaseM);
+            float m = spec.TotalMassKg;
+            float g = MathUtil.Gravity;
+
+            float cgRear = MathUtil.Clamp01(spec.cgRearFraction) * wb + i.RiderOffset.Z;
+            cgRear = MathUtil.Clamp(cgRear, 0.05f * wb, 0.95f * wb);
+            float h = MathUtil.Max(0.2f, spec.cgHeightM + i.RiderOffset.Y);
+
+            float hang = cfg.HangOffFraction * h * MathUtil.Sin(i.LeanDeg * MathUtil.Deg2Rad);
+            float x = i.RiderOffset.X + (MathUtil.Abs(i.LateralShiftM) > 1e-6f ? i.LateralShiftM : hang);
+
+            o.CenterOfMass = new PhysicsVec3(x, h, cgRear - 0.5f * wb);
+            o.CgFromRearM = cgRear;
+            o.CgHeightM = h;
+
+            float weight = m * g;
+            o.StaticFrontN = weight * (cgRear / wb);
+            o.StaticRearN = weight - o.StaticFrontN;
+
+            float transfer = m * i.LongitudinalAccel * h / wb;   // + forward accel moves load to the rear
+            float front = o.StaticFrontN - transfer;
+            float rear = o.StaticRearN + transfer;
+            if (front < 0f) { rear += front; front = 0f; }
+            if (rear < 0f) { front += rear; rear = 0f; }
+            o.FrontLoadN = MathUtil.Clamp(front, 0f, weight);
+            o.RearLoadN = MathUtil.Clamp(rear, 0f, weight);
+
+            o.Tuck = TuckFraction(i.SpeedMs, i.RiderWeight);
+            o.CdA = MathUtil.Lerp(spec.dragCdAUpright, spec.dragCdA, o.Tuck);
+            o.LiftAccel = g * cgRear / h;
+            o.StoppieDecel = g * (wb - cgRear) / h;
+            return o;
+        }
+    }
+}

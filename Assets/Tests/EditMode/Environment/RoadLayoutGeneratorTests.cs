@@ -219,6 +219,37 @@ namespace NoHesi.Tests.Environment
         }
 
         [Test]
+        public void GroundElevationStaysAboveSeaLevelAndBelowCap()
+        {
+            foreach (var seed in new[] { 2, 13, 101, 777 })
+            {
+                var g = new RoadLayoutGenerator(seed);
+                var spline = new RoadSpline(new RoadSplineSettings());
+                float elev = 0f;
+                int hills = 0, dips = 0;
+                for (int i = 0; i < 300; i++)
+                {
+                    var p = g.GetNext(i, 0.5f);
+                    elev += RoadLayoutGenerator.ElevationChange(p);
+                    Assert.GreaterOrEqual(elev, -1e-3f, $"seed {seed} segment {i} ({p.Kind}) takes the road below the start level");
+                    Assert.LessOrEqual(elev, 120f + 1e-3f);
+                    Assert.AreEqual(elev, g.GroundElevationAtEnd, 1e-3f);
+                    spline.AppendSegment(p);
+                    if (p.Kind == RoadSegmentKind.Hill) hills++;
+                    if (p.Kind == RoadSegmentKind.Dip) dips++;
+                }
+                Assert.Greater(hills, 0);
+                Assert.Greater(dips, 0, "dips still occur once there is height to lose");
+                var smp = new RoadSplineSample();
+                for (float d = spline.StartDistance; d <= spline.EndDistance; d += 5f)
+                {
+                    spline.SampleAt(d, ref smp);
+                    Assert.GreaterOrEqual(smp.GroundElevation, -0.6f, $"seed {seed}: integrated ground elevation dips below sea level at {d}");
+                }
+            }
+        }
+
+        [Test]
         public void AllKindsAppearOverLongRoads()
         {
             var seen = new HashSet<RoadSegmentKind>();

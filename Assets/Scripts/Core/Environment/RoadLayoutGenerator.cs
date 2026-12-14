@@ -36,6 +36,10 @@ namespace NoHesi.Core
         public float OverpassHeightMinM = 6f, OverpassHeightMaxM = 10f;
         /// <summary>Tunnels and bridges are limited to this many lanes per direction.</summary>
         public int MaxLanesInTunnelOrBridge = 3;
+        /// <summary>Dips are only generated while the road stays at least this high above the start level (keeps it above the sea plane).</summary>
+        public float MinGroundElevationM = 3f;
+        /// <summary>Hills are only generated while the road stays below this height above the start level.</summary>
+        public float MaxGroundElevationM = 120f;
         public float StraightSpeedHintMs = 50f;
         public float ComfortLeanDeg = 35f;
     }
@@ -56,6 +60,7 @@ namespace NoHesi.Core
         float dropDebt;
         int targetLanes;
         int leftInset;   // closed lanes between the median and the inner edge (grows with Left drops)
+        float groundElevation;   // net height of the road above the start level after the last segment
 
         public RoadLayoutSettings Settings { get; }
         public int Seed => seed;
@@ -80,6 +85,17 @@ namespace NoHesi.Core
             dropDebt = 0f;
             targetLanes = Settings.StartLanes;
             leftInset = 0;
+            groundElevation = 0f;
+        }
+
+        /// <summary>Net ground elevation at the end of the plan (hills add, dips subtract).</summary>
+        public float GroundElevationAtEnd => groundElevation;
+
+        /// <summary>Net elevation change of a hill or dip: length × tan(peak grade) × 0.5 (mean of the smooth bump).</summary>
+        public static float ElevationChange(RoadSegmentPlan p)
+        {
+            if (p.Kind != RoadSegmentKind.Hill && p.Kind != RoadSegmentKind.Dip) return 0f;
+            return p.LengthM * MathUtil.Tan(p.GradeChangeDeg * MathUtil.Deg2Rad) * 0.5f;
         }
 
         /// <summary>Closed lanes currently sitting between the median and the inner edge.</summary>
@@ -116,6 +132,7 @@ namespace NoHesi.Core
             starts.Add(cumulativeLength);
             plans.Add(p);
             cumulativeLength += p.LengthM;
+            groundElevation += ElevationChange(p);
             if (p.Kind == RoadSegmentKind.LaneDrop)
             {
                 lastLaneDropEnd = cumulativeLength;
@@ -220,7 +237,20 @@ namespace NoHesi.Core
                 }
                 case RoadSegmentKind.Hill:
                 case RoadSegmentKind.Dip:
-                    return RoadSegmentPlan.HillOrDip(kind, Range(s.HillMinM, s.HillMaxM), Range(s.HillGradeMinDeg, s.HillGradeMaxDeg), lanes, s.StraightSpeedHintMs * 0.9f);
+                {
+                    var hill = RoadSegmentPlan.HillOrDip(kind, Range(s.HillMinM, s.HillMaxM), Range(s.HillGradeMinDeg, s.HillGradeMaxDeg), lanes, s.StraightSpeedHintMs * 0.9f);
+                    float change = ElevationChange(hill);
+                    bool fits = groundElevation + change >= s.MinGroundElevationM - 1e-3f && groundElevation + change <= s.MaxGroundElevationM + 1e-3f;
+                    if (!fits)
+                    {
+                        // Flip the direction if that fits, otherwise fall back to a straight.
+                        var flipped = RoadSegmentPlan.HillOrDip(kind == RoadSegmentKind.Hill ? RoadSegmentKind.Dip : RoadSegmentKind.Hill, hill.LengthM, MathUtil.Abs(hill.GradeChangeDeg), lanes, hill.SpeedHintMs);
+                        float fc = ElevationChange(flipped);
+                        if (groundElevation + fc >= s.MinGroundElevationM - 1e-3f && groundElevation + fc <= s.MaxGroundElevationM + 1e-3f) return flipped;
+                        return RoadSegmentPlan.Straight(hill.LengthM, lanes, s.StraightSpeedHintMs);
+                    }
+                    return hill;
+                }
                 case RoadSegmentKind.Tunnel:
                     return RoadSegmentPlan.Tunnel(Range(s.TunnelMinM, s.TunnelMaxM), lanes, s.StraightSpeedHintMs * 0.9f);
                 case RoadSegmentKind.Bridge:
