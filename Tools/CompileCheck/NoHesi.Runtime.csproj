@@ -4,13 +4,13 @@
     <RootNamespace>NoHesi</RootNamespace>
     <DefineConstants>UNITY_5_3_OR_NEWER;UNITY_2021_3_OR_NEWER;UNITY_6000_0_OR_NEWER;UNITY_STANDALONE</DefineConstants>
   </PropertyGroup>
-  <!-- Full build: every runtime source. Area build (-p:AreaGlobs="<glob>;<glob>"): Shared + the listed folders only. -->
+  <!-- Full build: every runtime source. Area build (-p:AreaGlobs="<glob>|<glob>"): Shared + the listed folders only. -->
   <ItemGroup Condition="'$(AreaGlobs)' == ''">
     <Compile Include="$(RepoRoot)Assets/Scripts/Runtime/**/*.cs" />
   </ItemGroup>
   <ItemGroup Condition="'$(AreaGlobs)' != ''">
     <Compile Include="$(RepoRoot)Assets/Scripts/Runtime/Shared/**/*.cs" />
-    <Compile Include="$(AreaGlobs)" />
+    <Compile Include="$(AreaGlobs.Replace('|', ';'))" />
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="NoHesi.Core.csproj" />

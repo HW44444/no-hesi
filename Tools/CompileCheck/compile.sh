@@ -23,8 +23,8 @@ build() {
 build NoHesi.Core
 if [ -n "$AREAS" ]; then
   globs=""
-  for a in $AREAS; do globs="$globs;$HERE/../../Assets/Scripts/Runtime/$a/**/*.cs"; done
-  build NoHesi.Runtime -p:AreaGlobs="$(echo "${globs#;}" | sed "s/;/%3B/g")"
+  for a in $AREAS; do globs="$globs|$HERE/../../Assets/Scripts/Runtime/$a/**/*.cs"; done
+  build NoHesi.Runtime -p:AreaGlobs="${globs#|}"
 else
   build NoHesi.Runtime
   build NoHesi.PlayModeTests
