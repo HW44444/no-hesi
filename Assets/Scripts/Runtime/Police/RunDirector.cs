@@ -1,0 +1,491 @@
+using System;
+using NoHesi.Core;
+using NoHesi.Core.Police;
+using UnityEngine;
+using UnityEngine.SceneManagement;
+
+namespace NoHesi.Police
+{
+    /// <summary>
+    /// Run lifecycle and the run clock (<see cref="IRunClock"/>): starts the run, tracks elapsed time,
+    /// distance, top/average speed and the trick counters, accrues money live through the Progression
+    /// area's <see cref="Economy"/>, applies the <see cref="RunRules"/> every physics step and ends the run
+    /// exactly once with a <see cref="RunSummary"/> (the SaveSystem persists it on RunEvents.RunEnded).
+    /// Also owns the difficulty ramp, pause (Time.timeScale) and restart (scene reload).
+    /// Works with nothing wired: resolves the player, road, input and save through GameServices and
+    /// tolerates their absence (no player = the rider is stationary).
+    /// </summary>
+    [DefaultExecutionOrder(100)]
+    [DisallowMultipleComponent]
+    public sealed class RunDirector : MonoBehaviour, IRunClock
+    {
+        public enum DistanceSource
+        {
+            /// <summary>Road distance when a road network exists, else the odometer, else integrated speed.</summary>
+            Auto,
+            RoadNetwork,
+            Odometer,
+            IntegratedSpeed,
+        }
+
+        [Header("Run rules")]
+        [Tooltip("Minimum speed curve, slow timer, stationary rule and crash delay (design §10.2).")] public RunRulesTuning rules = new RunRulesTuning();
+        [Tooltip("Scale the minimum speed by the difficulty ramp's MinSpeedMultiplier (the cap still applies).")] public bool applyDifficultyToMinSpeed = true;
+        [Tooltip("End the run as Caught the moment the police threat meter reaches 1 (design §10.3). Off = the slow timer, the stationary rule and the pursuit cars decide.")] public bool caughtAtFullThreat = false;
+
+        [Header("Difficulty")]
+        [Tooltip("Difficulty ramp (design §11) feeding IRunClock.Difficulty01.")] public DifficultyTuning difficulty = new DifficultyTuning();
+        [Tooltip("Chill option: difficulty scaled by chillDifficultyScale and money by chillMoneyScale (design §11).")] public bool chillMode = false;
+        [Tooltip("Difficulty scale in chill mode.")] [Range(0.1f, 1f)] public float chillDifficultyScale = 0.6f;
+        [Tooltip("Money scale in chill mode.")] [Range(0.1f, 1f)] public float chillMoneyScale = 0.5f;
+
+        [Header("Lifecycle")]
+        [Tooltip("Start the run automatically once a player bike is registered.")] public bool autoStart = true;
+        [Tooltip("Seconds after the player appears before the automatic start (the 'Ride' banner).")] public float autoStartDelayS = 0f;
+        [Tooltip("Seconds between the Caught verdict and the run end, for the CAUGHT overlay and siren crescendo (design 2 s).")] public float caughtDelayS = 2f;
+        [Tooltip("Run seed stored in the summary; 0 = random per run.")] public int seed = 0;
+        [Tooltip("Where run distance comes from.")] public DistanceSource distanceSource = DistanceSource.Auto;
+        [Tooltip("Refresh period of the live money figure (s).")] public float moneyRefreshS = 0.1f;
+
+        [Header("Input")]
+        [Tooltip("Handle RiderInput.Pause (Time.timeScale 0 toggle).")] public bool handlePause = true;
+        [Tooltip("Handle RiderInput.Restart (reload the gameplay scene).")] public bool handleRestart = true;
+        [Tooltip("Also pause the AudioListener while paused.")] public bool pauseAudioListener = true;
+        [Tooltip("Scene to load on restart; empty = reload the active scene.")] public string gameplaySceneName = "";
+
+        [Header("Notifications")]
+        [Tooltip("Raise RunEvents.Notification toasts for milestones and the run start/end.")] public bool notify = true;
+        [Tooltip("Toast at run start.")] public string startMessage = "RIDE";
+        [Tooltip("Toast when caught.")] public string caughtMessage = "CAUGHT";
+
+        // ---- models ----
+        RunRules runRules;
+        DifficultyRamp ramp;
+        Economy economy;
+        readonly RunStats stats = new RunStats();
+        RunSummary summary;
+        string[] milestoneMessages = Array.Empty<string>();
+
+        // ---- state ----
+        bool started, ended, caughtPending;
+        float elapsed, distance, prevDistance, speed, lastMinSpeed;
+        bool minEnforced;
+        float startRoadDistance; bool hasStartRoadDistance;
+        float lastOdometer; bool hasOdometer;
+        float moneyTimer; long runMoney;
+        float threat; int tier, pursuers;
+        float caughtTimer, autoStartTimer;
+        bool paused; float timeScaleBeforePause = 1f;
+        bool prevPauseInput, prevRestartInput;
+        bool wheelieActive;
+        RunEndReason endReason;
+
+        /// <summary>Raised on pause and resume with the new state.</summary>
+        public event Action<bool> PauseChanged;
+        /// <summary>Raised right before RunEvents.RunEnded with the reason.</summary>
+        public event Action<RunEndReason> RunEnding;
+
+        // ------------------------------------------------------------------ IRunClock
+        public bool IsRunning => started && !ended;
+        public float ElapsedS => elapsed;
+        public float DistanceM => distance;
+        public float MinimumSpeedMs => lastMinSpeed;
+        public float PoliceThreat => threat;
+        public float Difficulty01 => ramp != null ? ramp.Current : 0f;
+        public long RunMoney => runMoney;
+
+        // ------------------------------------------------------------------ public surface
+        public RunStats Stats => stats;
+        public RunRules Rules { get { EnsureModels(); return runRules; } }
+        public DifficultyRamp Ramp { get { EnsureModels(); return ramp; } }
+        public Economy Economy { get { EnsureModels(); return economy; } set { economy = value ?? Economy.Default; } }
+        /// <summary>Summary of the last finished run (null until one ends).</summary>
+        public RunSummary Summary => summary;
+        public bool HasStarted => started;
+        public bool IsEnded => ended;
+        public bool IsPaused => paused;
+        public bool IsCaughtPending => caughtPending;
+        public RunEndReason EndReason => endReason;
+        public float CurrentSpeedMs => speed;
+        public bool MinimumEnforced => minEnforced;
+        public bool IsBelowMinimum => minEnforced && speed < lastMinSpeed;
+        public float SpeedDeficitMs => IsBelowMinimum ? lastMinSpeed - speed : 0f;
+        public float SlowTimer01 => runRules != null ? runRules.SlowTimer01 : 0f;
+        public int PursuitTier => tier;
+        public int PursuerCount => pursuers;
+        public bool HasCrashed => runRules != null && runRules.HasCrashed;
+        public int RunSeed => stats.RunSeed;
+
+        // ------------------------------------------------------------------ lifecycle
+
+        void Awake()
+        {
+            EnsureModels();
+            GameServices.Register<IRunClock>(this);
+            GameServices.Register<RunDirector>(this);
+        }
+
+        void OnEnable()
+        {
+            RunEvents.NearMiss += OnNearMiss;
+            RunEvents.LaneSplit += OnLaneSplit;
+            RunEvents.WheelieStarted += OnWheelieStarted;
+            RunEvents.WheelieEnded += OnWheelieEnded;
+            RunEvents.Crashed += OnCrashed;
+        }
+
+        void OnDisable()
+        {
+            RunEvents.NearMiss -= OnNearMiss;
+            RunEvents.LaneSplit -= OnLaneSplit;
+            RunEvents.WheelieStarted -= OnWheelieStarted;
+            RunEvents.WheelieEnded -= OnWheelieEnded;
+            RunEvents.Crashed -= OnCrashed;
+        }
+
+        void OnDestroy()
+        {
+            if (paused) SetPaused(false);
+            if (ReferenceEquals(GameServices.Get<IRunClock>(), this)) GameServices.Unregister<IRunClock>();
+            if (ReferenceEquals(GameServices.Get<RunDirector>(), this)) GameServices.Unregister<RunDirector>();
+        }
+
+        void EnsureModels()
+        {
+            if (runRules != null) return;
+            runRules = new RunRules(rules.ToSettings());
+            ramp = new DifficultyRamp(difficulty.ToSettings(chillMode ? chillDifficultyScale : 1f));
+            economy = ResolveEconomy();
+            BuildMilestoneMessages();
+        }
+
+        static Economy ResolveEconomy()
+        {
+            var save = GameServices.Save as NoHesi.Progression.SaveSystem;
+            return save != null && save.Economy != null ? save.Economy : Economy.Default;
+        }
+
+        void BuildMilestoneMessages()
+        {
+            var s = economy.Settings;
+            int n = Math.Min(s.MilestoneKm.Length, s.MilestoneMoney.Length);
+            milestoneMessages = new string[n];
+            for (int i = 0; i < n; i++) milestoneMessages[i] = $"{s.MilestoneKm[i]:0} KM  +${s.MilestoneMoney[i]}";
+        }
+
+        /// <summary>Rebuilds the Core models from the Inspector tuning (call after editing the tuning at runtime, before StartRun).</summary>
+        public void ApplyTuning()
+        {
+            runRules = null;
+            EnsureModels();
+        }
+
+        // ------------------------------------------------------------------ run control
+
+        /// <summary>Resets every statistic, starts the clock and raises RunEvents.RunStarted. Safe to call again for a fresh run.</summary>
+        public void StartRun()
+        {
+            EnsureModels();
+            if (paused) SetPaused(false);
+            stats.Reset();
+            runRules.Reset();
+            ramp.Reset();
+            runRules.MinSpeedMultiplier = 1f;
+            started = true; ended = false; caughtPending = false;
+            endReason = RunEndReason.None;
+            elapsed = 0f; distance = 0f; prevDistance = 0f; speed = 0f;
+            lastMinSpeed = runRules.MinimumSpeedMs(0f, 0f); minEnforced = runRules.IsEnforced(0f);
+            moneyTimer = 0f; runMoney = 0;
+            threat = 0f; tier = 0; pursuers = 0;
+            caughtTimer = 0f; wheelieActive = false;
+            hasStartRoadDistance = false; hasOdometer = false;
+            stats.RunSeed = seed != 0 ? seed : System.Environment.TickCount;
+
+            var player = GameServices.Player;
+            if (player != null)
+            {
+                stats.BikeId = player.Spec != null ? player.Spec.id : "";
+                var t = player.Telemetry;
+                lastOdometer = t.DistanceM; hasOdometer = true;
+                var road = GameServices.Road;
+                if (road != null && player.Transform != null)
+                {
+                    var sample = road.Sample(player.Transform.position);
+                    if (sample.Valid) { startRoadDistance = sample.DistanceAlong; hasStartRoadDistance = true; }
+                }
+            }
+            RunEvents.RaiseRunStarted();
+            if (notify && !string.IsNullOrEmpty(startMessage)) RunEvents.RaiseNotification(startMessage);
+        }
+
+        /// <summary>Starts the CAUGHT overlay; the run ends as Caught after caughtDelayS. No-op once the run is over.</summary>
+        public void BeginCaught()
+        {
+            if (!IsRunning || caughtPending) return;
+            caughtPending = true;
+            caughtTimer = 0f;
+            if (notify && !string.IsNullOrEmpty(caughtMessage)) RunEvents.RaiseNotification(caughtMessage);
+            if (caughtDelayS <= 0f) EndRun(RunEndReason.Caught);
+        }
+
+        /// <summary>Ends the run exactly once: builds the summary, marks the best distance, raises RunEvents.RunEnded and freezes the clock.</summary>
+        public void EndRun(RunEndReason reason)
+        {
+            if (!started || ended) return;
+            ended = true;
+            caughtPending = false;
+            endReason = reason;
+            stats.EndReason = reason;
+            stats.DurationS = elapsed;
+            stats.DistanceM = distance;
+            stats.PoliceThreatAtEnd = threat;
+            summary = economy.BuildSummary(stats, summary);
+            if (chillMode) ScaleSummaryMoney(summary, chillMoneyScale);
+            runMoney = summary.moneyTotal;
+            var save = GameServices.Save;
+            var best = save != null && save.Data != null && save.Data.stats != null ? save.Data.stats.bestDistanceM : 0f;
+            summary.IsNewBestDistance = distance > best;
+            RunEnding?.Invoke(reason);
+            RunEvents.RaiseRunEnded(summary);
+        }
+
+        static void ScaleSummaryMoney(RunSummary s, float k)
+        {
+            s.moneyDistance = (long)Math.Round(s.moneyDistance * k);
+            s.moneyWheelies = (long)Math.Round(s.moneyWheelies * k);
+            s.moneyNearMisses = (long)Math.Round(s.moneyNearMisses * k);
+            s.moneyLaneSplits = (long)Math.Round(s.moneyLaneSplits * k);
+            s.moneyLongRunBonus = (long)Math.Round(s.moneyLongRunBonus * k);
+            s.moneyTotal = s.moneyDistance + s.moneyWheelies + s.moneyNearMisses + s.moneyLaneSplits + s.moneyLongRunBonus;
+        }
+
+        /// <summary>Called by the PoliceSystem every step with the threat meter, tier and pursuer count.</summary>
+        public void SetPoliceThreat(float threat01, int pursuitTier, int pursuerCount)
+        {
+            threat = Mathf.Clamp01(threat01);
+            tier = pursuitTier;
+            pursuers = pursuerCount;
+        }
+
+        /// <summary>Reloads the gameplay scene (Time.timeScale restored first).</summary>
+        public void Restart()
+        {
+            if (paused) SetPaused(false);
+            Time.timeScale = 1f;
+            if (!string.IsNullOrEmpty(gameplaySceneName)) { SceneManager.LoadScene(gameplaySceneName); return; }
+            var scene = SceneManager.GetActiveScene();
+            if (scene.buildIndex >= 0) SceneManager.LoadScene(scene.buildIndex);
+            else SceneManager.LoadScene(scene.name);
+        }
+
+        public void TogglePause() => SetPaused(!paused);
+
+        public void SetPaused(bool value)
+        {
+            if (paused == value) return;
+            paused = value;
+            if (paused)
+            {
+                timeScaleBeforePause = Time.timeScale > 0f ? Time.timeScale : 1f;
+                Time.timeScale = 0f;
+            }
+            else Time.timeScale = timeScaleBeforePause;
+            if (pauseAudioListener) AudioListener.pause = paused;
+            PauseChanged?.Invoke(paused);
+        }
+
+        // ------------------------------------------------------------------ stepping
+
+        void Update()
+        {
+            var input = GameServices.Input;
+            if (input == null || (!handlePause && !handleRestart)) return;
+            // While paused no physics step consumes the one-shot buttons, so this component does; otherwise it
+            // only peeks at Current and detects the rising edge (the motorcycle controller consumes in FixedUpdate).
+            RiderInput cur = paused ? input.Read() : input.Current;
+            if (handlePause && started && !ended)
+            {
+                if (cur.Pause && !prevPauseInput) TogglePause();
+                prevPauseInput = cur.Pause;
+            }
+            if (handleRestart)
+            {
+                if (cur.Restart && !prevRestartInput) Restart();
+                prevRestartInput = cur.Restart;
+            }
+        }
+
+        void FixedUpdate()
+        {
+            float dt = Time.fixedDeltaTime;
+            if (!started)
+            {
+                if (autoStart && GameServices.Player != null)
+                {
+                    autoStartTimer += dt;
+                    if (autoStartTimer >= autoStartDelayS) StartRun();
+                }
+                return;
+            }
+            if (ended) return;
+
+            if (caughtPending)
+            {
+                caughtTimer += dt;
+                if (caughtTimer >= caughtDelayS) EndRun(RunEndReason.Caught);
+                return;
+            }
+
+            // ---- sensors
+            var player = GameServices.Player;
+            float lean = 0f;
+            bool crashedFlag = false;
+            if (player != null)
+            {
+                var t = player.Telemetry;
+                speed = t.SpeedMs;
+                if (Mathf.Abs(speed) < 1e-4f && player.Transform != null) speed = Vector3.Dot(player.Velocity, player.Transform.forward);
+                lean = t.LeanDeg;
+                crashedFlag = player.IsCrashed || t.IsCrashed;
+                if (crashedFlag && !runRules.HasCrashed) { stats.CrashCause = CrashCause.Collision; runRules.NotifyCrashed(); }
+            }
+            else speed = 0f;
+            float forward = Mathf.Max(0f, speed);
+
+            // ---- clock & distance
+            elapsed += dt;
+            stats.Advance(dt, forward, lean);
+            prevDistance = distance;
+            distance = MeasureDistance(player, forward, dt);
+            stats.DistanceM = distance;
+            stats.DurationS = elapsed;
+
+            // ---- difficulty
+            ramp.Step(dt, elapsed, distance);
+            runRules.MinSpeedMultiplier = applyDifficultyToMinSpeed ? ramp.Outputs.MinSpeedMultiplier : 1f;
+
+            // ---- rules
+            var verdict = runRules.Step(dt, forward, elapsed, distance);
+            lastMinSpeed = runRules.MinimumSpeedMs(elapsed, distance);
+            minEnforced = runRules.IsEnforced(elapsed);
+
+            // ---- money
+            moneyTimer += dt;
+            if (moneyTimer >= moneyRefreshS)
+            {
+                moneyTimer = 0f;
+                long m = economy.LiveMoney(stats);
+                runMoney = chillMode ? (long)Math.Round(m * chillMoneyScale) : m;
+            }
+            if (notify && RunAccounting.CrossedMilestone(economy, prevDistance, distance, out float km, out long reward))
+            {
+                int idx = MilestoneIndex(km);
+                if (idx >= 0 && idx < milestoneMessages.Length) RunEvents.RaiseNotification(milestoneMessages[idx]);
+            }
+
+            // ---- verdicts
+            if (verdict == RunEndReason.Crashed) { EndRun(RunEndReason.Crashed); return; }
+            if (verdict == RunEndReason.Caught) { BeginCaught(); return; }
+            if (caughtAtFullThreat && threat >= 1f && !runRules.HasCrashed) BeginCaught();
+        }
+
+        int MilestoneIndex(float km)
+        {
+            var arr = economy.Settings.MilestoneKm;
+            for (int i = 0; i < arr.Length; i++) if (Mathf.Approximately(arr[i], km)) return i;
+            return -1;
+        }
+
+        float MeasureDistance(IPlayerMotorcycle player, float forwardSpeed, float dt)
+        {
+            var mode = distanceSource;
+            if (player == null) return distance + forwardSpeed * dt;
+            var road = GameServices.Road;
+            if (mode == DistanceSource.Auto) mode = road != null ? DistanceSource.RoadNetwork : (hasOdometer ? DistanceSource.Odometer : DistanceSource.IntegratedSpeed);
+            switch (mode)
+            {
+                case DistanceSource.RoadNetwork:
+                    if (road != null && player.Transform != null)
+                    {
+                        var s = road.Sample(player.Transform.position);
+                        if (s.Valid)
+                        {
+                            if (!hasStartRoadDistance) { startRoadDistance = s.DistanceAlong; hasStartRoadDistance = true; }
+                            float candidate = s.DistanceAlong - startRoadDistance;
+                            return candidate > distance ? candidate : distance;
+                        }
+                    }
+                    return distance + forwardSpeed * dt;
+                case DistanceSource.Odometer:
+                {
+                    float odo = player.Telemetry.DistanceM;
+                    if (!hasOdometer) { lastOdometer = odo; hasOdometer = true; }
+                    float delta = odo - lastOdometer;
+                    lastOdometer = odo;
+                    return delta > 0f ? distance + delta : distance;
+                }
+                default:
+                    return distance + forwardSpeed * dt;
+            }
+        }
+
+        // ------------------------------------------------------------------ events
+
+        void OnNearMiss(NearMissInfo n)
+        {
+            if (!IsRunning) return;
+            RunAccounting.CreditNearMiss(economy, stats, in n, elapsed, wheelieActive);
+        }
+
+        void OnLaneSplit(LaneSplitInfo l)
+        {
+            if (!IsRunning) return;
+            RunAccounting.CreditLaneSplit(economy, stats, in l, elapsed);
+        }
+
+        void OnWheelieStarted() { wheelieActive = true; }
+
+        void OnWheelieEnded(WheelieResult w)
+        {
+            wheelieActive = false;
+            if (!IsRunning) return;
+            RunAccounting.CreditWheelie(economy, stats, in w);
+        }
+
+        void OnCrashed(CrashInfo c)
+        {
+            if (!IsRunning) return;
+            if (!runRules.HasCrashed) stats.CrashCause = c.Cause;
+            runRules.NotifyCrashed();
+        }
+
+        // ------------------------------------------------------------------ HUD
+
+        /// <summary>Copies the run state into a snapshot for the HUD (no allocation).</summary>
+        public void Snapshot(ref RunStatsSnapshot s)
+        {
+            EnsureModels();
+            s.HasStarted = started; s.IsRunning = IsRunning; s.IsPaused = paused; s.IsEnded = ended; s.EndReason = endReason;
+            s.ElapsedS = elapsed; s.DistanceM = distance; s.SpeedMs = speed;
+            s.TopSpeedMs = stats.TopSpeedMs; s.AverageSpeedMs = stats.AverageSpeedMs;
+            s.MinimumSpeedMs = lastMinSpeed; s.MinimumEnforced = minEnforced;
+            s.GraceRemainingS = Mathf.Max(0f, runRules.Settings.GracePeriodS - elapsed);
+            s.SpeedDeficitMs = SpeedDeficitMs; s.SlowTimer01 = runRules.SlowTimer01;
+            s.PoliceThreat = threat; s.PursuitTier = tier; s.PursuerCount = pursuers;
+            s.Difficulty01 = ramp.Current; s.RunMoney = runMoney;
+            s.NearMisses = stats.NearMisses; s.LaneSplits = stats.LaneSplits; s.Wheelies = stats.WheelieCount; s.LoopOuts = stats.LoopOuts;
+            s.LongestWheelieM = stats.LongestWheelieM;
+            s.ComboMultiplier = stats.Combo.Multiplier; s.ComboRemainingS = stats.Combo.Remaining(elapsed);
+            if (economy.NextMilestone(distance, out float km, out long reward)) { s.NextMilestoneKm = km; s.NextMilestoneReward = reward; }
+            else { s.NextMilestoneKm = 0f; s.NextMilestoneReward = 0; }
+            s.HasCrashed = runRules.HasCrashed;
+        }
+
+        public RunStatsSnapshot GetSnapshot()
+        {
+            var s = new RunStatsSnapshot();
+            Snapshot(ref s);
+            return s;
+        }
+    }
+}
