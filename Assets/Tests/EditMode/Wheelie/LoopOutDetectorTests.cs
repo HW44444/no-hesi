@@ -89,24 +89,25 @@ namespace NoHesi.Tests.Wheelie
         }
 
         [Test]
-        public void IntegratedWheelie_HeldThrust_IsCalledBeforeTheHardAngle_AndBrakedEarlyIsNot()
+        public void IntegratedWheelie_LeftAlonePastBalance_IsCalledByTheTimedRule_AndBrakedEarlyIsNot()
         {
             var d = Detector(out var m);
-            float pitch = 0f, rate = 0f, t = 0f;
-            float force = 1.5f * m.WeightN;
+            float b = m.BalanceAngleDeg(0f);
+            // Just past the balance point, throttle closed, no brake: gravity tips the bike over, slowly at first.
+            float pitch = b + 1f, rate = 5f, t = 0f;
             bool called = false;
             while (t < 20f && !called)
             {
-                m.Step(ref pitch, ref rate, force, 0f, 15f, 0f, Dt);
+                m.Step(ref pitch, ref rate, 0f, 0f, 15f, 0f, Dt);
                 t += Dt;
                 called = d.Step(pitch, rate, 0f, Dt);
             }
-            Assert.IsTrue(called, "held thrust loops out");
+            Assert.IsTrue(called, "a wheelie left alone past the balance point loops out");
             Assert.Less(pitch, m.Config.LoopOutHardAngleDeg, "called by the timed rule before the hard angle: " + pitch);
-            Assert.Greater(pitch, m.BalanceAngleDeg(0f) + d.Config.OffsetDeg, "and only past balance + offset");
+            Assert.Greater(pitch, b + d.Config.OffsetDeg, "and only past balance + offset");
+            Assert.AreEqual(d.Config.ConfirmS, d.OverS, Dt + 1e-4f, "after the confirmation time, not before");
 
             d.Reset();
-            float b = m.BalanceAngleDeg(0f);
             pitch = b + 8f; rate = 50f; t = 0f;
             float brake = m.MaxRearBrakeForceN;
             for (int i = 0; i < 100; i++)
@@ -115,6 +116,28 @@ namespace NoHesi.Tests.Wheelie
                 Assert.IsFalse(d.Step(pitch, rate, 0f, Dt), "the design's 'always recoverable from balance + 8' case is never called; pitch " + pitch);
             }
             Assert.Less(rate, 0f, "the brake reversed the rotation");
+        }
+
+        [Test]
+        public void IntegratedWheelie_ViolentHeldThrust_OutrunsTheTimer_AndIsCaughtByTheHardAngle()
+        {
+            // 1.5 g of thrust held from the ground: the bike rotates through balance + 12 at several hundred deg/s, far too
+            // fast for a 0.2 s confirmation, so the hard angle is what calls it (on the first step past it).
+            var d = Detector(out var m);
+            float pitch = 0f, rate = 0f, t = 0f, previousPitch = 0f;
+            float force = 1.5f * m.WeightN;
+            bool called = false;
+            while (t < 20f && !called)
+            {
+                previousPitch = pitch;
+                m.Step(ref pitch, ref rate, force, 0f, 15f, 0f, Dt);
+                t += Dt;
+                called = d.Step(pitch, rate, 0f, Dt);
+            }
+            Assert.IsTrue(called, "held thrust loops out");
+            Assert.Greater(pitch, m.Config.LoopOutHardAngleDeg, "called past the hard angle: " + pitch);
+            Assert.LessOrEqual(previousPitch, m.Config.LoopOutHardAngleDeg, "on the very first step past it");
+            Assert.Less(d.OverS, d.Config.ConfirmS, "the timed rule had not confirmed yet");
         }
     }
 }

@@ -17,16 +17,23 @@ namespace NoHesi
         [Tooltip("Seconds over the lean limit with both wheels on the ground before the low-side is called.")] public float lowSideGroundedS = 0.1f;
         [Tooltip("Absolute lean (deg) that is a fall at once, grounded or not.")] public float fallLeanDeg = 70f;
 
-        [Header("Slip")]
-        [Tooltip("A front slip spike only counts as a washout while leaned past this (deg).")] public float frontSlipLeanDeg = 35f;
-        [Tooltip("Front combined slip at or below this is 'gripping'.")] public float frontSlipLow = 0.35f;
-        [Tooltip("Front combined slip at or above this is saturated; reached within the window after gripping = spike.")] public float frontSlipSpike = 0.9f;
-        [Tooltip("Window (s) between gripping and saturated that makes a spike.")] public float frontSlipSpikeWindowS = 0.15f;
-        [Tooltip("A rear grip snap only counts as a high-side while leaned past this (deg).")] public float highSideLeanDeg = 30f;
-        [Tooltip("Rear combined slip at or above this (while leaned) arms the high-side detector.")] public float rearSlipHigh = 0.7f;
-        [Tooltip("Rear combined slip at or below this within the snap window of being high = grip snapped back.")] public float rearSlipLow = 0.15f;
-        [Tooltip("Window (s) in which the rear slip must collapse to count as a snap.")] public float rearSnapWindowS = 0.1f;
-        [Tooltip("Below this speed (m/s) slip signals are ignored (walking pace noise).")] public float minSpeedForSlipCrashesMs = 3f;
+        [Header("Slip (combined slip is normalised: 1.0 = the tyre AT its grip peak, about 2.4 = fully sliding)")]
+        [Tooltip("A sliding front only counts as a washout while leaned past this (deg).")] public float frontSlipLeanDeg = ReleaseThresholds.Default.FrontSlipLeanDeg;
+        [Tooltip("Front combined slip at or above this is sliding rather than working at the peak (design: 40 % lateral slip = 1.6 × the 25 % peak slip). Keep well above 1.")] public float frontSlipSlide = CrashDetector.Settings.Default.FrontSlipSlide;
+        [Tooltip("Seconds the front must keep sliding before the washout is called (a few physics steps, never a single sample).")] public float frontSlipHoldS = CrashDetector.Settings.Default.FrontSlipHoldS;
+        [Tooltip("A rear grip snap only counts as a high-side while leaned past this (deg).")] public float highSideLeanDeg = ReleaseThresholds.Default.HighSideLeanDeg;
+        [Tooltip("Rear combined slip at or above this (while leaned) arms the high-side detector (design: 30 % lateral slip = 1.2 × peak).")] public float rearSlipHigh = CrashDetector.Settings.Default.RearSlipHigh;
+        [Tooltip("Rear combined slip at or below this within the snap window of sliding = grip snapped back (design: 10 % = 0.4 × peak).")] public float rearSlipLow = CrashDetector.Settings.Default.RearSlipLow;
+        [Tooltip("Window (s) in which the rear slip must collapse to count as a snap.")] public float rearSnapWindowS = CrashDetector.Settings.Default.RearSnapWindowS;
+        [Tooltip("Below this speed (m/s) slip signals are ignored (walking pace noise).")] public float minSpeedForSlipCrashesMs = ReleaseThresholds.Default.MinSpeedForSlipCrashesMs;
+
+        [Header("Extreme lean (design §8.2)")]
+        [Tooltip("Lean (deg) past which a sustained slide of either tyre is a crash (design: 50).")] public float extremeLeanDeg = ReleaseThresholds.Default.ExtremeLeanDeg;
+        [Tooltip("Combined slip of either tyre that counts as sliding for the extreme-lean rule (design: 35 % lateral slip = 1.4 × peak).")] public float extremeLeanSlip = CrashDetector.Settings.Default.ExtremeLeanSlip;
+        [Tooltip("Seconds of sliding past the extreme lean before the rider is released (design: 0.15).")] public float extremeLeanSlideS = ReleaseThresholds.Default.ExtremeLeanSlideS;
+
+        [Header("Rider body contact (design §8.2)")]
+        [Tooltip("The mounted rider's head or torso touching a solid object is a crash from this relative speed (m/s); slower is a nudge.")] public float riderContactMinSpeedMs = ReleaseThresholds.Default.RiderContactMinSpeedMs;
 
         [Header("Loop-out fallback")]
         [Tooltip("Pitch (deg nose up) that is a loop-out even when no WheelieSystem is present. Keep above the wheelie system's own threshold.")] public float loopOutPitchDeg = 82f;
@@ -43,14 +50,50 @@ namespace NoHesi
                 FrontSlipLeanDeg = frontSlipLeanDeg,
                 HighSideLeanDeg = highSideLeanDeg,
                 MinSpeedForSlipCrashesMs = minSpeedForSlipCrashesMs,
+                ExtremeLeanDeg = extremeLeanDeg,
+                ExtremeLeanSlideS = extremeLeanSlideS,
+                RiderContactMinSpeedMs = riderContactMinSpeedMs,
             },
-            FrontSlipLow = frontSlipLow,
-            FrontSlipSpike = frontSlipSpike,
-            FrontSlipSpikeWindowS = frontSlipSpikeWindowS,
+            FrontSlipSlide = frontSlipSlide,
+            FrontSlipHoldS = frontSlipHoldS,
             RearSlipHigh = rearSlipHigh,
             RearSlipLow = rearSlipLow,
             RearSnapWindowS = rearSnapWindowS,
+            ExtremeLeanSlip = extremeLeanSlip,
+            Landing = LandingModel.Settings.Default,
             LoopOutPitchDeg = loopOutPitchDeg,
+        };
+    }
+
+    /// <summary>Inspector mirror of LandingModel.Settings (design §7.6 wheelie landing quality).</summary>
+    [Serializable]
+    public sealed class LandingTuning
+    {
+        [Tooltip("Judge wheelie landings at all (off: no jitter, no speed loss, no landing crashes).")] public bool enabled = true;
+        [Tooltip("The front wheel must have been off the ground this long (s) for its return to count as a landing.")] public float minAirborneS = LandingModel.Settings.Default.MinAirborneS;
+        [Tooltip("...and the nose at least this high (deg) while it was up (ignores skips over bumps).")] public float minPitchDeg = LandingModel.Settings.Default.MinPitchDeg;
+        [Tooltip("Nose-down pitch rate at touchdown (deg/s) from which a landing is Hard (design: 60).")] public float hardRateDegS = LandingModel.Settings.Default.HardRateDegS;
+        [Tooltip("Nose-down pitch rate at touchdown (deg/s) above which a landing is a Slam (design: 140).")] public float slamRateDegS = LandingModel.Settings.Default.SlamRateDegS;
+        [Tooltip("Peak front suspension compression in the window after touchdown from which a landing is Hard (design: 70 %).")] [Range(0f, 1f)] public float hardCompression01 = LandingModel.Settings.Default.HardCompression01;
+        [Tooltip("Peak front compression that counts as bottomed: a Slam (design: 95 % and above). Set above 1 to grade by pitch rate only.")] [Range(0f, 1.1f)] public float slamCompression01 = LandingModel.Settings.Default.SlamCompression01;
+        [Tooltip("Seconds after touchdown over which the compression is watched (design: 0.1).")] public float compressionWindowS = LandingModel.Settings.Default.CompressionWindowS;
+        [Tooltip("Steer jitter (s) after a Hard landing (design: 0.2).")] public float hardJitterS = LandingModel.Settings.Default.HardJitterS;
+        [Tooltip("Steer jitter (s) after a Slam (design: 0.5).")] public float slamJitterS = LandingModel.Settings.Default.SlamJitterS;
+        [Tooltip("Fraction of the speed lost in a Hard landing (design: 'small').")] [Range(0f, 0.5f)] public float hardSpeedLoss = LandingModel.Settings.Default.HardSpeedLoss;
+        [Tooltip("Fraction of the speed lost in a Slam (design: 8 %).")] [Range(0f, 0.5f)] public float slamSpeedLoss = LandingModel.Settings.Default.SlamSpeedLoss;
+        [Tooltip("Lean (deg) beyond which a landing faster than the Hard rate, or any Slam, washes the front out (design: 20).")] public float crashLeanDeg = LandingModel.Settings.Default.CrashLeanDeg;
+        [Tooltip("Steer angle (deg) beyond which a Slam washes the front out (design: 8).")] public float crashSteerDeg = LandingModel.Settings.Default.CrashSteerDeg;
+
+        public LandingModel.Settings ToSettings() => new LandingModel.Settings
+        {
+            // Disabled = thresholds nothing can reach, so the model keeps tracking but never grades above Clean.
+            MinAirborneS = enabled ? minAirborneS : float.MaxValue,
+            MinPitchDeg = minPitchDeg,
+            HardRateDegS = hardRateDegS, SlamRateDegS = slamRateDegS,
+            HardCompression01 = hardCompression01, SlamCompression01 = slamCompression01, CompressionWindowS = compressionWindowS,
+            HardJitterS = hardJitterS, SlamJitterS = slamJitterS,
+            HardSpeedLoss = hardSpeedLoss, SlamSpeedLoss = slamSpeedLoss,
+            CrashLeanDeg = crashLeanDeg, CrashSteerDeg = crashSteerDeg,
         };
     }
 

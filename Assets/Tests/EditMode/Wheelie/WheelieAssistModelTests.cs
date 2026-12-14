@@ -93,6 +93,29 @@ namespace NoHesi.Tests.Wheelie
         }
 
         [Test]
+        public void PinnedThrottle_StillLoopsOut_TheAssistIsASafetyNetNotAnAutopilot()
+        {
+            // Design §7.8: with the throttle pinned the assist cannot fully prevent a loop-out. First-gear thrust of a
+            // litre bike is about 1.3 × weight; even with the 60 % brake and 40 % of the throttle left, thrust wins.
+            var spec = new BikeSpec { massKg = 200f, riderMassKg = 78f, wheelbaseM = 1.42f, cgHeightM = 0.58f, cgRearFraction = 0.66f / 1.42f };
+            var bp = new BalancePointModel(spec);
+            var detector = new LoopOutDetector(bp);
+            var a = Assist();
+            float balance = bp.BalanceAngleDeg(0f);
+            float fullThrust = 1.3f * bp.WeightN;
+            const float dt = 0.01f;
+            float pitch = 0f, rate = 0f;
+            bool looped = false;
+            for (int i = 0; i < 1000 && !looped; i++)
+            {
+                var o = a.Shape(pitch, balance, pitch > 0.5f);
+                bp.Step(ref pitch, ref rate, fullThrust * o.ThrottleScale, o.RearBrake * bp.MaxRearBrakeForceN, 15f, 0f, dt);
+                looped = detector.Step(pitch, rate, 0f, dt);
+            }
+            Assert.IsTrue(looped, "pinned throttle beats the assist; pitch ended at " + pitch);
+        }
+
+        [Test]
         public void CustomSettings_AreHonoured()
         {
             var a = new WheelieAssistModel(new WheelieAssistModel.Settings { StartFraction = 0.8f, MaxBrake = 0.3f, ThrottleCutFraction = 0.5f });

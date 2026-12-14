@@ -1,7 +1,7 @@
 namespace NoHesi.Core
 {
     /// <summary>What the crash detector decided for one physics step. None = keep riding.</summary>
-    public enum ReleaseKind { None, LowSide, HighSide, Collision, LoopOut, Fall }
+    public enum ReleaseKind { None, LowSide, HighSide, Collision, LoopOut, Fall, ExtremeLean }
 
     /// <summary>Signals the release decision looks at. Produced per step by the CrashDetector (or a test).</summary>
     public struct ReleaseInputs
@@ -18,12 +18,20 @@ namespace NoHesi.Core
         public float MaxLeanDeg;
         /// <summary>Seconds spent beyond MaxLeanDeg + LowSideLeanMarginDeg with both wheels on the ground.</summary>
         public float OverLeanGroundedS;
-        /// <summary>The front tyre's slip jumped from a low to a very high value within a short window (front washout).</summary>
-        public bool FrontSlipSpike;
-        /// <summary>The rear tyre's slip was high and then dropped to nearly nothing within a short window (grip snapped back).</summary>
+        /// <summary>The front tyre has been sliding (slip well past the friction peak, not merely at it) for the hold time: front washout.</summary>
+        public bool FrontWashout;
+        /// <summary>The rear tyre was sliding and then gripped again within a short window (grip snapped back).</summary>
         public bool RearSlipSnap;
         /// <summary>The bike is pitched past the hard loop-out angle (fallback when no wheelie system is present).</summary>
         public bool LoopOut;
+        /// <summary>Seconds a tyre has been sliding while the bike is leaned past ExtremeLeanDeg (design §8.2 'extreme lean').</summary>
+        public float ExtremeLeanSlideS;
+        /// <summary>A wheelie landing washed the front out this step (design §7.6; from the LandingModel).</summary>
+        public bool LandingWashout;
+        /// <summary>The mounted rider's head or torso touched a solid object this step (design §8.2).</summary>
+        public bool RiderContact;
+        /// <summary>Speed of the rider relative to the object touched (m/s).</summary>
+        public float RiderContactSpeedMs;
     }
 
     /// <summary>Thresholds of the release decision. Mirrored by the CrashSystem's Inspector tuning.</summary>
@@ -34,9 +42,12 @@ namespace NoHesi.Core
         public float LowSideLeanMarginDeg;       // beyond spec.maxLeanDeg
         public float LowSideGroundedS;           // seconds over the limit with both wheels down
         public float FallLeanDeg;                // absolute lean that is a fall regardless of anything else
-        public float FrontSlipLeanDeg;           // a front slip spike only counts while leaned past this
+        public float FrontSlipLeanDeg;           // a front washout only counts while leaned past this
         public float HighSideLeanDeg;            // a rear grip snap only counts while leaned past this
         public float MinSpeedForSlipCrashesMs;   // below this slip signals are noise (walking pace)
+        public float ExtremeLeanDeg;             // lean past which a sustained slide is a crash (design: 50)
+        public float ExtremeLeanSlideS;          // seconds of sliding past ExtremeLeanDeg before the release (design: 0.15)
+        public float RiderContactMinSpeedMs;     // the rider's body touching a solid object below this relative speed is a nudge, not a crash
 
         public static ReleaseThresholds Default => new ReleaseThresholds
         {
@@ -48,6 +59,9 @@ namespace NoHesi.Core
             FrontSlipLeanDeg = 35f,
             HighSideLeanDeg = 30f,
             MinSpeedForSlipCrashesMs = 3f,
+            ExtremeLeanDeg = 50f,
+            ExtremeLeanSlideS = 0.15f,
+            RiderContactMinSpeedMs = 1f,
         };
     }
 
@@ -189,21 +203,26 @@ namespace NoHesi.Core
         // ------------------------------------------------------------------ release decision
 
         /// <summary>
-        /// Decision table, highest priority first: collision (impulse or closing speed into a solid object), loop-out,
-        /// fall (lean past FallLeanDeg), high-side (rear grip snap while leaned), front washout (slip spike while leaned),
-        /// low-side (over the lean limit with both wheels down for long enough). Slip-based causes need some speed.
+        /// Decision table, highest priority first: collision (impulse, closing speed into a solid object, or the rider's
+        /// own head/torso touching one), loop-out, fall (lean past FallLeanDeg), then with some speed: landing washout
+        /// (design §7.6), high-side (rear grip snap while leaned), front washout (front sliding while leaned), extreme
+        /// lean (a tyre sliding past ExtremeLeanDeg for ExtremeLeanSlideS), and finally low-side (over the lean limit with
+        /// both wheels down for long enough).
         /// </summary>
         public static ReleaseKind ReleaseDecision(in ReleaseInputs i, in ReleaseThresholds t)
         {
             if (i.ImpulsePerKg > t.CollisionImpulsePerKg) return ReleaseKind.Collision;
             if (i.HitSolidObject && i.ClosingSpeedMs > t.CollisionClosingSpeedMs) return ReleaseKind.Collision;
+            if (i.RiderContact && i.RiderContactSpeedMs >= t.RiderContactMinSpeedMs) return ReleaseKind.Collision;
             if (i.LoopOut) return ReleaseKind.LoopOut;
             float lean = MathUtil.Abs(i.LeanDeg);
             if (lean > t.FallLeanDeg) return ReleaseKind.Fall;
             if (MathUtil.Abs(i.SpeedMs) >= t.MinSpeedForSlipCrashesMs)
             {
+                if (i.LandingWashout) return ReleaseKind.LowSide;
                 if (i.RearSlipSnap && lean > t.HighSideLeanDeg) return ReleaseKind.HighSide;
-                if (i.FrontSlipSpike && lean > t.FrontSlipLeanDeg) return ReleaseKind.LowSide;
+                if (i.FrontWashout && lean > t.FrontSlipLeanDeg) return ReleaseKind.LowSide;
+                if (lean > t.ExtremeLeanDeg && i.ExtremeLeanSlideS >= t.ExtremeLeanSlideS && t.ExtremeLeanSlideS > 0f) return ReleaseKind.ExtremeLean;
             }
             if (lean > i.MaxLeanDeg + t.LowSideLeanMarginDeg && i.OverLeanGroundedS > t.LowSideGroundedS) return ReleaseKind.LowSide;
             return ReleaseKind.None;
@@ -220,6 +239,7 @@ namespace NoHesi.Core
                 case ReleaseKind.HighSide: return CrashCause.HighSide;
                 case ReleaseKind.Collision: return CrashCause.Collision;
                 case ReleaseKind.LoopOut: return CrashCause.LoopOut;
+                case ReleaseKind.ExtremeLean: return CrashCause.ExtremeLean;
                 default: return CrashCause.Fall;
             }
         }
@@ -228,8 +248,12 @@ namespace NoHesi.Core
 
         /// <summary>
         /// World-space launch for the ragdoll. 'velocity' is the bike's velocity just before the crash; forward/up/right
-        /// are the bike's world axes (unit); leanDeg + = right. Angular velocity: about 'right' positive = tumbling
-        /// forward (head over the bars), about 'forward' positive = rolling to the right.
+        /// are the bike's world axes (unit); leanDeg + = right (Core sign). The result is a true world-space angular
+        /// velocity in the caller's LEFT-HANDED frame (Unity: x right, y up, z forward), usable as Rigidbody.angularVelocity
+        /// without any sign conversion: a point at radius r moves with ω × r, so a positive rate about 'right' tumbles the
+        /// rider forward (head over the bars) and a positive rate about 'forward' rolls the rider to the LEFT. A roll to
+        /// the right (into a right lean) is therefore −forward. (Core's scalar lean/roll sign, + = right, is the opposite
+        /// of the vector's forward component; the BikeTumble kick below is in those scalar signs.)
         /// </summary>
         public static RagdollLaunch RagdollImpulse(float severity, PhysicsVec3 velocity, PhysicsVec3 forward, PhysicsVec3 up, PhysicsVec3 right, float leanDeg, CrashCause cause)
             => RagdollImpulse(severity, velocity, forward, up, right, leanDeg, cause, RagdollImpulseSettings.Default);
@@ -247,7 +271,7 @@ namespace NoHesi.Core
                                + up * (s.HighSideUp + s.HighSideUpPerSev * sev)
                                + forward * (s.HighSideForward + s.HighSideForwardPerSev * sev)
                                - intoLean * (s.HighSideOutward + s.HighSideOutwardPerSev * sev);
-                    r.AngularVelocity = forward * (-leanSign * (s.HighSideRoll + s.HighSideRollPerSev * sev));
+                    r.AngularVelocity = forward * (leanSign * (s.HighSideRoll + s.HighSideRollPerSev * sev));     // rolls away from the lean, over the bike
                     break;
                 case CrashCause.Collision:
                     r.Velocity = velocity * (s.CollisionKeep + s.CollisionKeepPerSev * sev)
@@ -265,13 +289,13 @@ namespace NoHesi.Core
                     r.Velocity = velocity * s.FallKeep
                                + intoLean * (s.FallIntoLean + s.FallIntoLeanPerSev * sev)
                                + up * s.FallUp;
-                    r.AngularVelocity = forward * (leanSign * (s.FallRoll + s.FallRollPerSev * sev));
+                    r.AngularVelocity = forward * (-leanSign * (s.FallRoll + s.FallRollPerSev * sev));           // rolls with the lean
                     break;
                 default:   // LowSide and ExtremeLean: slide along the velocity, low, drifting into the lean
                     r.Velocity = velocity * s.LowSideKeep
                                + up * (s.LowSideUp + s.LowSideUpPerSev * sev)
                                + intoLean * (s.LowSideIntoLean + s.LowSideIntoLeanPerSev * sev);
-                    r.AngularVelocity = forward * (leanSign * (s.LowSideRoll + s.LowSideRollPerSev * sev));
+                    r.AngularVelocity = forward * (-leanSign * (s.LowSideRoll + s.LowSideRollPerSev * sev));     // rolls with the lean, into the slide
                     break;
             }
             return r;

@@ -107,7 +107,11 @@ namespace NoHesi.Tests.Traffic
             return l;
         }
 
-        /// <summary>Smallest bumper-to-bumper gap between any two vehicles whose lateral separation is under one lane width.</summary>
+        /// <summary>
+        /// Smallest bumper-to-bumper gap between any two vehicles that share a lane: lateral separation under 0.75
+        /// lane widths. A lane-splitting motorcycle rides the lane line beside lane-centred vehicles by design, so a
+        /// pair with one is only in conflict when the bodies actually overlap sideways (half widths).
+        /// </summary>
         public float MinSameLaneGap(out int idA, out int idB)
         {
             float min = float.PositiveInfinity; idA = idB = -1;
@@ -115,7 +119,9 @@ namespace NoHesi.Tests.Traffic
                 for (int j = i + 1; j < Vehicles.Count; j++)
                 {
                     var a = Vehicles[i]; var b = Vehicles[j];
-                    if (MathUtil.Abs(LateralLanes(a) - LateralLanes(b)) >= 0.75f) continue;
+                    bool splitPair = a.Out.LaneSplitting || b.Out.LaneSplitting;
+                    float limitLanes = splitPair ? (a.Archetype.HalfWidth + b.Archetype.HalfWidth) / LaneWidth : 0.75f;
+                    if (MathUtil.Abs(LateralLanes(a) - LateralLanes(b)) >= limitLanes) continue;
                     float gap = MathUtil.Abs(a.Distance - b.Distance) - (a.Archetype.LengthM + b.Archetype.LengthM) * 0.5f;
                     if (gap < min) { min = gap; idA = a.Id; idB = b.Id; }
                 }

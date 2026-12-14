@@ -193,6 +193,9 @@ namespace NoHesi.Core
             {
                 case RoadSegmentKind.CurveLeft:
                 case RoadSegmentKind.CurveRight:
+                case RoadSegmentKind.CityStreet:   // a turning street, a sweeping boulevard and the ramp spiral are single eased turns
+                case RoadSegmentKind.Boulevard:
+                case RoadSegmentKind.Ramp:
                     if (t < e) return K * (t / e);
                     if (t > 1f - e) return K * ((1f - t) / e);
                     return K;
@@ -210,10 +213,10 @@ namespace NoHesi.Core
             }
         }
 
-        /// <summary>Ground grade (radians) at normalised position t: a smooth bump for hills and dips, zero otherwise.</summary>
+        /// <summary>Ground grade (radians) at normalised position t: a smooth bump for hills, dips and interchange ramps, zero otherwise.</summary>
         public static float GroundGradeProfile(RoadSegmentPlan plan, float t)
         {
-            if (plan.Kind != RoadSegmentKind.Hill && plan.Kind != RoadSegmentKind.Dip) return 0f;
+            if (plan.Kind != RoadSegmentKind.Hill && plan.Kind != RoadSegmentKind.Dip && plan.Kind != RoadSegmentKind.Ramp) return 0f;
             float shape = t < 0.5f ? MathUtil.SmoothStep(t * 2f) : MathUtil.SmoothStep(2f - t * 2f);
             return plan.GradeChangeDeg * MathUtil.Deg2Rad * shape;
         }
