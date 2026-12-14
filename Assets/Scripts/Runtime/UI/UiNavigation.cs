@@ -42,6 +42,7 @@ namespace NoHesi.UI
         [Tooltip("Interval between repeats while held (s, unscaled).")] public float repeatIntervalS = 0.12f;
         [Tooltip("Columns per row for grids; groups can override per push (0 = treat as a vertical list).")] public int defaultColumns = 0;
         [Tooltip("Suppress UI Toolkit's own axis-driven focus navigation so the highlight never moves twice per press.")] public bool suppressBuiltInNavigation = true;
+        [Tooltip("Fraction of a slider's range moved per left/right press while it is highlighted.")] [Range(0.01f, 0.5f)] public float sliderStepFraction = 0.05f;
 
         readonly List<FocusGroup> stack = new List<FocusGroup>(8);
         readonly Dictionary<FocusGroup, int> columnsByGroup = new Dictionary<FocusGroup, int>();
@@ -162,6 +163,13 @@ namespace NoHesi.UI
             int n = g.Items.Count;
             if (n == 0) return;
             int columns = columnsByGroup.TryGetValue(g, out var c) ? c : 0;
+            // Left/right on a highlighted slider nudges its value instead of moving the highlight.
+            if (columns <= 1 && (dir == -2 || dir == 2) && Highlighted(g) is Slider slider)
+            {
+                float range = slider.highValue - slider.lowValue;
+                slider.value = Mathf.Clamp(slider.value + Mathf.Sign(dir) * range * sliderStepFraction, slider.lowValue, slider.highValue);
+                return;
+            }
             int step;
             if (columns > 1)
             {

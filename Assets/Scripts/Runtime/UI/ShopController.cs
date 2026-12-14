@@ -1,0 +1,446 @@
+using System;
+using System.Collections.Generic;
+using NoHesi.Core;
+using NoHesi.Core.UI;
+using NoHesi.Progression;
+using UnityEngine;
+using UnityEngine.UIElements;
+
+namespace NoHesi.UI
+{
+    /// <summary>
+    /// Shop (design §13.2): three tabs driven by <see cref="ShopService"/>. Motorcycles: cards with rating
+    /// bars, price and Buy / Select. Upgrades: six tracks for the inspected bike with level pips, the next
+    /// tier's physical effect text, price and Buy. Rider gear: a card grid per slot with Buy / Equip. The
+    /// wallet header, status line and Back button are always visible. Rebuilds the open tab whenever the
+    /// service reports a change; everything is gamepad navigable through <see cref="UiNavigation"/>.
+    /// </summary>
+    [DefaultExecutionOrder(410)]
+    public sealed class ShopController : MonoBehaviour
+    {
+        public enum Tab { Motorcycles, Upgrades, Gear }
+
+        [Header("Scenes")]
+        [Tooltip("Scene loaded by Back when this is the Shop scene (not loadable → the overlay simply closes).")] public string menuSceneName = UiScenes.MainMenu;
+        [Tooltip("Build and show the shop as soon as this component is enabled (Shop scene). Off = overlay opened with Show().")] public bool startVisible = true;
+
+        [Header("Layout")]
+        [Tooltip("Cards per row in the bike and gear grids.")] public int gridColumns = 3;
+        [Tooltip("Card width (px).")] public float cardWidth = 400f;
+        [Tooltip("Font size of card text.")] public float fontSize = 24f;
+        [Tooltip("Title font size.")] public float titleFontSize = 52f;
+        [Tooltip("Tab to open first.")] public Tab initialTab = Tab.Motorcycles;
+
+        ShopService service;
+        VisualElement overlay, content;
+        Label walletLabel, statusLabel, tabTitle;
+        Button[] tabButtons;
+        UiNavigation.FocusGroup group;
+        Tab tab;
+        Action onClose;
+        bool visible;
+        readonly List<ShopService.GearRow> gearRows = new List<ShopService.GearRow>(16);
+        readonly List<string> ownedBikes = new List<string>(8);
+
+        public bool IsVisible => visible;
+        public Tab CurrentTab => tab;
+        public ShopService Service => service;
+
+        void OnEnable()
+        {
+            if (startVisible) Show();
+        }
+
+        void OnDisable() { if (visible) Hide(); }
+
+        void EnsureService()
+        {
+            if (service != null) return;
+            service = GameServices.Get<ShopService>() ?? new ShopService();
+            service.Changed += OnServiceChanged;
+            service.ActionCompleted += OnActionCompleted;
+        }
+
+        void OnDestroy()
+        {
+            if (service != null) { service.Changed -= OnServiceChanged; service.ActionCompleted -= OnActionCompleted; }
+        }
+
+        // ------------------------------------------------------------------ show / hide
+
+        public void Show(Action onCloseCallback = null)
+        {
+            var ui = UiRoot.EnsureExists();
+            if (ui == null || !ui.IsReady) return;
+            if (visible) Hide();
+            EnsureService();
+            service.Refresh();
+            onClose = onCloseCallback;
+            tab = initialTab;
+
+            overlay = UiStyle.MakeOverlay(new Color(0.01f, 0.01f, 0.03f, 0.9f));
+            overlay.style.justifyContent = Justify.FlexStart;
+            overlay.style.alignItems = Align.Stretch;
+            overlay.style.paddingLeft = 60; overlay.style.paddingRight = 60; overlay.style.paddingTop = 30; overlay.style.paddingBottom = 30;
+
+            var header = UiStyle.Row();
+            header.style.justifyContent = Justify.SpaceBetween;
+            header.Add(UiStyle.MakeLabel("SHOP", titleFontSize, UiStyle.Magenta, FontStyle.Bold));
+            walletLabel = UiStyle.MakeLabel(HudFormat.FormatMoney(service.Money), titleFontSize * 0.8f, UiStyle.Green, FontStyle.Bold);
+            var back = UiStyle.MakeButton("Back", Back, fontSize + 2f, 160f);
+            var headerRight = UiStyle.Row();
+            headerRight.Add(walletLabel); headerRight.Add(UiStyle.Spacer(24f, 1f)); headerRight.Add(back);
+            header.Add(headerRight);
+            overlay.Add(header);
+
+            var tabs = UiStyle.Row();
+            tabButtons = new Button[3];
+            tabButtons[0] = UiStyle.MakeButton("Motorcycles", () => SetTab(Tab.Motorcycles), fontSize + 2f, 220f);
+            tabButtons[1] = UiStyle.MakeButton("Upgrades", () => SetTab(Tab.Upgrades), fontSize + 2f, 220f);
+            tabButtons[2] = UiStyle.MakeButton("Rider gear", () => SetTab(Tab.Gear), fontSize + 2f, 220f);
+            foreach (var b in tabButtons) tabs.Add(b);
+            tabs.Add(UiStyle.Flex());
+            statusLabel = UiStyle.MakeLabel("", fontSize, UiStyle.TextDim);
+            tabs.Add(statusLabel);
+            overlay.Add(tabs);
+
+            tabTitle = UiStyle.MakeLabel("", fontSize * 1.2f, UiStyle.Cyan, FontStyle.Bold);
+            tabTitle.style.marginTop = 10;
+            overlay.Add(tabTitle);
+
+            var scroll = new ScrollView(ScrollViewMode.Vertical);
+            scroll.style.flexGrow = 1;
+            scroll.style.marginTop = 8;
+            content = scroll.contentContainer;
+            overlay.Add(scroll);
+
+            ui.MenuLayer.Add(overlay);
+            visible = true;
+            BuildTab();
+        }
+
+        public void Hide()
+        {
+            if (!visible) return;
+            visible = false;
+            PopGroup();
+            if (overlay != null) overlay.RemoveFromHierarchy();
+            overlay = null; content = null;
+        }
+
+        void Back()
+        {
+            var cb = onClose;
+            onClose = null;
+            Hide();
+            if (cb != null) { cb(); return; }
+            if (!string.IsNullOrEmpty(menuSceneName) && UiScenes.CanLoad(menuSceneName)) UiScenes.SaveAndLoad(menuSceneName);
+        }
+
+        public void SetTab(Tab t)
+        {
+            tab = t;
+            if (visible) BuildTab();
+        }
+
+        void OnServiceChanged()
+        {
+            if (!visible) return;
+            walletLabel.text = HudFormat.FormatMoney(service.Money);
+            BuildTab();
+        }
+
+        void OnActionCompleted(PurchaseResult r, string message)
+        {
+            if (statusLabel == null) return;
+            statusLabel.text = message;
+            statusLabel.style.color = r == PurchaseResult.Success ? UiStyle.Green : UiStyle.Danger;
+        }
+
+        // ------------------------------------------------------------------ tabs
+
+        void PopGroup()
+        {
+            var ui = UiRoot.Current;
+            if (ui != null && ui.Navigation != null && group != null) ui.Navigation.Pop(group);
+            group = null;
+        }
+
+        void BuildTab()
+        {
+            if (content == null) return;
+            content.Clear();
+            PopGroup();
+            var ui = UiRoot.Current;
+            int columns = tab == Tab.Upgrades ? 0 : Mathf.Max(1, gridColumns);
+            if (ui != null && ui.Navigation != null) group = ui.Navigation.Push("shop-" + tab, Back, columns);
+            for (int i = 0; i < tabButtons.Length; i++) UiStyle.SetBorderColor(tabButtons[i], (int)tab == i ? UiStyle.Magenta : UiStyle.Transparent);
+            switch (tab)
+            {
+                case Tab.Motorcycles: BuildBikes(); break;
+                case Tab.Upgrades: BuildUpgrades(); break;
+                default: BuildGear(); break;
+            }
+        }
+
+        VisualElement Grid()
+        {
+            var g = new VisualElement { pickingMode = PickingMode.Ignore };
+            g.style.flexDirection = FlexDirection.Row;
+            g.style.flexWrap = Wrap.Wrap;
+            return g;
+        }
+
+        VisualElement Card()
+        {
+            var c = UiStyle.MakePanel(16f, UiStyle.PanelBg, 10f);
+            c.style.width = cardWidth;
+            c.style.marginRight = 16; c.style.marginBottom = 16;
+            return c;
+        }
+
+        void Nav(VisualElement e) { var ui = UiRoot.Current; if (group != null && ui != null && ui.Navigation != null) ui.Navigation.Add(group, e); }
+
+        void BuildBikes()
+        {
+            tabTitle.text = "MOTORCYCLES";
+            var grid = Grid();
+            var bikes = service.Bikes;
+            for (int i = 0; i < bikes.Count; i++)
+            {
+                var row = bikes[i];
+                var card = Card();
+                var nameRow = UiStyle.Row();
+                nameRow.style.justifyContent = Justify.SpaceBetween;
+                nameRow.Add(UiStyle.MakeLabel(row.Name, fontSize * 1.3f, row.Selected ? UiStyle.Cyan : UiStyle.Text, FontStyle.Bold));
+                if (row.Selected) nameRow.Add(UiStyle.MakeLabel("SELECTED", fontSize * 0.7f, UiStyle.Cyan, FontStyle.Bold));
+                else if (row.Owned) nameRow.Add(UiStyle.MakeLabel("OWNED", fontSize * 0.7f, UiStyle.Green, FontStyle.Bold));
+                card.Add(nameRow);
+                card.Add(UiStyle.MakeLabel(row.Class, fontSize * 0.8f, UiStyle.TextDim));
+                var desc = UiStyle.MakeLabel(row.Description, fontSize * 0.75f, UiStyle.TextDim);
+                desc.style.whiteSpace = WhiteSpace.Normal; desc.style.marginTop = 4; desc.style.marginBottom = 6;
+                card.Add(desc);
+                var spec = row.Spec ?? new BikeSpec();
+                Rating(card, "Accel", spec.ratingAcceleration);
+                Rating(card, "Speed", spec.ratingTopSpeed);
+                Rating(card, "Brakes", spec.ratingBraking);
+                Rating(card, "Handling", spec.ratingHandling);
+                Rating(card, "Wheelie", spec.ratingWheelie);
+                var units = service.Data.settings.speedUnit;
+                card.Add(UiStyle.MakeLabel(Mathf.RoundToInt(spec.peakPowerHp) + " hp  ·  " + Mathf.RoundToInt(spec.massKg) + " kg  ·  " + HudFormat.FormatSpeedWithUnit(Units.KmhToMs(spec.topSpeedKmh), units) + (row.UpgradeLevelsTotal > 0 ? "  ·  " + row.UpgradeLevelsTotal + " upgrades" : ""), fontSize * 0.75f, UiStyle.TextDim));
+
+                var footer = UiStyle.Row();
+                footer.style.justifyContent = Justify.SpaceBetween;
+                footer.style.marginTop = 8;
+                string id = row.Id;
+                if (!row.Owned)
+                {
+                    footer.Add(UiStyle.MakeLabel(HudFormat.FormatMoney(row.Price), fontSize, row.Affordable ? UiStyle.Green : UiStyle.Danger, FontStyle.Bold));
+                    var buy = UiStyle.MakeButton("Buy", () => service.BuyBike(id), fontSize, 140f);
+                    UiStyle.SetButtonEnabled(buy, row.Affordable);
+                    footer.Add(buy); Nav(buy);
+                }
+                else
+                {
+                    footer.Add(UiStyle.MakeLabel(row.Selected ? "Ready to ride" : "In the garage", fontSize * 0.85f, UiStyle.TextDim));
+                    var select = UiStyle.MakeButton(row.Selected ? "Selected" : "Select", () => service.SelectBike(id), fontSize, 140f);
+                    UiStyle.SetButtonEnabled(select, !row.Selected);
+                    footer.Add(select); Nav(select);
+                }
+                card.Add(footer);
+                grid.Add(card);
+            }
+            content.Add(grid);
+        }
+
+        void Rating(VisualElement card, string label, float rating)
+        {
+            var row = UiStyle.Row(1f);
+            var l = UiStyle.MakeLabel(label, fontSize * 0.75f, UiStyle.TextDim);
+            l.style.minWidth = 90;
+            var bar = UiStyle.MakeBar(cardWidth - 150f, 8f, UiStyle.Cyan, UiStyle.BarTrack);
+            UiStyle.SetBar(bar, HudFormat.Rating01(rating));
+            row.Add(l); row.Add(bar);
+            card.Add(row);
+        }
+
+        void BuildUpgrades()
+        {
+            string bikeId = service.InspectedBikeId;
+            var bikeSpec = BikeCatalog.Get(bikeId);
+            tabTitle.text = "UPGRADES · " + (bikeSpec != null ? bikeSpec.displayName : bikeId);
+
+            // Bike chooser among owned bikes.
+            ownedBikes.Clear();
+            for (int i = 0; i < service.Bikes.Count; i++) if (service.Bikes[i].Owned) ownedBikes.Add(service.Bikes[i].Id);
+            if (ownedBikes.Count > 1)
+            {
+                var chooser = UiStyle.Row();
+                var prev = UiStyle.MakeButton("◄ Previous bike", () => StepBike(-1), fontSize * 0.9f, 220f);
+                var next = UiStyle.MakeButton("Next bike ►", () => StepBike(1), fontSize * 0.9f, 220f);
+                chooser.Add(prev); chooser.Add(next);
+                content.Add(chooser);
+                Nav(prev); Nav(next);
+            }
+
+            var current = service.CurrentInspectedSpec();
+            var ups = service.Upgrades;
+            for (int i = 0; i < ups.Count; i++)
+            {
+                var u = ups[i];
+                var row = UiStyle.MakePanel(14f, UiStyle.PanelBg, 8f);
+                row.style.flexDirection = FlexDirection.Row;
+                row.style.alignItems = Align.Center;
+                row.style.marginBottom = 10;
+
+                var left = UiStyle.Column();
+                left.style.width = 260;
+                left.Add(UiStyle.MakeLabel(u.Name, fontSize * 1.1f, UiStyle.Text, FontStyle.Bold));
+                var pips = UiStyle.Row();
+                for (int p = 1; p <= UpgradeCatalog.MaxLevel; p++)
+                {
+                    var pip = new VisualElement { pickingMode = PickingMode.Ignore };
+                    pip.style.width = 22; pip.style.height = 10; pip.style.marginRight = 4; pip.style.marginTop = 6;
+                    pip.style.backgroundColor = p <= u.Level ? UiStyle.Cyan : UiStyle.BarTrack;
+                    UiStyle.SetRadius(pip, 3f);
+                    pips.Add(pip);
+                }
+                pips.Add(UiStyle.MakeLabel(u.Maxed ? "  MAX" : "  Tier " + u.Level + " / " + UpgradeCatalog.MaxLevel, fontSize * 0.7f, UiStyle.TextDim));
+                left.Add(pips);
+                row.Add(left);
+
+                var mid = UiStyle.Column();
+                mid.style.flexGrow = 1;
+                if (!u.Maxed)
+                {
+                    mid.Add(UiStyle.MakeLabel("Next: " + u.NextTierName, fontSize * 0.9f, UiStyle.Magenta, FontStyle.Bold));
+                    var effect = UiStyle.MakeLabel(u.NextTierDescription, fontSize * 0.75f, UiStyle.TextDim);
+                    effect.style.whiteSpace = WhiteSpace.Normal;
+                    mid.Add(effect);
+                    var preview = service.PreviewNextUpgrade(u.Category);
+                    if (preview != null && current != null) mid.Add(UiStyle.MakeLabel(Delta(current, preview), fontSize * 0.7f, UiStyle.Cyan));
+                }
+                else mid.Add(UiStyle.MakeLabel("Fully upgraded", fontSize * 0.9f, UiStyle.Green, FontStyle.Bold));
+                row.Add(mid);
+
+                var right = UiStyle.Row();
+                right.style.justifyContent = Justify.FlexEnd;
+                right.style.minWidth = 300;
+                var cat = u.Category;
+                if (!u.Maxed)
+                {
+                    right.Add(UiStyle.MakeLabel(HudFormat.FormatMoney(u.NextPrice), fontSize, u.Affordable ? UiStyle.Green : UiStyle.Danger, FontStyle.Bold));
+                    var buy = UiStyle.MakeButton("Buy", () => service.BuyUpgrade(cat), fontSize, 140f);
+                    UiStyle.SetButtonEnabled(buy, u.Affordable);
+                    right.Add(buy); Nav(buy);
+                }
+                row.Add(right);
+                content.Add(row);
+            }
+        }
+
+        static string Delta(BikeSpec a, BikeSpec b)
+        {
+            string s = "";
+            s += Part("torque", b.peakTorqueNm / Mathf.Max(1f, a.peakTorqueNm));
+            s += Part("grip", b.tireGripDry / Mathf.Max(0.01f, a.tireGripDry));
+            s += Part("brakes", b.frontBrakeTorqueNm / Mathf.Max(1f, a.frontBrakeTorqueNm));
+            s += Part("lean rate", b.leanRateDegPerS / Mathf.Max(1f, a.leanRateDegPerS));
+            s += Part("springs", b.frontSpringN / Mathf.Max(1f, a.frontSpringN));
+            if (b.redlineRpm > a.redlineRpm + 1f) s += "  redline +" + Mathf.RoundToInt(b.redlineRpm - a.redlineRpm) + " rpm";
+            if (b.shiftTimeS < a.shiftTimeS - 1e-4f) s += "  shift " + (b.shiftTimeS * 1000f).ToString("0") + " ms";
+            return s.Length == 0 ? "" : "Effect:" + s;
+        }
+
+        static string Part(string label, float ratio)
+        {
+            int pct = Mathf.RoundToInt((ratio - 1f) * 100f);
+            return pct == 0 ? "" : "  " + label + " " + (pct > 0 ? "+" : "") + pct + "%";
+        }
+
+        void StepBike(int dir)
+        {
+            if (ownedBikes.Count == 0) return;
+            int idx = ownedBikes.IndexOf(service.InspectedBikeId);
+            idx = ((idx + dir) % ownedBikes.Count + ownedBikes.Count) % ownedBikes.Count;
+            service.InspectedBikeId = ownedBikes[idx];
+            BuildTab();
+        }
+
+        void BuildGear()
+        {
+            tabTitle.text = "RIDER GEAR";
+            for (int s = 0; s <= (int)GearSlot.FullOutfit; s++)
+            {
+                var slot = (GearSlot)s;
+                service.GetGearRows(slot, gearRows);
+                if (gearRows.Count == 0) continue;
+                var head = UiStyle.MakeLabel(SlotName(slot), fontSize, UiStyle.Magenta, FontStyle.Bold);
+                head.style.marginTop = 10; head.style.marginBottom = 6;
+                content.Add(head);
+                var grid = Grid();
+                for (int i = 0; i < gearRows.Count; i++)
+                {
+                    var g = gearRows[i];
+                    var item = g.Item;
+                    var card = Card();
+                    card.style.width = cardWidth * 0.8f;
+                    var top = UiStyle.Row();
+                    var swatch = new VisualElement { pickingMode = PickingMode.Ignore };
+                    swatch.style.width = 28; swatch.style.height = 28; swatch.style.marginRight = 10;
+                    swatch.style.backgroundColor = ParseColor(item.colorHex, Color.gray);
+                    UiStyle.SetRadius(swatch, 6f);
+                    UiStyle.SetBorder(swatch, 2f, ParseColor(item.accentHex, UiStyle.TextDim));
+                    top.Add(swatch);
+                    top.Add(UiStyle.MakeLabel(item.name, fontSize, g.Equipped ? UiStyle.Cyan : UiStyle.Text, FontStyle.Bold));
+                    card.Add(top);
+                    var desc = UiStyle.MakeLabel(item.description, fontSize * 0.7f, UiStyle.TextDim);
+                    desc.style.whiteSpace = WhiteSpace.Normal; desc.style.marginTop = 4;
+                    card.Add(desc);
+                    if (!item.IsOutfit) card.Add(UiStyle.MakeLabel("Protection " + HudFormat.Percent(item.protectionRating) + "%" + (item.slot == GearSlot.Helmet ? "  ·  Visor " + HudFormat.Percent(item.visorAperture) + "%" : ""), fontSize * 0.7f, UiStyle.TextDim));
+                    var footer = UiStyle.Row();
+                    footer.style.justifyContent = Justify.SpaceBetween;
+                    footer.style.marginTop = 8;
+                    string id = item.id;
+                    if (!g.Owned)
+                    {
+                        footer.Add(UiStyle.MakeLabel(HudFormat.FormatMoney(item.price), fontSize, g.Affordable ? UiStyle.Green : UiStyle.Danger, FontStyle.Bold));
+                        var buy = UiStyle.MakeButton("Buy", () => service.BuyGear(id), fontSize * 0.9f, 120f);
+                        UiStyle.SetButtonEnabled(buy, g.Affordable);
+                        footer.Add(buy); Nav(buy);
+                    }
+                    else
+                    {
+                        footer.Add(UiStyle.MakeLabel(g.Equipped ? "EQUIPPED" : "Owned", fontSize * 0.8f, g.Equipped ? UiStyle.Cyan : UiStyle.TextDim, FontStyle.Bold));
+                        var equip = UiStyle.MakeButton(g.Equipped ? "Equipped" : "Equip", () => service.EquipGear(id), fontSize * 0.9f, 120f);
+                        UiStyle.SetButtonEnabled(equip, !g.Equipped);
+                        footer.Add(equip); Nav(equip);
+                    }
+                    card.Add(footer);
+                    grid.Add(card);
+                }
+                content.Add(grid);
+            }
+        }
+
+        static string SlotName(GearSlot slot)
+        {
+            switch (slot)
+            {
+                case GearSlot.Helmet: return "HELMETS";
+                case GearSlot.Jacket: return "JACKETS";
+                case GearSlot.Pants: return "PANTS";
+                case GearSlot.Gloves: return "GLOVES";
+                case GearSlot.Boots: return "BOOTS";
+                default: return "FULL OUTFITS";
+            }
+        }
+
+        static Color ParseColor(string hex, Color fallback)
+        {
+            if (string.IsNullOrEmpty(hex)) return fallback;
+            string h = hex.StartsWith("#") ? hex : "#" + hex;
+            return ColorUtility.TryParseHtmlString(h, out var c) ? c : fallback;
+        }
+    }
+}
