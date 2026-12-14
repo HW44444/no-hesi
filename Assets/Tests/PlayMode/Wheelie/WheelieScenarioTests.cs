@@ -324,6 +324,7 @@ namespace NoHesi.Tests.PlayMode
             Assert.AreEqual(r.DistanceM, wheelie.Stats.LongestDistanceM, 1e-4f);
             Assert.IsTrue(wheelie.HasResult);
             Assert.AreEqual(0, crashes.Count);
+            yield return new WaitForFixedUpdate();      // SetWheelieInfo lands in the controller's next telemetry
             Assert.IsFalse(bike.Telemetry.WheelieActive, "telemetry no longer flags a wheelie");
         }
     }
