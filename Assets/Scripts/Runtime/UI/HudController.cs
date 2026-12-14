@@ -33,6 +33,8 @@ namespace NoHesi.UI
         [Tooltip("Gear label font size.")] public float gearFontSize = 60f;
         [Tooltip("Keep only speed, police warning and wheelie gauge (design 'Minimal HUD').")] public bool minimalHud = false;
         [Tooltip("Read the speed unit from the saved settings every text tick (off: the unit set with SetUnits).")] public bool useSavedUnits = true;
+        [Tooltip("Flip MPH / KM/H when the units action is pressed during a run (RiderInput.UnitsToggle, design §3.1) and store it in the save.")] public bool handleUnitsToggle = true;
+        [Tooltip("Toast the new unit when it is toggled in-run.")] public bool toastUnitsToggle = true;
 
         [Header("Tachometer")]
         [Tooltip("Diameter of the tachometer arc (px).")] public float tachSizePx = 300f;
@@ -141,6 +143,8 @@ namespace NoHesi.UI
         readonly string[] lastUpKind = new string[2];
         readonly int[] lastUpDist = { -1, -1 };
         bool built;
+        MotorcycleController unitsSource;
+        bool pendingUnitsToggle, prevPolledUnitsToggle;
 
         public VisualElement Root => root;
         public string SpeedText => speedLabel != null ? speedLabel.text : "";
@@ -178,6 +182,7 @@ namespace NoHesi.UI
             RunEvents.LaneSplit -= OnLaneSplit;
             RunEvents.WheelieEnded -= OnWheelieEnded;
             RunEvents.RunStarted -= OnRunStarted;
+            BindUnitsSource(null);
             if (root != null) root.RemoveFromHierarchy();
             if (toastColumn != null) toastColumn.RemoveFromHierarchy();
             root = null; toastColumn = null; built = false;
@@ -401,6 +406,56 @@ namespace NoHesi.UI
                 dialMaxRpm = GaugeMath.DialMaxRpm(lastSpec != null ? lastSpec.redlineRpm : 14000f, tachHeadroom);
                 if (tach != null) tach.RedlineFraction = GaugeMath.RpmFraction(lastSpec != null ? lastSpec.redlineRpm : 14000f, dialMaxRpm);
             }
+            if (isActiveAndEnabled) BindUnitsSource(player as MotorcycleController);
+        }
+
+        // ------------------------------------------------------------------ units action
+
+        /// <summary>
+        /// The controller consumes the one-shot buttons in FixedUpdate, so the press is read from its LastInput in
+        /// the telemetry callback (every physics step) rather than polled per frame, where it could be missed.
+        /// </summary>
+        void BindUnitsSource(MotorcycleController controller)
+        {
+            if (ReferenceEquals(controller, unitsSource)) return;
+            if (unitsSource != null) unitsSource.TelemetryUpdated -= OnTelemetryForUnits;
+            unitsSource = controller;
+            if (unitsSource != null) unitsSource.TelemetryUpdated += OnTelemetryForUnits;
+        }
+
+        void OnTelemetryForUnits(MotorcycleTelemetry t)
+        {
+            if (unitsSource != null && unitsSource.LastInput.UnitsToggle) pendingUnitsToggle = true;
+        }
+
+        void PollUnitsToggle()
+        {
+            if (!handleUnitsToggle) { pendingUnitsToggle = false; return; }
+            if (unitsSource == null)
+            {
+                // No controller reads the input (stub players, tests): edge-detect the live value instead.
+                var input = GameServices.Input;
+                bool held = input != null && input.Current.UnitsToggle;
+                if (held && !prevPolledUnitsToggle) pendingUnitsToggle = true;
+                prevPolledUnitsToggle = held;
+            }
+            if (!pendingUnitsToggle) return;
+            pendingUnitsToggle = false;
+            ToggleUnits();
+        }
+
+        /// <summary>Flips MPH / KM/H: in the saved settings (written at once) when the HUD follows them, else just on this HUD.</summary>
+        public void ToggleUnits()
+        {
+            if (useSavedUnits && save != null && save.Data != null && save.Data.settings != null)
+            {
+                save.Data.settings.speedUnit = SettingsMath.NextUnit(save.Data.settings.speedUnit);
+                units = save.Data.settings.speedUnit;
+                save.Save();
+            }
+            else units = SettingsMath.NextUnit(units);
+            if (toastUnitsToggle && toasts != null) toasts.Push(Units.SpeedLabel(units), Time.unscaledTime, ToastKind.Info);
+            if (built) UpdateTexts(0f);
         }
 
         // ------------------------------------------------------------------ per frame
@@ -416,6 +471,7 @@ namespace NoHesi.UI
             MotorcycleTelemetry tel = player != null ? player.Telemetry : default;
             float speed = player != null ? Mathf.Abs(tel.SpeedMs) : 0f;
 
+            PollUnitsToggle();
             UpdateTachometer(in tel, now);
             UpdateWheelieGauge(in tel, dt);
             UpdatePolice(speed, now);

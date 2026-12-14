@@ -50,6 +50,12 @@ namespace NoHesi.UI
         int heldDir;       // -1 up, +1 down, -2 left, +2 right, 0 none
         bool suppressed;
 
+        /// <summary>
+        /// While true no navigation input is read (the Settings screen sets it during "press a key" capture so the
+        /// captured key does not also move the highlight, submit or cancel).
+        /// </summary>
+        public bool Suspended { get; set; }
+
         public FocusGroup Active => stack.Count > 0 ? stack[stack.Count - 1] : null;
         public int Depth => stack.Count;
 
@@ -132,7 +138,7 @@ namespace NoHesi.UI
         void Update()
         {
             var g = Active;
-            if (g == null) { heldDir = 0; return; }
+            if (g == null || Suspended) { heldDir = 0; return; }
             float dt = Time.unscaledDeltaTime;
 
             int dir = ReadDirection();
@@ -217,7 +223,17 @@ namespace NoHesi.UI
             var e = Highlighted(g);
             if (e == null) return;
             UiStyle.SetHighlight(e, true);
-            if (e.panel != null) e.Focus();
+            if (e.panel == null) return;
+            e.Focus();
+            // Keep the highlight on screen when the screen scrolls (Settings, Shop).
+            for (var p = e.hierarchy.parent; p != null; p = p.hierarchy.parent)
+            {
+                if (p is ScrollView scroll)
+                {
+                    if (scroll.contentContainer != null && scroll.contentContainer.Contains(e)) scroll.ScrollTo(e);
+                    break;
+                }
+            }
         }
 
         void Unhighlight(FocusGroup g)

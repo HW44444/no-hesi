@@ -6,8 +6,10 @@ namespace NoHesi.UI
 {
     /// <summary>
     /// Owns the single runtime UI Toolkit document of a scene. Creates a <see cref="PanelSettings"/> in code
-    /// (scale with screen size, 1920×1080 reference, match 0.5), loads a theme style sheet only if one is
-    /// found in Resources (otherwise every element carries explicit inline styles from <see cref="UiStyle"/>),
+    /// (scale with screen size, 1920×1080 reference, match 0.5), loads the default runtime theme from Resources
+    /// (Assets/Resources/UnityDefaultRuntimeTheme.tss; every element additionally carries explicit inline styles
+    /// from <see cref="UiStyle"/>, including the parts of sliders, toggles and scroll views, so the UI is
+    /// usable even when the theme asset is missing),
     /// and exposes the root plus named full-screen layers (HUD below menus below toasts). Also attaches the
     /// <see cref="UiNavigation"/> keyboard/gamepad focus helper and, when the uGUI package is present, a
     /// legacy EventSystem + StandaloneInputModule (resolved by reflection so the Runtime assembly never depends
@@ -23,7 +25,7 @@ namespace NoHesi.UI
         [Tooltip("Reference resolution for ScaleWithScreenSize (design: 1920×1080).")] public Vector2Int referenceResolution = new Vector2Int(1920, 1080);
         [Tooltip("Width/height match for ScaleWithScreenSize (0 = match width, 1 = match height).")] [Range(0f, 1f)] public float match = 0.5f;
         [Tooltip("Sort order of the panel among other UI documents.")] public float sortingOrder = 0f;
-        [Tooltip("Resources path of an optional ThemeStyleSheet. Not found → null theme, inline styles only.")] public string themeResourcePath = "UnityDefaultRuntimeTheme";
+        [Tooltip("Resources path of the ThemeStyleSheet (the project ships Assets/Resources/UnityDefaultRuntimeTheme.tss). Not found → null theme and a warning; the inline styles keep every control usable.")] public string themeResourcePath = "UnityDefaultRuntimeTheme";
         [Tooltip("Keep the document alive across scene loads (off: each scene bootstrap creates its own).")] public bool persistAcrossScenes = false;
 
         [Header("Font")]
@@ -151,8 +153,11 @@ namespace NoHesi.UI
         ThemeStyleSheet LoadTheme()
         {
             if (string.IsNullOrEmpty(themeResourcePath)) return null;
-            try { return Resources.Load<ThemeStyleSheet>(themeResourcePath); }
-            catch (Exception) { return null; }
+            ThemeStyleSheet theme = null;
+            try { theme = Resources.Load<ThemeStyleSheet>(themeResourcePath); }
+            catch (Exception) { theme = null; }
+            if (theme == null) Debug.LogWarning("[UI] Theme style sheet '" + themeResourcePath + "' was not found in Resources; built-in controls fall back to the inline styles of UiStyle.");
+            return theme;
         }
 
         void TryCreateLegacyEventSystem()
@@ -172,7 +177,9 @@ namespace NoHesi.UI
 
     /// <summary>
     /// Inline styling helpers and the palette: near-black translucent panels, white text, cyan/magenta
-    /// accents, red for danger. Every element is styled explicitly so nothing depends on a theme asset.
+    /// accents, red for danger. Every element is styled explicitly, and the internal parts of the built-in
+    /// controls (slider tracker and dragger, toggle checkmark, scroll view viewport and scroller) get their
+    /// sizes, colours and overflow here as well, so they work with or without the default theme's USS.
     /// </summary>
     public static class UiStyle
     {
@@ -300,8 +307,46 @@ namespace NoHesi.UI
         {
             var t = new Toggle(label) { value = value, focusable = true };
             StyleField(t, fontSize);
-            t.RegisterValueChangedCallback(evt => onChange?.Invoke(evt.newValue));
+            StyleToggleParts(t, fontSize);
+            t.RegisterValueChangedCallback(evt => { RefreshToggle(t); onChange?.Invoke(evt.newValue); });
             return t;
+        }
+
+        /// <summary>Checkbox box: explicit size, border and a filled centre when on (the default theme only adds its tick image on top).</summary>
+        static void StyleToggleParts(Toggle t, float fontSize)
+        {
+            var box = ToggleBox(t);
+            if (box == null) return;
+            float size = Mathf.Round(fontSize * 1.15f);
+            box.style.width = size; box.style.height = size;
+            box.style.minWidth = size; box.style.minHeight = size;
+            box.style.flexShrink = 0;
+            SetMargin(box, 0f);
+            SetBorder(box, 2f, TextDim);
+            SetRadius(box, 4f);
+            var input = box.parent;
+            if (input != null && input != t)
+            {
+                input.style.flexDirection = FlexDirection.Row;
+                input.style.alignItems = Align.Center;
+                input.style.justifyContent = Justify.FlexEnd;
+                input.style.minHeight = size;
+            }
+            t.style.flexDirection = FlexDirection.Row;
+            t.style.alignItems = Align.Center;
+            RefreshToggle(t);
+        }
+
+        static VisualElement ToggleBox(Toggle t) => t.Q(className: Toggle.checkmarkUssClassName) ?? t.Q("unity-checkmark");
+
+        /// <summary>Repaints a toggle's box from its value (call after SetValueWithoutNotify).</summary>
+        public static void RefreshToggle(Toggle t)
+        {
+            if (t == null) return;
+            var box = ToggleBox(t);
+            if (box == null) return;
+            box.style.backgroundColor = t.value ? Cyan : Transparent;
+            SetBorderColor(box, t.value ? Cyan : TextDim);
         }
 
         public static Slider MakeSlider(string label, float min, float max, float value, Action<float> onChange, float fontSize = 24f)
@@ -309,8 +354,141 @@ namespace NoHesi.UI
             var s = new Slider(label, min, max) { value = value, focusable = true };
             StyleField(s, fontSize);
             s.style.minWidth = 420;
+            StyleSliderParts(s, Mathf.Round(fontSize * 1.2f), 6f, Mathf.Round(fontSize * 0.8f), Cyan);
             s.RegisterValueChangedCallback(evt => onChange?.Invoke(evt.newValue));
             return s;
+        }
+
+        /// <summary>
+        /// Gives a horizontal slider's internal parts explicit geometry: the input and drag container stretch,
+        /// the tracker is a centred bar and the dragger a round knob with a real size (the slider positions the
+        /// dragger from its resolved width, which is zero without styles).
+        /// </summary>
+        static void StyleSliderParts(Slider s, float height, float trackHeight, float knob, Color knobColor)
+        {
+            s.style.flexDirection = FlexDirection.Row;
+            s.style.alignItems = Align.Center;
+            var input = s.Q(className: BaseSlider<float>.inputUssClassName);
+            if (input != null)
+            {
+                input.style.flexGrow = 1; input.style.flexShrink = 1;
+                input.style.minWidth = 160;
+                input.style.height = height;
+                input.style.flexDirection = FlexDirection.Row;
+                SetMargin(input, 0f);
+            }
+            var container = s.Q(className: BaseSlider<float>.dragContainerUssClassName);
+            if (container != null)
+            {
+                container.style.flexGrow = 1; container.style.flexShrink = 1;
+                container.style.height = height;
+                SetMargin(container, 0f);
+            }
+            var tracker = s.Q(className: BaseSlider<float>.trackerUssClassName);
+            if (tracker != null)
+            {
+                tracker.style.position = Position.Absolute;
+                tracker.style.left = 0; tracker.style.right = 0;
+                tracker.style.top = (height - trackHeight) * 0.5f;
+                tracker.style.height = trackHeight;
+                tracker.style.backgroundColor = BarTrack;
+                SetMargin(tracker, 0f);
+                SetBorder(tracker, 0f, Transparent);
+                SetRadius(tracker, trackHeight * 0.5f);
+            }
+            var border = s.Q(className: BaseSlider<float>.draggerBorderUssClassName);
+            if (border != null) border.style.display = DisplayStyle.None;
+            var dragger = s.Q(className: BaseSlider<float>.draggerUssClassName);
+            if (dragger != null)
+            {
+                dragger.style.position = Position.Absolute;
+                dragger.style.top = (height - knob) * 0.5f;
+                dragger.style.width = knob; dragger.style.height = knob;
+                dragger.style.backgroundColor = knobColor;
+                SetMargin(dragger, 0f);
+                SetBorder(dragger, 0f, Transparent);
+                SetRadius(dragger, knob * 0.5f);
+            }
+        }
+
+        /// <summary>
+        /// Vertical scroll view whose viewport clips and whose content can be taller than the view, with a slim
+        /// styled scroll bar. Everything the default theme's USS would provide is set inline.
+        /// </summary>
+        public static ScrollView MakeScrollView(float barWidth = 12f)
+        {
+            var sv = new ScrollView(ScrollViewMode.Vertical);
+            sv.horizontalScrollerVisibility = ScrollerVisibility.Hidden;
+            sv.style.flexGrow = 1; sv.style.flexShrink = 1;
+            sv.style.flexDirection = FlexDirection.Column;
+
+            var viewport = sv.contentViewport;
+            viewport.style.overflow = Overflow.Hidden;
+            viewport.style.flexGrow = 1; viewport.style.flexShrink = 1;
+            viewport.style.flexBasis = 0;
+            viewport.style.flexDirection = FlexDirection.Column;
+            // Newer editors wrap the viewport and the vertical scroller in a row container between them and the ScrollView.
+            var wrap = viewport.parent;
+            if (wrap != null && wrap != sv)
+            {
+                wrap.style.flexDirection = FlexDirection.Row;
+                wrap.style.flexGrow = 1; wrap.style.flexShrink = 1;
+                wrap.style.flexBasis = 0;
+            }
+            else sv.style.flexDirection = FlexDirection.Row;
+
+            var content = sv.contentContainer;
+            content.style.flexDirection = FlexDirection.Column;
+            content.style.flexShrink = 0;
+            content.style.paddingRight = barWidth * 0.5f;
+
+            if (sv.horizontalScroller != null) sv.horizontalScroller.style.display = DisplayStyle.None;
+            var bar = sv.verticalScroller;
+            if (bar != null)
+            {
+                bar.style.width = barWidth; bar.style.minWidth = barWidth;
+                bar.style.flexDirection = FlexDirection.Column;
+                bar.style.flexShrink = 0;
+                SetBorder(bar, 0f, Transparent);
+                if (bar.lowButton != null) bar.lowButton.style.display = DisplayStyle.None;
+                if (bar.highButton != null) bar.highButton.style.display = DisplayStyle.None;
+                var slider = bar.slider;
+                if (slider != null)
+                {
+                    slider.style.flexGrow = 1; slider.style.width = barWidth;
+                    slider.style.flexDirection = FlexDirection.Column;
+                    SetMargin(slider, 0f);
+                    var input = slider.Q(className: BaseSlider<float>.inputUssClassName);
+                    if (input != null) { input.style.flexGrow = 1; input.style.width = barWidth; input.style.flexDirection = FlexDirection.Column; SetMargin(input, 0f); }
+                    var container = slider.Q(className: BaseSlider<float>.dragContainerUssClassName);
+                    if (container != null) { container.style.flexGrow = 1; container.style.width = barWidth; SetMargin(container, 0f); }
+                    var tracker = slider.Q(className: BaseSlider<float>.trackerUssClassName);
+                    if (tracker != null)
+                    {
+                        tracker.style.position = Position.Absolute;
+                        tracker.style.left = 0; tracker.style.right = 0; tracker.style.top = 0; tracker.style.bottom = 0;
+                        tracker.style.backgroundColor = BarTrack;
+                        SetMargin(tracker, 0f);
+                        SetBorder(tracker, 0f, Transparent);
+                        SetRadius(tracker, barWidth * 0.5f);
+                    }
+                    var border = slider.Q(className: BaseSlider<float>.draggerBorderUssClassName);
+                    if (border != null) border.style.display = DisplayStyle.None;
+                    var dragger = slider.Q(className: BaseSlider<float>.draggerUssClassName);
+                    if (dragger != null)
+                    {
+                        dragger.style.position = Position.Absolute;
+                        dragger.style.left = 0;
+                        dragger.style.width = barWidth;
+                        dragger.style.minHeight = barWidth * 2.5f;
+                        dragger.style.backgroundColor = TextDim;
+                        SetMargin(dragger, 0f);
+                        SetBorder(dragger, 0f, Transparent);
+                        SetRadius(dragger, barWidth * 0.5f);
+                    }
+                }
+            }
+            return sv;
         }
 
         static void StyleField(VisualElement f, float fontSize)
