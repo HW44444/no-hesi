@@ -176,7 +176,7 @@ namespace NoHesi.Audio
             {
                 var rb = riderBodies[i];
                 if (rb == null) continue;
-                var v = rb.velocity;
+                var v = rb.GetPointVelocity(rb.worldCenterOfMass);   // not Rigidbody.velocity: obsolete in Unity 6, absent as linearVelocity in 2021 refs
                 var shot = model.BodyVelocity(i, v.x, v.y, v.z);
                 if (shot.Fired && thudClip != null)
                 {
