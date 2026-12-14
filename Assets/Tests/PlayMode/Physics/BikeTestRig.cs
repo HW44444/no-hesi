@@ -90,16 +90,21 @@ namespace NoHesi.Tests.PlayMode
             public bool IsNight { get; set; }
             public float GripMultiplier { get; set; } = 1f;
             public SurfaceType Surface { get; set; } = SurfaceType.Asphalt;
+            /// <summary>Grip of the surface itself (paint, metal plate, ice) relative to dry asphalt. The sample's
+            /// GripMultiplier is this × the weather multiplier, the way the real SurfaceProvider builds it.</summary>
+            public float SurfaceTypeGrip { get; set; } = 1f;
 
             public SurfaceState SurfaceAt(Vector3 worldPosition) => new SurfaceState
             {
                 Type = Surface,
                 Wetness = Wetness,
-                GripMultiplier = GripMultiplier,
+                GripMultiplier = GripMultiplier * SurfaceTypeGrip,
                 Roughness = 0.1f,
             };
 
             public static TestWeather Dry() => new TestWeather();
+            /// <summary>Dry weather on a slippery surface: the lean limit stays where it is, the tyres have 'surfaceGrip' of their dry grip.</summary>
+            public static TestWeather Slick(float surfaceGrip) => new TestWeather { SurfaceTypeGrip = surfaceGrip };
             public static TestWeather Wet(float gripMultiplier = 0.5f) => new TestWeather { Kind = WeatherKind.Rain, RainIntensity = 1f, Wetness = 1f, GripMultiplier = gripMultiplier, VisorDroplets = 0.5f, Visibility = 0.6f };
         }
     }

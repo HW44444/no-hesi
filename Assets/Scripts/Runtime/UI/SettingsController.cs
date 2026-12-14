@@ -88,7 +88,7 @@ namespace NoHesi.UI
             if (visible) Hide();
             onClose = onCloseCallback;
             var s = CurrentSettings();
-            audioApplier = FindObjectOfType<AudioSettingsApplier>();
+            audioApplier = FindFirstObjectByType<AudioSettingsApplier>();
 
             overlay = UiStyle.MakeOverlay(UiStyle.Overlay);
             var panel = UiStyle.MakePanel(28f, UiStyle.PanelBgSolid, 12f);
@@ -316,7 +316,7 @@ namespace NoHesi.UI
             if (cam != null && cam.Mode != s.cameraMode) cam.SetMode(s.cameraMode);
             var wheelie = GameServices.Get<WheelieSystem>();
             if (wheelie != null && wheelie.AssistEnabled != s.wheelieAssist) wheelie.SetAssist(s.wheelieAssist);
-            if (audioApplier == null) audioApplier = FindObjectOfType<AudioSettingsApplier>();
+            if (audioApplier == null) audioApplier = FindFirstObjectByType<AudioSettingsApplier>();
             if (audioApplier != null) audioApplier.Apply(s);
         }
 

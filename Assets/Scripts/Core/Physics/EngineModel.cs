@@ -90,6 +90,8 @@ namespace NoHesi.Core
         float limiterCut;
         float wheelRpmInGear;
         float lastShiftDirection;
+        float tractionCut;
+        bool launchActive;
 
         public EngineModel(BikeSpec spec) : this(spec, Settings.Default) { }
 
@@ -105,6 +107,21 @@ namespace NoHesi.Core
 
         /// <summary>True = automatic gearbox (default). False = manual: only ShiftUp/ShiftDown change gear.</summary>
         public bool Automatic { get; set; } = true;
+
+        /// <summary>
+        /// ECU traction control switch (design §12.4, ECU tier 3). Only has an effect on a spec whose
+        /// <see cref="BikeSpec.tractionControlSlip"/> is above zero; the Settings menu toggles it.
+        /// </summary>
+        public bool TractionControlEnabled { get; set; } = true;
+        /// <summary>
+        /// Rear-wheel forward slip ratio the traction control acts on (magnitude). Fed by the Runtime from the
+        /// rear WheelCollider every physics step; left at 0 the TC never intervenes.
+        /// </summary>
+        public float RearSlip { get; set; }
+        /// <summary>0..1 fraction of throttle removed by traction control this step.</summary>
+        public float TractionControlCut => tractionCut;
+        /// <summary>True while launch control is holding the revs at the spec's launch rpm.</summary>
+        public bool LaunchControlActive => launchActive;
 
         public float Rpm => rpm;
         /// <summary>Current gear, 0 = neutral.</summary>
@@ -143,6 +160,9 @@ namespace NoHesi.Core
             limiterCut = 0f;
             wheelRpmInGear = 0f;
             lastShiftDirection = 0f;
+            tractionCut = 0f;
+            launchActive = false;
+            RearSlip = 0f;
             inThrottle = inClutch = inWheelRadS = 0f;
             inShiftUp = inShiftDown = false;
             inRearGrounded = true;
@@ -221,10 +241,24 @@ namespace NoHesi.Core
             bool inGear = ratio > 0f;
             wheelRpmInGear = inGear ? spec.WheelRadSToRpm(inWheelRadS, gear) : 0f;
 
+            // ---- ECU: throttle map, traction control, launch control (design §12.4) ----
+            float mappedThrottle = spec.MapThrottle(inThrottle);
+            float tcTarget = 0f;
+            if (TractionControlEnabled && spec.tractionControlSlip > 0f && inRearGrounded && inGear)
+                tcTarget = MathUtil.Clamp01((MathUtil.Abs(RearSlip) - spec.tractionControlSlip) / MathUtil.Max(0.01f, spec.tractionControlBand));
+            float tcTau = MathUtil.Max(0f, spec.tractionControlSmoothingS);
+            tractionCut = tcTau <= dt ? tcTarget : tractionCut + (tcTarget - tractionCut) * (dt / tcTau);
+            mappedThrottle *= 1f - tractionCut;
+            // Launch control: while the clutch is still slipping off the line in first gear the revs are held at
+            // the launch rpm through the same soft cut as the limiter; it lets go once the clutch has locked.
+            float groundSpeed = MathUtil.Abs(inWheelRadS) * MathUtil.Max(0.05f, spec.wheelRadiusM);
+            launchActive = spec.launchControlRpm > idle && gear == 1 && !clutchLocked && inRearGrounded && groundSpeed < spec.launchControlMaxSpeedMs;
+            float limitRpm = launchActive ? MathUtil.Min(redline, spec.launchControlRpm) : redline;
+
             // ---- Rev limiter (soft band below redline, full cut above) ----
-            float band = MathUtil.Max(1f, cfg.LimiterSoftBandRpm);
-            limiterCut = MathUtil.Clamp01((rpm - (redline - band)) / band);
-            throttleApplied = inThrottle * (1f - limiterCut);
+            float band = MathUtil.Max(1f, cfg.LimiterSoftBandRpm * MathUtil.Max(0.1f, spec.limiterSoftBandScale));
+            limiterCut = MathUtil.Clamp01((rpm - (limitRpm - band)) / band);
+            throttleApplied = mappedThrottle * (1f - limiterCut);
 
             // ---- Crank torque ----
             float governor = cfg.IdleGovernorNm * MathUtil.Clamp01((idle - rpm) / MathUtil.Max(1f, cfg.IdleGovernorBandRpm));
@@ -255,7 +289,7 @@ namespace NoHesi.Core
                 rpm = wheelRpmInGear;
                 // Re-evaluate limiter/torque at the wheel-imposed rpm (downshift over-rev, etc.).
                 limiterCut = MathUtil.Clamp01((rpm - (redline - band)) / band);
-                throttleApplied = inThrottle * (1f - limiterCut);
+                throttleApplied = mappedThrottle * (1f - limiterCut);
                 engineTorqueNm = spec.EngineTorque(rpm, throttleApplied);
                 transmitted = engineTorqueNm;
                 clutchEngagement = 1f;

@@ -34,6 +34,14 @@ namespace NoHesi.Core
             public float EcuQuickshifterShiftTimeS = 0.05f;
             public float EcuTier3RedlineHeadroomRpm = 200f;
             public float EcuTier3EngineBrakingScale = 0.85f;
+            /// <summary>Throttle map sharpness from tier 1 on (design: 0.8 → 1.0). Never lowers a bike that is already sharper.</summary>
+            public float EcuThrottleMapSharpness = 1.0f;
+            /// <summary>Tier 3 traction control: rear slip target (design: 15 %).</summary>
+            public float EcuTier3TractionControlSlip = 0.15f;
+            /// <summary>Tier 3 launch control: hold rpm as a fraction of the redline.</summary>
+            public float EcuTier3LaunchRpmFraction = 0.6f;
+            /// <summary>Tier 3 "rev limiter softer": multiplier on the soft limiter band.</summary>
+            public float EcuTier3LimiterSoftBandScale = 1.5f;
 
             // Suspension
             public float[] SuspensionSpringGain = { 0.10f, 0.20f, 0.30f };
@@ -76,7 +84,7 @@ namespace NoHesi.Core
         static readonly string[][] tierNames =
         {
             new[] { "Stage 1 map & intake", "Stage 2 exhaust & cams", "Stage 3 race build" },
-            new[] { "Sharp throttle map", "Quickshifter", "Launch & limiter headroom" },
+            new[] { "Sharp throttle map", "Quickshifter", "Launch & traction control" },
             new[] { "Sport springs", "Adjustable damping", "Race suspension" },
             new[] { "Sintered pads", "Braided lines", "Race calipers & ABS" },
             new[] { "Sport compound", "Supersport compound", "Race compound" },
@@ -102,9 +110,9 @@ namespace NoHesi.Core
                 case UpgradeCategory.Engine:
                     return tier >= 3 ? $"+{Pct(s.EngineTorqueGain[i])} torque, +{s.EngineTier3RedlineRpm:0} rpm redline" : $"+{Pct(s.EngineTorqueGain[i])} torque across the curve";
                 case UpgradeCategory.Ecu:
-                    if (tier == 1) return "Fills the dips in the torque curve";
+                    if (tier == 1) return $"Throttle map sharpness {Num(s.EcuThrottleMapSharpness)}: direct part-throttle response, torque-curve dips filled";
                     if (tier == 2) return $"Quickshifter: {s.EcuQuickshifterShiftTimeS * 1000f:0} ms clutchless shifts";
-                    return $"+{s.EcuTier3RedlineHeadroomRpm:0} rpm limiter headroom, softer engine braking";
+                    return $"Launch control, traction control (rear slip held to {Pct(s.EcuTier3TractionControlSlip)}; fewer power wheelies when on), softer limiter with +{s.EcuTier3RedlineHeadroomRpm:0} rpm headroom";
                 case UpgradeCategory.Suspension:
                     return $"+{Pct(s.SuspensionSpringGain[i])} spring, +{Pct(s.SuspensionDamperGain[i])} damping, {Pct(s.SuspensionLeanRateGain[i])} quicker lean";
                 case UpgradeCategory.Brakes:
@@ -116,6 +124,7 @@ namespace NoHesi.Core
             }
         }
 
+        static string Num(float f) => f.ToString("0.0#", System.Globalization.CultureInfo.InvariantCulture);
         static string Pct(float f) => (f * 100f).ToString("0.#", System.Globalization.CultureInfo.InvariantCulture) + " %";
 
         /// <summary>Price of buying <paramref name="nextLevel"/> (1..3) for a bike worth <paramref name="bikePrice"/>. 0 for an invalid level.</summary>
@@ -183,6 +192,7 @@ namespace NoHesi.Core
             int t = Tier(level);
             if (t == 0) return;
             SmoothCurveDips(s.torqueCurve, current.EcuCurveSmoothing[t - 1]);
+            s.throttleMapSharpness = MathUtil.Max(s.throttleMapSharpness, current.EcuThrottleMapSharpness);
             if (t >= 2)
             {
                 s.quickshifter = 1f;
@@ -192,6 +202,9 @@ namespace NoHesi.Core
             {
                 s.redlineRpm += current.EcuTier3RedlineHeadroomRpm;
                 s.engineBrakingNm *= current.EcuTier3EngineBrakingScale;
+                s.tractionControlSlip = s.tractionControlSlip > 0f ? MathUtil.Min(s.tractionControlSlip, current.EcuTier3TractionControlSlip) : current.EcuTier3TractionControlSlip;
+                s.launchControlRpm = MathUtil.Max(s.launchControlRpm, s.redlineRpm * MathUtil.Clamp01(current.EcuTier3LaunchRpmFraction));
+                s.limiterSoftBandScale = MathUtil.Max(s.limiterSoftBandScale, current.EcuTier3LimiterSoftBandScale);
             }
         }
 

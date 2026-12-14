@@ -69,6 +69,7 @@ namespace NoHesi
         [Tooltip("Fraction of the damper left at looseness 1 (a limp body after a severe crash).")] public float looseDamperFraction = 0.15f;
         [Tooltip("Projection distance (m) that pulls drifting joints back together.")] public float projectionDistance = 0.05f;
         [Tooltip("Projection angle (deg).")] public float projectionAngle = 20f;
+        [Tooltip("The twist limits above are written for the bone's own rotation about its local X axis relative to its parent (e.g. elbow flexion positive). Unity's CharacterJoint measures the twist the other way round (the connected parent body relative to this one, which is why the Ragdoll Wizard's knees are −80..0 about the right axis), so the limits are negated and swapped when they are handed to the joint. Untick only if a limb visibly bends the wrong way in the editor.")] public bool engineTwistIsInverted = true;
         [Tooltip("At release a joint whose mounted pose is outside its twist limits (the tucked spine, the neck looking up the road) starts with limits widened to contain the pose; they then close to the anatomical values at this rate (deg/s) instead of snapping the body in one frame.")] public float limitSettleRateDegS = 120f;
         [Tooltip("Margin (deg) added around the released pose when the twist limits are widened.")] public float limitSettleMarginDeg = 3f;
         [Tooltip("Neck twist limit ± (deg).")] public float neckTwistDeg = 30f;
@@ -408,8 +409,6 @@ namespace NoHesi
             j.anchor = Vector3.zero;
             j.axis = Vector3.right;
             j.swingAxis = Vector3.forward;
-            j.lowTwistLimit = Limit(twistLow);
-            j.highTwistLimit = Limit(twistHigh);
             j.swing1Limit = Limit(swing1);
             j.swing2Limit = Limit(swing2);
             j.enableProjection = true;
@@ -422,10 +421,12 @@ namespace NoHesi
             restLocalRotation[(int)child] = Quaternion.Inverse(bones[(int)parent].rotation) * bones[(int)child].rotation;
             this.twistLow[(int)child] = currentTwistLow[(int)child] = Mathf.Min(twistLow, twistHigh);
             this.twistHigh[(int)child] = currentTwistHigh[(int)child] = Mathf.Max(twistLow, twistHigh);
+            ApplyTwistLimits((int)child);
             SetJointDamping(j, limitDamper);
         }
 
-        /// <summary>Twist (deg, −180..180) of a jointed part about its joint axis (the bone's local X) relative to the rest pose.</summary>
+        /// <summary>Twist (deg, −180..180) of a jointed part relative to the rest pose: the bone's own rotation about its
+        /// local X axis relative to its joint parent, the convention every twist limit in the Inspector is written in.</summary>
         public float JointTwistDeg(Part p)
         {
             int i = (int)p;
@@ -437,15 +438,19 @@ namespace NoHesi
             return Mathf.DeltaAngle(0f, angle);
         }
 
+        /// <summary>Hands the current limits (bone-rotation convention) to the joint in the engine's convention.</summary>
         void ApplyTwistLimits(int i)
         {
             var j = joints[i];
-            var lo = j.lowTwistLimit; lo.limit = currentTwistLow[i]; j.lowTwistLimit = lo;
-            var hi = j.highTwistLimit; hi.limit = currentTwistHigh[i]; j.highTwistLimit = hi;
+            float lo = engineTwistIsInverted ? -currentTwistHigh[i] : currentTwistLow[i];
+            float hi = engineTwistIsInverted ? -currentTwistLow[i] : currentTwistHigh[i];
+            // Keep low <= high at every moment, whichever limit moves past the other's old value.
+            if (lo > j.highTwistLimit.limit) { j.highTwistLimit = Limit(hi); j.lowTwistLimit = Limit(lo); }
+            else { j.lowTwistLimit = Limit(lo); j.highTwistLimit = Limit(hi); }
         }
 
-        /// <summary>Opens every joint's twist limits just far enough to contain the pose it is released in. The widening is
-        /// symmetric (±|twist|) so it holds whichever way the physics engine signs the joint's twist angle.</summary>
+        /// <summary>Opens each joint's twist limits just far enough to contain the pose it is released in (only on the side
+        /// the pose is actually past).</summary>
         void WidenTwistLimitsToPose()
         {
             limitsSettling = false;
@@ -453,9 +458,9 @@ namespace NoHesi
             for (int i = 0; i < PartCount; i++)
             {
                 if (joints[i] == null) continue;
-                float reach = Mathf.Min(177f, Mathf.Abs(JointTwistDeg((Part)i)) + margin);
-                currentTwistLow[i] = Mathf.Min(twistLow[i], -reach);
-                currentTwistHigh[i] = Mathf.Max(twistHigh[i], reach);
+                float twist = JointTwistDeg((Part)i);
+                currentTwistLow[i] = Mathf.Max(-177f, Mathf.Min(twistLow[i], twist - margin));
+                currentTwistHigh[i] = Mathf.Min(177f, Mathf.Max(twistHigh[i], twist + margin));
                 if (currentTwistLow[i] < twistLow[i] || currentTwistHigh[i] > twistHigh[i]) limitsSettling = true;
                 ApplyTwistLimits(i);
             }

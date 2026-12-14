@@ -104,7 +104,7 @@ namespace NoHesi.Audio
         /// <summary>Adds an AudioListener to the main camera when the scene has none (one-time lookup, allocation accepted at bootstrap).</summary>
         public static AudioListener EnsureListener()
         {
-            var existing = UnityEngine.Object.FindObjectOfType<AudioListener>();
+            var existing = UnityEngine.Object.FindFirstObjectByType<AudioListener>();
             if (existing != null) return existing;
             var cam = Camera.main;
             if (cam == null) return null;

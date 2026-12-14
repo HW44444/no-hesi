@@ -260,8 +260,11 @@ namespace NoHesi.Tests.PlayMode
             BikeTestRig.Destroy(bike.gameObject);
             yield return null;
 
-            // Wet, half grip through a stub weather service
+            // Wet, on a slippery surface (wet paint), through a stub weather service. Rain reaches the tyre once, through
+            // the wetness blend (tireGripDry -> tireGripWet); the weather multiplier only limits the lean; the surface
+            // type (0.6 of asphalt) multiplies on top.
             weather = BikeTestRig.TestWeather.Wet(0.5f);
+            weather.SurfaceTypeGrip = 0.6f;
             GameServices.Register<IWeatherState>(weather);
             Spawn(3f);
             yield return null;
@@ -275,6 +278,8 @@ namespace NoHesi.Tests.PlayMode
             Assert.AreEqual(0.5f, bike.CurrentGripMultiplier, 1e-3f, "grip multiplier is read from the weather service");
             Assert.AreEqual(1f, bike.Telemetry.Wetness, 1e-3f);
             Assert.Less(bike.Telemetry.SurfaceGrip, 0.6f, "available friction should be well below dry");
+            Assert.AreEqual(0.6f, bike.LastSurfaceTypeGrip, 1e-3f, "the tyre is handed the surface-type factor only: the weather multiplier inside the sample is stripped, rain is counted once");
+            Assert.Greater(bike.Telemetry.SurfaceGrip, 0.6f * bike.Spec.tireGripWet * 0.6f, "not the wet blend AND the weather multiplier on top of each other; mu " + bike.Telemetry.SurfaceGrip);
             Assert.Greater(wetMaxSlip, dryMaxSlip, "rear slip rises on a wet, low-grip surface");
             Assert.Greater(wetMaxSlip, 0.5f, "the rear tyre should spin up appreciably; max combined slip " + wetMaxSlip);
             Assert.Less(bike.Telemetry.SpeedMs, drySpeed, "wheelspin costs acceleration");
@@ -382,8 +387,8 @@ namespace NoHesi.Tests.PlayMode
             Spawn(0f);
             yield return BikeTestRig.SimulateSeconds(1.5f, t => { input.Next = new RiderInput { Steer = BikeTestRig.BalanceSteer(bike.Telemetry) }; return true; });
             var tm = bike.Telemetry;
-            // The builder sets JointSpring.targetPosition to the static sag fraction. If this reads ~0 or ~1 the target runs
-            // the other way in this Unity version: untick MotorcycleBuilder.BuildSettings.targetPositionZeroIsExtended.
+            // The builder sets JointSpring.targetPosition to 1 - sag/travel (manual: 1 = extended). If this reads ~0 or ~1 the
+            // target runs the other way in this Unity version: tick MotorcycleBuilder.BuildSettings.targetPositionZeroIsExtended.
             Assert.That(tm.SuspensionFront01, Is.InRange(0.08f, 0.85f), "front rests inside its travel: " + tm.SuspensionFront01);
             Assert.That(tm.SuspensionRear01, Is.InRange(0.08f, 0.85f), "rear rests inside its travel: " + tm.SuspensionRear01);
         }

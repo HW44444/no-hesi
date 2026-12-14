@@ -200,9 +200,14 @@ namespace NoHesi.UI
             settings.Show();
         }
 
+        /// <summary>
+        /// Ends the run as <see cref="RunEndReason.Quit"/> through the director first, so RunEvents.RunEnded is
+        /// raised and the SaveSystem credits the abandoned run (money, distance, bests) before the scene changes.
+        /// </summary>
         public void QuitToMenu()
         {
             HideMenu();
+            if (director != null && director.IsRunning) director.EndRun(RunEndReason.Quit);
             if (director != null) director.SetPaused(false); else SetPaused(false);
             if (!UiScenes.SaveAndLoad(mainMenuSceneName)) SetPaused(false);
         }

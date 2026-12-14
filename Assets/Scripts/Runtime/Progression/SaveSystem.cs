@@ -22,7 +22,7 @@ namespace NoHesi.Progression
         public static SaveSystem EnsureExists()
         {
             if (Instance != null) return Instance;
-            var existing = FindObjectOfType<SaveSystem>();
+            var existing = FindFirstObjectByType<SaveSystem>();
             if (existing != null) return existing;
             var go = new GameObject("SaveSystem");
             return go.AddComponent<SaveSystem>();

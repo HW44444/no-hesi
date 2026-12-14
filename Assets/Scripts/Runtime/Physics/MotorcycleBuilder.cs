@@ -38,7 +38,7 @@ namespace NoHesi
             [Tooltip("Speed threshold (m/s) for WheelCollider sub-stepping.")] public float substepSpeedThreshold = 5f;
             [Tooltip("WheelCollider sub-steps below the threshold.")] public int substepsBelowThreshold = 12;
             [Tooltip("WheelCollider sub-steps above the threshold.")] public int substepsAboveThreshold = 15;
-            [Tooltip("Unity's JointSpring.targetPosition is the suspension rest point measured from full extension (0 = fully extended, 1 = fully compressed, per the WheelCollider manual). The builder sets it to the static sag fraction so the suspension rests with droop and compression travel left. Untick if the editor shows the wheel parked at the wrong end (the rest point is then 1 - sag/travel).")] public bool targetPositionZeroIsExtended = true;
+            [Tooltip("Direction of WheelCollider's JointSpring.targetPosition. The Unity manual says 1 = fully extended and 0 = fully compressed, so by default (unticked) the builder sets the rest point to 1 - sag/travel: the wheel rests 'sag' into its travel with droop below and compression travel above. Tick only if the editor shows the wheels parked at the wrong end (telemetry SuspensionFront01/Rear01 near 1 at rest); the rest point is then sag/travel.")] public bool targetPositionZeroIsExtended = false;
 
             [Header("Haptics")]
             [Tooltip("Add a RumbleDriver to the bike (gamepad rumble from engine load, tyre slip, bumps, near misses and police threat; its intensity slider and tuning live on that component).")] public bool addRumbleDriver = true;
@@ -170,7 +170,9 @@ namespace NoHesi
             go.layer = Layers.Bike;
             go.transform.SetParent(root, false);
             // The collider centre sits at the fully-compressed wheel centre; the wheel hangs below it by (travel - sag) at rest,
-            // i.e. the suspension rests 'sag' into its travel. targetPosition tells PhysX that rest point explicitly.
+            // i.e. the suspension rests 'sag' into its travel. targetPosition tells PhysX that rest point explicitly: without
+            // it the wheel would park at one end of the travel whatever the spring rate (PhysX carries the sprung mass at
+            // the target), leaving no droop or no compression travel.
             go.transform.localPosition = axlePosOnGround + new Vector3(0f, radius + (travel - sag), 0f);
             float restFromExtended = Mathf.Clamp01(sag / travel);
             var w = go.AddComponent<WheelCollider>();

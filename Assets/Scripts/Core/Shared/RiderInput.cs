@@ -26,6 +26,8 @@ namespace NoHesi.Core
         public bool LookBack;
         public bool Pause;
         public bool Restart;
+        /// <summary>One-shot: flip the speed unit (MPH / KM/H) during a run (design §3.1). Appended.</summary>
+        public bool UnitsToggle;
 
         public static RiderInput None => default;
 

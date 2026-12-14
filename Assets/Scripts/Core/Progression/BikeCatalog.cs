@@ -23,6 +23,9 @@ namespace NoHesi.Core
         /// <summary>The bike every new save owns and selects.</summary>
         public const string StarterBikeId = Vespo400;
 
+        /// <summary>Throttle map sharpness of every stock bike (design §12.4: 0.8 stock → 1.0 with ECU tier 1).</summary>
+        public const float StockThrottleMapSharpness = 0.8f;
+
         /// <summary>Air density used by the top-speed estimate (kg/m³, sea level, 20 °C).</summary>
         public const float AirDensity = 1.2f;
 
@@ -259,7 +262,10 @@ namespace NoHesi.Core
             };
             hyperion.cgRearFraction = RearFractionFor(hyperion.balancePointDeg, hyperion.cgHeightM, hyperion.wheelbaseM);
 
-            return new[] { vespo, kestrel, strada, raiton, corsa, hyperion };
+            var roster = new[] { vespo, kestrel, strada, raiton, corsa, hyperion };
+            // Every stock bike ships the soft road throttle map; ECU tier 1 sharpens it to 1.0 (design §12.4).
+            for (int i = 0; i < roster.Length; i++) roster[i].throttleMapSharpness = StockThrottleMapSharpness;
+            return roster;
         }
     }
 }

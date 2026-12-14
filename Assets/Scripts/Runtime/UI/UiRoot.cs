@@ -58,7 +58,7 @@ namespace NoHesi.UI
         public static UiRoot EnsureExists()
         {
             if (Current != null) return Current;
-            var existing = FindObjectOfType<UiRoot>();
+            var existing = FindFirstObjectByType<UiRoot>();
             if (existing != null) { existing.EnsureBuilt(); return existing; }
             var go = new GameObject("UiRoot");
             return go.AddComponent<UiRoot>();
@@ -162,7 +162,7 @@ namespace NoHesi.UI
             var eventSystemType = Type.GetType("UnityEngine.EventSystems.EventSystem, UnityEngine.UI");
             var inputModuleType = Type.GetType("UnityEngine.EventSystems.StandaloneInputModule, UnityEngine.UI");
             if (eventSystemType == null || inputModuleType == null) return;
-            if (FindObjectOfType(eventSystemType) != null) return;
+            if (FindFirstObjectByType(eventSystemType) != null) return;
             var go = new GameObject("EventSystem");
             go.transform.SetParent(transform, false);
             go.AddComponent(eventSystemType);

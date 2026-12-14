@@ -63,8 +63,23 @@ namespace NoHesi.UI
             if (suppressed) return;
             var root = UiRoot.Current != null ? UiRoot.Current.Root : null;
             if (root == null) return;
-            root.RegisterCallback<NavigationMoveEvent>(evt => { if (stack.Count > 0) { evt.PreventDefault(); evt.StopPropagation(); } }, TrickleDown.TrickleDown);
+            root.RegisterCallback<NavigationMoveEvent>(evt => { if (stack.Count > 0) IgnoreNavigation(root, evt); }, TrickleDown.TrickleDown);
             suppressed = true;
+        }
+
+        /// <summary>
+        /// Stops the panel's own focus navigation for one event. Unity 2023.2+ / 6 replaced
+        /// EventBase.PreventDefault (obsolete there) with FocusController.IgnoreEvent; older editors only
+        /// have PreventDefault. Unity defines the version symbol itself.
+        /// </summary>
+        static void IgnoreNavigation(VisualElement root, EventBase evt)
+        {
+#if UNITY_2023_2_OR_NEWER
+            root.focusController?.IgnoreEvent(evt);
+#else
+            evt.PreventDefault();
+#endif
+            evt.StopPropagation();
         }
 
         /// <summary>Pushes a new group; the first item is highlighted. Returns it so the caller can pop it later.</summary>

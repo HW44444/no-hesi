@@ -22,6 +22,7 @@ namespace NoHesi.Core
                 switch (data.version)
                 {
                     case 0: UpgradeV0ToV1(data); break;
+                    case 1: UpgradeV1ToV2(data); break;
                     default: data.version = SaveData.CurrentVersion; break;
                 }
                 steps++;
@@ -43,6 +44,21 @@ namespace NoHesi.Core
             if (d.ownedBikeIds == null) d.ownedBikeIds = new System.Collections.Generic.List<string>();
             if (d.equippedGearIds == null) d.equippedGearIds = new System.Collections.Generic.List<string>();
             d.version = 1;
+        }
+
+        /// <summary>
+        /// v1 → v2: the settings gained the assists (automatic gearbox, ABS, stability), the environment /
+        /// effects / UI volumes, rain quality, resolution and the binding tables, and the save gained
+        /// lastRun. A v1 file simply lacks those members, so the reader has already left them at their
+        /// defaults; this step only guarantees the new containers exist.
+        /// </summary>
+        static void UpgradeV1ToV2(SaveData d)
+        {
+            if (d.settings == null) d.settings = new GameSettingsData();
+            if (d.settings.bindings == null) d.settings.bindings = new System.Collections.Generic.List<BindingOverride>();
+            if (d.settings.gamepadBindings == null) d.settings.gamepadBindings = new System.Collections.Generic.List<BindingOverride>();
+            if (d.lastRun == null) d.lastRun = new LastRunData();
+            d.version = 2;
         }
     }
 }

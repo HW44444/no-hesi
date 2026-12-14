@@ -172,8 +172,8 @@ namespace NoHesi.Tests.PlayMode.Environment
             Assert.AreEqual(road.LiveSegmentCount, city.LiveSegmentCount, "every built segment is dressed");
             Assert.IsTrue(city.NeonOn, "neon on at night");
             int lamps = 0, buildings = 0;
-            foreach (var l in Object.FindObjectsOfType<Light>()) if (l.type == LightType.Point) lamps++;
-            foreach (var g in Object.FindObjectsOfType<LODGroup>()) buildings++;
+            foreach (var l in Object.FindObjectsByType<Light>(FindObjectsSortMode.None)) if (l.type == LightType.Point) lamps++;
+            foreach (var g in Object.FindObjectsByType<LODGroup>(FindObjectsSortMode.None)) buildings++;
             Assert.Greater(lamps, 5, "pooled street lights exist");
             Assert.Greater(buildings, 5, "buildings with LOD groups exist");
             yield return new WaitForSeconds(0.5f);

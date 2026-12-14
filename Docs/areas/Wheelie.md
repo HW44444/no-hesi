@@ -15,10 +15,10 @@ MotorcycleController.FixedUpdate (order -100)  →  Telemetry, LastInput
 WheelieSystem.FixedUpdate (order 50):
     rider weight  → smoothed (0.3 s full travel) → BalancePointModel.RiderOffset → controller.ApplyRiderOffset
     balance point → BalancePointModel.BalanceAngleDeg / MarginDeg → controller.SetWheelieInfo (→ telemetry, HUD)
-    loop-out      → BalancePointModel.IsLoopOut → RunEvents.RaiseCrashed(LoopOut) once (+ controller.SetCrashed)
+    loop-out      → LoopOutDetector.Step (timed §7.5 rule, hard angle, moment balance) → RunEvents.RaiseCrashed(LoopOut) once (+ controller.SetCrashed)
     tracking      → WheelieTracker.Step → RunEvents.WheelieStarted / WheelieEnded(WheelieResult with Reward)
-    assist        → WheelieAssistModel.TorqueNm → controller.AddPitchTorque (front up only)
-    lift bias     → BalancePointModel.LiftBiasMomentNm (spec.wheelieEase) → controller.AddPitchTorque (near 0° only)
+    assist        → WheelieAssistModel.Shape → controller.ApplyAssistInput(rearBrake, throttleScale) (front up only; input shaping, no torque)
+    lift bias     → debug aid only, off by default (applyLiftBias): nothing in the code produces a wheelie
     landing       → hard touchdown nudges the rider offset forward for 0.3 s; the suspension does the rest
     stats         → WheelieStats (count, loop-outs, longest, total distance, money) for the RunDirector
 ```
@@ -63,9 +63,19 @@ produces. The inertia about the pivot is `I_P = I_cm + m·d²` with `I_cm` = the
 
 Useful outputs: `BalanceAngleDeg(w)`, `MarginDeg(pitch, w)`, `LiftAccelG(w) = a/h`, `RequiredDriveForceToHold(pitch, w, v)
 = (m·g·x − M_aero)/y` (negative past balance: brake, don't drive), `MaxRearBrakeMomentNm`, `IsRecoverable`
-(pitch < balance + 8° and rate < 60°/s), `IsLoopOut` (pitch > balance + 18°, or > 75°, or > balance + 8° while
-rotating up faster than 60°/s), `LiftBiasMomentNm`, and `Step()` which integrates the moment equation for
-tests and estimates.
+(pitch < balance + 8° and rate < 60°/s), `CanRearBrakeRecover` / `NetMomentWithFullBrakeNm` (throttle shut, full
+rear brake: can the rotation still be reversed?), `IsLoopOut` (the instantaneous cases only: pitch > 75°, or
+still rotating nose-up where even the full rear brake leaves a nose-up net moment), `LiftBiasMomentNm` (debug aid)
+and `Step()` which integrates the moment equation for tests and estimates.
+
+### LoopOutDetector (Core)
+
+The stateful loop-out decision of design §7.5. A loop-out is called when (a) the pitch has been past
+`balance + OffsetDeg` (12°) **while still rotating nose-up** for `ConfirmS` (0.2 s, continuous), (b) the pitch passes
+the hard angle (75°), or (c) `BalancePointModel.IsLoopOut` says the brake can no longer win. A rider who crosses the
+offset while already bringing the nose down is never crashed by an angle alone: at balance + 18° the stock rear
+brake still has 2.3× the gravity moment, so that wheelie is recoverable and the detector leaves it alone.
+`LoopOutAngleDeg` (balance + offset, capped by the hard angle) is the HUD's red band. Latched until `Reset()`.
 
 Numbers for the stock `BikeSpec` (a0 0.686 m, h0 0.62 m): neutral θ_b 47.9°, back (−0.25 m, −0.08 m) 38.9°,
 forward 56.5°; lift thresholds 1.11 g / 0.81 g / 1.51 g. design.md's reference bike (a 0.66, h 0.58): 48.7°,
@@ -96,12 +106,14 @@ A loop-out pays 0, a slam landing (quality ≤ 0.25) pays half, the assist pays 
 
 ### WheelieAssistModel (Core)
 
-PD torque toward `balance − 6°`: `Kp·(target − pitch) − Kd·rate`, clamped to `+0.1·m·g·h` nose-up and
-`−0.6·m·g·h` nose-down (both × `spec.wheelieControlAuthority`), zero with the front on the ground, never nose-up
-at or past the balance point, and no nose-up below 5 % throttle. The nose-up cap (≈ 170 Nm for the stock bike) is well under the
-gravity moment at the target (≈ 260 Nm), so the assist cannot hold a wheelie without the player's throttle
-(EditMode test). It is applied through `AddPitchTorque`; the controller's own `wheelieAssist` damping flag is
-left alone (default off).
+Input shaping exactly as design §7.8, no hidden torque: once the pitch passes `StartFraction · θ_b` (0.9) the assist
+asks for rear brake `b = clamp((θ − 0.9·θ_b)/(0.1·θ_b), 0, MaxBrake)` (0.6) and scales the rider's throttle by
+`1 − ThrottleCutFraction·b` (1 = cut by the same fraction). `WheelieSystem` hands both to
+`MotorcycleController.ApplyAssistInput`, which merges them into the rider's input before anything consumes it
+(`RearBrake = max(rider, assist)`, `Throttle *= scale`), so the brake light, the engine note and the rear wheel
+show what is really stabilising the wheelie. It never adds thrust, so it cannot push past the balance point, and
+because 40 % of the throttle survives at full assist a player who keeps it pinned still loops out (EditMode test
+`PinnedThrottle_StillLoopsOut…`): a safety net, not an autopilot. Nothing happens with the front wheel down.
 
 ### WheelieSystem (Runtime)
 
@@ -124,30 +136,32 @@ the controller; nothing here duplicates it. No allocations per step (structs onl
   (0.23–0.27 m), `spec.riderWeightShiftHeightM` (0.07–0.085 m) and `spec.wheelieEase`.
 
 **Making wheelies easier or harder per bike** (`BikeSpec`)
-* `wheelieEase` (1 = stock litre bike) scales the rider range **and** adds a lift bias near zero pitch:
-  `(ease − 1)·liftBiasFraction·m·g·a0·throttle`, fading out by `liftBiasFadeAngleDeg` (10°). 1.15 (Hyperion)
-  lifts in second with a neutral rider; 0.6 (Vespo) needs weight back and a snap. The bias never acts above
-  10°, so the balance point and the loop-out behaviour are untouched by it.
+* `wheelieEase` (1 = stock litre bike) scales the rider's reach (fore/aft and height range) and nothing else.
+  Wheelie character comes from real spec data through the moment balance (design §7.1): CoM position and height,
+  torque curve, gearing, mass. The old ease-driven lift-bias torque (`(ease − 1)·liftBiasFraction·m·g·a0·throttle`
+  near zero pitch) still exists as `applyLiftBias`, **off by default and a debug aid only**: with it on, lift
+  thresholds no longer follow `a_x > g·a/h`.
 * `cgRearFraction` / `cgHeightM` set the neutral balance angle `atan(a/h)` and the lift threshold `g·a/h`
   (`BikeCatalog` derives `cgRearFraction` from `balancePointDeg`). Lower `cgRearFraction` = easier lift but lower
   balance point (less margin).
 * `rearBrakeTorqueNm` (650) – rear-brake authority for recovery (design: +10 % per Brakes tier).
-* `wheelieControlAuthority` – scales the assist's torque caps.
-* `balance.liftBiasFraction` (0.35) – strength of the ease bias; 0 disables it (ease then only scales the range).
+* `balance.liftBiasFraction` (0.35) / `liftBiasFadeAngleDeg` (10) – only used while the `applyLiftBias` debug toggle is on.
 
 **Loop-out**
-* `balance.loopOutOffsetDeg` (18) – pitch past balance that is a loop-out regardless of rate.
-* `balance.loopOutRateMarginDeg` (8) + `loopOutRateDegS` (60) – loop-out while still rotating up fast.
-* `balance.loopOutHardAngleDeg` (75) – absolute cap.
+* `balance.loopOutOffsetDeg` (12) + `loopOutConfirmS` (0.2) – the design's timed rule: past balance + offset and
+  still rotating nose-up for the confirm time. Raise the time for a more forgiving game.
+* `balance.loopOutHardAngleDeg` (75) – absolute cap, immediate.
+* `balance.loopOutWhenBrakeCannotRecover` (on) – also call it the moment the model's moment balance says the full
+  rear brake cannot reverse the rotation (only matters for bikes with a weak rear brake or `rearBrakeAuthority` < 1).
 * `balance.recoverableMarginDeg` (8) / `recoverableRateLimitDegS` (60) – the `IsRecoverable` flag for the HUD.
 * `requireRearGroundedForLoopOut` (off) – ignore pitched-up jumps.
 * `raiseCrashOnLoopOut` / `setControllerCrashedOnLoopOut` – event and drive cut.
 
 **Assist** (`assist.*`)
-* `marginDeg` (6) – how far below balance it aims. `kpNmPerDeg` (120), `kdNmPerDegS` (12) – stiffness/damping;
-  with the stock bike the closed loop has ω ≈ 4 rad/s, ζ ≈ 0.3.
-* `noseUpAuthority` (0.1) – keep below ~0.15 or the assist can hold a wheelie alone; `noseDownAuthority` (0.6).
-* `minThrottleForNoseUp` (0.05). `scoring.assistPayoutScale` (0.6).
+* `startFraction` (0.9) – fraction of the balance angle where the assist starts braking; lower = earlier, gentler.
+* `maxBrake` (0.6) – largest rear brake it applies (reached at the balance point); 1 would make it an autopilot.
+* `throttleCutFraction` (1) – how much of the brake fraction is also cut from the throttle.
+* `MotorcycleController.acceptAssistInput` – master switch on the controller side. `scoring.assistPayoutScale` (0.6).
 
 **Tracking** (`tracking.*`): `startAirborneS` (0.15), `startPitchDeg` (8), `endGroundedS` (0.1),
 `balanceErrorMinPitchDeg` (15), `landingRateScaleDegS` (60), `landingSpeedDeltaScaleMs` (5),
@@ -168,7 +182,7 @@ screen will disagree with the toasts.
 `WheelieSystem`: `Controller`, `Balance` (BalancePointModel), `Tracker`, `Scorer`, `Assist`, `Stats` (WheelieStats),
 `AssistEnabled`, `SetAssist(bool)`, `ToggleAssist()`, `RiderWeightApplied`, `BalanceAngleDeg`, `MarginDeg`,
 `LoopOutAngleDeg`, `WheelieActive`, `FrontUp`, `Progress` (live distance/duration/angles), `LastResult`,
-`HasResult`, `LastAssistTorqueNm`, `LastLiftBiasNm`, `LoopOutRaised`, `LandingNudgeM`, `LiveRewardEstimate()`,
+`HasResult`, `LoopOut` (LoopOutDetector), `LastAssistBrake`, `LastAssistThrottleScale`, `LastLiftBiasNm`, `LoopOutRaised`, `LandingNudgeM`, `LiveRewardEstimate()`,
 `ResetState()`, `ResetRun()`, `Bind(MotorcycleController)`.
 `WheelieStats`: `Count`, `LoopOuts`, `CleanLandings`, `SlamLandings`, `LongestDistanceM`, `LongestDurationS`,
 `TotalDistanceM`, `TotalDurationS`, `MaxAngleDeg`, `TotalReward`, `BestReward`, `Record(in WheelieResult)`,
@@ -196,18 +210,21 @@ at `y = wb/2·sin(pitch)` so the rear wheel sits at its static sag) with an 8 m/
   stock `BikeSpec` without raising `wheelieEase`; if the real WheelCollider bike lifts later than the 1-D model
   predicts, raise `wheelieEase` in the test spec (allowed by the brief) rather than in the catalog.
 * WheelColliders at high pitch tilt their suspension ray with the bike, so the rear wheel's contact geometry past
-  ~45° is approximate; the loop-out thresholds (balance + 18°, 75°) were chosen so the detector fires before
-  the frame touches down, and scenario 11 depends on that.
+  ~45° is approximate; the hard angle (75°) is the backstop that fires before the frame touches down, and
+  scenario 11 depends on the loop-out being called by the timed rule or that backstop.
 * The model treats the normal force as `m·g` (no vertical CoM acceleration) and ignores the wheels' spin
   inertia; the rear-brake lever is `y(θ)`, so the design's `M_rb,max = 0.5·m·g·h` corresponds to
   `rearBrakeAuthority ≈ 0.66` with the stock 650 Nm brake (`F_rb,max·h ≈ 0.76·m·g·h`). The default keeps the
   physical value since the brake is applied by the real WheelCollider; the authority only scales what the model
   *reports* (recovery estimates, HUD).
-* The assist is a torque (brief) rather than the design's blended rear brake + throttle cut (§7.8); both are
-  "safety net, not autopilot" and it pays 60 %.
-* The Crash area was not present while this was written: `WheelieSystem` cuts the drive itself on a loop-out and
-  ends the wheelie on any external `RunEvents.Crashed`; if `CrashSystem` also detects loop-outs it should ignore
-  a `Crashed(LoopOut)` it did not raise (this system does the same the other way round via `LoopOutRaised`).
+* The assist's brake is the real rear brake, so how firmly it holds the nose depends on `spec.rearBrakeTorqueNm`
+  and the rear tyre's grip; the Core test uses the model's brake moment, the WheelCollider result needs a PlayMode look.
+* `WheelieSystem` cuts the drive itself on a loop-out and ends the wheelie on any external `RunEvents.Crashed`;
+  `CrashSystem` processes a `Crashed(LoopOut)` it did not raise without re-raising it and keeps its severity, and
+  reads `LoopOutRaised` to name a silent `SetCrashed(true)` correctly.
+* Landing quality for money (`WheelieTracker.LandingQuality`, the Slam halving) is this area's; the landing's
+  physical consequences (bar shake, speed loss, washout crash of design §7.6) are judged by the Crash area's
+  `LandingModel` from the same telemetry. The two use the same 60 / 140 °/s bands.
 * The RunDirector is expected to read `WheelieSystem.Stats` (or `Economy.RecordWheelie` on `WheelieEnded`);
   the scorer and the economy use the same defaults so either path yields the same money.
 * `compile.sh Physics Wheelie` (two areas) currently fails inside the script's MSBuild property quoting, not in

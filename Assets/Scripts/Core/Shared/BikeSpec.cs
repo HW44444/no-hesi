@@ -44,6 +44,22 @@ namespace NoHesi.Core
         public float shiftTimeS = 0.12f;
         public float quickshifter = 1f;               // 1 = full quickshifter (no throttle cut needed)
 
+        // ---- ECU (design §12.4; appended) ----
+        /// <summary>Throttle map sharpness: twist-grip position is raised to 1/sharpness before the torque lookup. 1 = linear, 0.8 = the soft stock map, ECU tier 1 raises it to 1.</summary>
+        public float throttleMapSharpness = 1f;
+        /// <summary>Traction control slip target (rear forward slip ratio). 0 = no TC fitted; ECU tier 3 fits 0.15.</summary>
+        public float tractionControlSlip = 0f;
+        /// <summary>Slip above the target over which TC ramps from no cut to a full throttle cut.</summary>
+        public float tractionControlBand = 0.10f;
+        /// <summary>Smoothing time (s) of the TC throttle cut so it does not chatter at the physics rate.</summary>
+        public float tractionControlSmoothingS = 0.04f;
+        /// <summary>Launch control hold rpm while the clutch slips off the line in first gear. 0 = none; ECU tier 3 sets it near the torque peak.</summary>
+        public float launchControlRpm = 0f;
+        /// <summary>Ground speed (m/s) above which launch control lets go.</summary>
+        public float launchControlMaxSpeedMs = 8f;
+        /// <summary>Multiplier on the width of the soft rev-limiter band (1 = stock; >1 = softer limiter, ECU tier 3).</summary>
+        public float limiterSoftBandScale = 1f;
+
         // ---- Aero & rolling ----
         public float dragCdA = 0.38f;                 // Cd * A (m^2), tucked rider
         public float dragCdAUpright = 0.55f;
@@ -111,6 +127,15 @@ namespace NoHesi.Core
             float drive = peakTorqueNm * (torqueCurve?.Evaluate(rpm) ?? 1f);
             float braking = engineBrakingNm * MathUtil.Clamp01(rpm / MathUtil.Max(1f, redlineRpm));
             return drive * throttle - braking * (1f - throttle);
+        }
+
+        /// <summary>Twist-grip position 0..1 through the ECU's throttle map (design §12.4): t^(1/sharpness), so 0 and 1 are fixed points.</summary>
+        public float MapThrottle(float throttle)
+        {
+            throttle = MathUtil.Clamp01(throttle);
+            float sharp = throttleMapSharpness;
+            if (sharp <= 0f || MathUtil.Abs(sharp - 1f) < 1e-4f || throttle <= 0f || throttle >= 1f) return throttle;
+            return MathUtil.Pow(throttle, 1f / MathUtil.Clamp(sharp, 0.25f, 4f));
         }
 
         /// <summary>Overall ratio engine:wheel for a 1-based gear. Returns 0 for neutral.</summary>

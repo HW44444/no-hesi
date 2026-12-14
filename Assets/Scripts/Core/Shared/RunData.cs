@@ -37,6 +37,9 @@ namespace NoHesi.Core
         public long moneyTotal;
 
         public bool IsNewBestDistance;
+
+        /// <summary>Added for the save's lastRun record (design §12.6): the run seed the road/traffic/weather were rolled from.</summary>
+        public int seed;
     }
 
     public struct CrashInfo

@@ -192,6 +192,38 @@ namespace NoHesi.Tests.PlayMode
             Assert.AreEqual(1, crashes.Count);
         }
 
+        // Loss of grip ends in a fall, not a held drift ----------------------------------------------
+        [UnityTest]
+        public IEnumerator SlickSurface_FullSteerAtSpeed_LowSidesInsteadOfDriftingAtTheLeanLimit()
+        {
+            // A quarter of the dry grip under the tyres (a wet steel plate) with nothing telling the lean model about it:
+            // full steer at 35 m/s asks for about 1.2 g of cornering from tyres that have 0.3. They slide, the roll
+            // controller loses its authority with them (LeanModel.GripAuthority) and gravity takes the bike down.
+            var slick = BikeTestRig.TestWeather.Slick(0.25f);
+            GameServices.Register<IWeatherState>(slick);
+            try
+            {
+                Spawn(35f);
+                float crashTime = -1f, minAuthority = 1f;
+                yield return BikeTestRig.SimulateSeconds(6f, t =>
+                {
+                    input.Next = new RiderInput { Steer = 1f, Throttle = 0.2f };
+                    minAuthority = Mathf.Min(minAuthority, bike.LastLeanOutput.GripAuthority);
+                    if (crashes.Count > 0) { crashTime = t; return false; }
+                    return true;
+                });
+                Assert.Less(minAuthority, 0.5f, "the sliding tyres took the roll controller's authority away; min " + minAuthority);
+                Assert.Greater(crashTime, 0f, "without grip the bike falls; it must not be held at the lean limit by the roll torque");
+                var cause = crashes[0].Cause;
+                Assert.IsTrue(cause == CrashCause.LowSide || cause == CrashCause.ExtremeLean || cause == CrashCause.Fall, "a loss-of-grip crash, got " + cause);
+                Assert.IsTrue(crash.Ragdoll.IsReleased);
+            }
+            finally
+            {
+                if (ReferenceEquals(GameServices.Get<IWeatherState>(), slick)) GameServices.Unregister<IWeatherState>();
+            }
+        }
+
         // Rider body contact (design §8.2) ---------------------------------------------------------
         [UnityTest]
         public IEnumerator RiderHeadClipsAnObject_WhileTheBikeMisses_IsACollisionCrash()
@@ -262,13 +294,15 @@ namespace NoHesi.Tests.PlayMode
         }
 
         [UnityTest]
-        public IEnumerator DroppedWheelie_LeanedThirtyDegrees_WashesTheFrontOut()
+        public IEnumerator DroppedWheelie_LeanedTwentyFiveDegrees_WashesTheFrontOut()
         {
-            SpawnNoseUp(20f, 30f, 30f);
+            // 25° is past the landing rule's 20° but short of the leans the slip-based rules need (30° / 35° / 50°), so the
+            // landing is the only thing that can end this run.
+            SpawnNoseUp(20f, 30f, 25f);
             float crashTime = -1f;
             yield return BikeTestRig.SimulateSeconds(2f, t =>
             {
-                input.Next = new RiderInput { Steer = 0.6f };       // hold the lean on the way down
+                input.Next = new RiderInput { Steer = 0.42f };      // a lean target of about 26° at 20 m/s: hold the lean on the way down
                 if (crashes.Count > 0) { crashTime = t; return false; }
                 return true;
             });
@@ -288,14 +322,20 @@ namespace NoHesi.Tests.PlayMode
             yield return null;
             var ragdoll = crash.Ragdoll;
             float spineTwist = ragdoll.JointTwistDeg(RiderRagdoll.Part.Torso);
-            Assert.Greater(Mathf.Abs(spineTwist), ragdoll.spineTwistHighDeg, "the tucked spine is pitched past its anatomical limit: " + spineTwist);
+            Assert.Greater(spineTwist, ragdoll.spineTwistHighDeg, "the tucked spine is bent forward past its anatomical limit: " + spineTwist);
             Assert.AreEqual(ragdoll.spineTwistHighDeg, ragdoll.CurrentTwistHighDeg(RiderRagdoll.Part.Torso), 1e-3f, "anatomical limits while mounted");
 
             RunEvents.RaiseCrashed(new CrashInfo { Cause = CrashCause.LowSide, SpeedMs = bike.Telemetry.SpeedMs, Severity = 0.8f, ObjectTag = "Test" });
             Assert.IsTrue(ragdoll.IsReleased);
             Assert.IsTrue(ragdoll.LimitsSettling, "the limits start widened");
-            Assert.GreaterOrEqual(ragdoll.CurrentTwistHighDeg(RiderRagdoll.Part.Torso), Mathf.Abs(spineTwist), "the spine limit contains the released pose");
-            Assert.LessOrEqual(ragdoll.CurrentTwistLowDeg(RiderRagdoll.Part.Torso), -Mathf.Abs(spineTwist), "whichever way the engine signs the twist");
+            Assert.GreaterOrEqual(ragdoll.CurrentTwistHighDeg(RiderRagdoll.Part.Torso), spineTwist, "the spine limit contains the released pose");
+            Assert.AreEqual(ragdoll.spineTwistLowDeg, ragdoll.CurrentTwistLowDeg(RiderRagdoll.Part.Torso), 1e-3f, "only the side the pose is past is opened");
+            var spine = ragdoll.GetBone(RiderRagdoll.Part.Torso).GetComponent<CharacterJoint>();
+            Assert.AreEqual(-ragdoll.CurrentTwistHighDeg(RiderRagdoll.Part.Torso), spine.lowTwistLimit.limit, 1e-3f, "the joint gets the limits in the engine's (parent-relative, opposite) sign");
+            Assert.AreEqual(-ragdoll.spineTwistLowDeg, spine.highTwistLimit.limit, 1e-3f);
+            float neckTwist = ragdoll.JointTwistDeg(RiderRagdoll.Part.Head);
+            Assert.Less(neckTwist, 0f, "the head is tipped back to look up the road: " + neckTwist);
+            Assert.LessOrEqual(ragdoll.CurrentTwistLowDeg(RiderRagdoll.Part.Head), neckTwist, "and its limit contains that too");
             float wide = ragdoll.CurrentTwistHighDeg(RiderRagdoll.Part.Torso);
 
             yield return BikeTestRig.SimulateSeconds(0.1f);

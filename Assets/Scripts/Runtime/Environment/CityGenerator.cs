@@ -214,7 +214,7 @@ namespace NoHesi.Environment
         {
             if (subscribed) return;
             road = GameServices.Road as RoadNetwork;
-            if (road == null) road = FindObjectOfType<RoadNetwork>();
+            if (road == null) road = FindFirstObjectByType<RoadNetwork>();
             if (road == null) return;
             road.SegmentBuilt += OnSegmentBuilt;
             road.SegmentReleased += OnSegmentReleased;

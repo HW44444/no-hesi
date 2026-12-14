@@ -63,6 +63,31 @@ namespace NoHesi.Core
         public long totalEarned;
     }
 
+    /// <summary>The most recent finished run (design §12.6 "lastRun"); cause is "" until a run has ended.</summary>
+    [Serializable]
+    public sealed class LastRunData
+    {
+        public int seed;
+        public float distanceM;
+        public long money;
+        /// <summary>"crash", "caught" or "quit" ("" = no run recorded yet).</summary>
+        public string cause = "";
+
+        public bool HasRun => !string.IsNullOrEmpty(cause);
+
+        /// <summary>Save-file spelling of a run end reason.</summary>
+        public static string CauseOf(RunEndReason reason)
+        {
+            switch (reason)
+            {
+                case RunEndReason.Crashed: return "crash";
+                case RunEndReason.Caught: return "caught";
+                case RunEndReason.Quit: return "quit";
+                default: return "";
+            }
+        }
+    }
+
     /// <summary>
     /// Everything persisted between sessions. Plain public fields only (JsonUtility-compatible).
     /// Version is bumped when the schema changes; SaveMigrations upgrades old files.
@@ -70,7 +95,7 @@ namespace NoHesi.Core
     [Serializable]
     public sealed class SaveData
     {
-        public const int CurrentVersion = 1;
+        public const int CurrentVersion = 2;
 
         public int version = CurrentVersion;
         public long money = 0;
@@ -81,6 +106,8 @@ namespace NoHesi.Core
         public List<string> equippedGearIds = new List<string>();   // one per GearSlot in enum order; "" = none
         public GameSettingsData settings = new GameSettingsData();
         public PlayerStats stats = new PlayerStats();
+        /// <summary>Added in v2: seed, distance, payout and cause of the last finished run.</summary>
+        public LastRunData lastRun = new LastRunData();
 
         public BikeUpgradeState GetUpgrades(string bikeId)
         {

@@ -62,6 +62,7 @@ namespace NoHesi.Core
 
             root.Set("settings", SettingsToJson(d.settings ?? new GameSettingsData()));
             root.Set("stats", StatsToJson(d.stats ?? new PlayerStats()));
+            root.Set("lastRun", LastRunToJson(d.lastRun ?? new LastRunData()));
             return root;
         }
 
@@ -81,6 +82,43 @@ namespace NoHesi.Core
             o.Set("showMinimap", s.showMinimap);
             o.Set("vsync", s.vsync);
             o.Set("targetFrameRate", s.targetFrameRate);
+            o.Set("chill", s.chill);
+            o.Set("autoGearbox", s.autoGearbox);
+            o.Set("abs", s.abs);
+            o.Set("stabilityAssist", s.stabilityAssist);
+            o.Set("environmentVolume", s.environmentVolume);
+            o.Set("effectsVolume", s.effectsVolume);
+            o.Set("uiVolume", s.uiVolume);
+            o.Set("rainQuality", s.rainQuality.ToString());
+            o.Set("resolutionWidth", s.resolutionWidth);
+            o.Set("resolutionHeight", s.resolutionHeight);
+            o.Set("fullscreen", s.fullscreen);
+            o.Set("bindings", BindingsToJson(s.bindings));
+            o.Set("gamepadBindings", BindingsToJson(s.gamepadBindings));
+            return o;
+        }
+
+        /// <summary>Binding table as the design's object shape: { "Throttle": "w", ... } in list order.</summary>
+        public static JsonNode BindingsToJson(List<BindingOverride> list)
+        {
+            var o = JsonNode.NewObject();
+            if (list == null) return o;
+            for (int i = 0; i < list.Count; i++)
+            {
+                var b = list[i];
+                if (b == null || string.IsNullOrEmpty(b.action) || string.IsNullOrEmpty(b.value)) continue;
+                o.Set(b.action, b.value);
+            }
+            return o;
+        }
+
+        public static JsonNode LastRunToJson(LastRunData r)
+        {
+            var o = JsonNode.NewObject();
+            o.Set("seed", r.seed);
+            o.Set("distanceM", r.distanceM);
+            o.Set("money", r.money);
+            o.Set("cause", r.cause ?? "");
             return o;
         }
 
@@ -143,6 +181,7 @@ namespace NoHesi.Core
 
             d.settings = SettingsFromJson(root.Get("settings"), new GameSettingsData());
             d.stats = StatsFromJson(root.Get("stats"), new PlayerStats());
+            d.lastRun = LastRunFromJson(root.Get("lastRun"), new LastRunData());
             return d;
         }
 
@@ -214,7 +253,59 @@ namespace NoHesi.Core
             s.showMinimap = o.GetBool("showMinimap", s.showMinimap);
             s.vsync = o.GetBool("vsync", s.vsync);
             s.targetFrameRate = o.GetInt("targetFrameRate", s.targetFrameRate);
+            s.chill = o.GetBool("chill", s.chill);
+            s.autoGearbox = o.GetAny("autoGearbox", "automaticGearbox")?.AsBool(s.autoGearbox) ?? s.autoGearbox;
+            s.abs = o.GetBool("abs", s.abs);
+            s.stabilityAssist = o.GetBool("stabilityAssist", s.stabilityAssist);
+            s.environmentVolume = MathUtil.Clamp01(o.GetFloat("environmentVolume", s.environmentVolume));
+            s.effectsVolume = MathUtil.Clamp01(o.GetFloat("effectsVolume", s.effectsVolume));
+            s.uiVolume = MathUtil.Clamp01(o.GetFloat("uiVolume", s.uiVolume));
+            s.rainQuality = ParseRainQuality(o.Get("rainQuality"), s.rainQuality);
+            s.resolutionWidth = MathUtil.Clamp(o.GetInt("resolutionWidth", s.resolutionWidth), 0, 16384);
+            s.resolutionHeight = MathUtil.Clamp(o.GetInt("resolutionHeight", s.resolutionHeight), 0, 16384);
+            if (s.resolutionWidth == 0 || s.resolutionHeight == 0) { s.resolutionWidth = 0; s.resolutionHeight = 0; }
+            s.fullscreen = o.GetBool("fullscreen", s.fullscreen);
+            ReadBindings(o.Get("bindings"), s.bindings ?? (s.bindings = new List<BindingOverride>()));
+            ReadBindings(o.Get("gamepadBindings"), s.gamepadBindings ?? (s.gamepadBindings = new List<BindingOverride>()));
             return s;
+        }
+
+        /// <summary>Reads a binding table: the design's object shape, or an array of { action, value } rows.</summary>
+        static void ReadBindings(JsonNode node, List<BindingOverride> target)
+        {
+            target.Clear();
+            if (node == null) return;
+            if (node.IsObject)
+            {
+                for (int i = 0; i < node.Keys.Count; i++)
+                {
+                    var v = node.Values[i];
+                    if (v == null || v.Kind != JsonKind.String) continue;
+                    GameSettingsData.SetBinding(target, node.Keys[i], v.String);
+                }
+            }
+            else if (node.IsArray)
+            {
+                for (int i = 0; i < node.Items.Count; i++)
+                {
+                    var row = node.Items[i];
+                    if (row == null || !row.IsObject) continue;
+                    GameSettingsData.SetBinding(target, row.GetString("action", ""), row.GetString("value", ""));
+                }
+            }
+        }
+
+        public static LastRunData LastRunFromJson(JsonNode o, LastRunData r)
+        {
+            if (r == null) r = new LastRunData();
+            if (o == null || !o.IsObject) return r;
+            r.seed = o.GetInt("seed", r.seed);
+            r.distanceM = MathUtil.Max(0f, ReadMetres(o, "distanceM", "distanceKm", r.distanceM));
+            r.money = Math.Max(0L, o.GetLong("money", r.money));
+            string cause = o.GetString("cause", r.cause ?? "").Trim().ToLowerInvariant();
+            if (cause == "crashed") cause = "crash";
+            r.cause = cause == "crash" || cause == "caught" || cause == "quit" ? cause : "";
+            return r;
         }
 
         public static PlayerStats StatsFromJson(JsonNode o, PlayerStats p)
@@ -268,11 +359,25 @@ namespace NoHesi.Core
         static GraphicsTier ParseGraphicsTier(JsonNode n, GraphicsTier def)
         {
             if (n == null) return def;
-            if (n.Kind == JsonKind.Number) return (GraphicsTier)MathUtil.Clamp(n.AsInt(), 0, 2);
+            if (n.Kind == JsonKind.Number) return (GraphicsTier)MathUtil.Clamp(n.AsInt(), 0, (int)GraphicsTier.Ultra);
             string s = n.AsString("").Trim().ToLowerInvariant();
             if (s == "low") return GraphicsTier.Low;
             if (s == "medium" || s == "med") return GraphicsTier.Medium;
-            if (s == "high" || s == "ultra") return GraphicsTier.High;
+            if (s == "high") return GraphicsTier.High;
+            if (s == "ultra") return GraphicsTier.Ultra;
+            return def;
+        }
+
+        static RainQuality ParseRainQuality(JsonNode n, RainQuality def)
+        {
+            if (n == null) return def;
+            if (n.Kind == JsonKind.Number) return (RainQuality)MathUtil.Clamp(n.AsInt(), 0, (int)RainQuality.Ultra);
+            string s = n.AsString("").Trim().ToLowerInvariant();
+            if (s == "matchpreset" || s == "match" || s == "auto" || s == "preset") return RainQuality.MatchPreset;
+            if (s == "low") return RainQuality.Low;
+            if (s == "medium" || s == "med") return RainQuality.Medium;
+            if (s == "high") return RainQuality.High;
+            if (s == "ultra") return RainQuality.Ultra;
             return def;
         }
     }

@@ -247,6 +247,7 @@ namespace NoHesi.Core
             target.maxLeanDeg = stats.MaxLeanDeg;
             target.policeThreatAtEnd = stats.PoliceThreatAtEnd;
             target.bikeId = stats.BikeId ?? "";
+            target.seed = stats.RunSeed;
             target.moneyDistance = DistanceMoney(stats.DistanceM, stats.AverageSpeedMs);
             target.moneyWheelies = stats.WheelieMoney;
             target.moneyNearMisses = stats.NearMissMoney;
@@ -277,6 +278,11 @@ namespace NoHesi.Core
             st.totalLoopOuts += Math.Max(0, summary.loopOuts);
             if (summary.endReason == RunEndReason.Crashed) st.totalCrashes++;
             st.totalEarned += Math.Max(0, summary.moneyTotal);
+            var last = save.lastRun ?? (save.lastRun = new LastRunData());
+            last.seed = summary.seed;
+            last.distanceM = MathUtil.Max(0f, summary.distanceM);
+            last.money = Math.Max(0, summary.moneyTotal);
+            last.cause = LastRunData.CauseOf(summary.endReason);
         }
 
         // ------------------------------------------------------------------ save seeding
@@ -299,6 +305,9 @@ namespace NoHesi.Core
             if (d.equippedGearIds == null) d.equippedGearIds = new List<string>();
             if (d.settings == null) d.settings = new GameSettingsData();
             if (d.stats == null) d.stats = new PlayerStats();
+            if (d.lastRun == null) d.lastRun = new LastRunData();
+            if (d.settings.bindings == null) d.settings.bindings = new List<BindingOverride>();
+            if (d.settings.gamepadBindings == null) d.settings.gamepadBindings = new List<BindingOverride>();
             if (d.money < 0) d.money = 0;
 
             if (!d.ownedBikeIds.Contains(BikeCatalog.StarterBikeId)) d.ownedBikeIds.Insert(0, BikeCatalog.StarterBikeId);

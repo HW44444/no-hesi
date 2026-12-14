@@ -68,7 +68,7 @@ namespace NoHesi.Traffic
         {
             if (manager != null) return;
             manager = GameServices.Get<TrafficManager>();
-            if (manager == null) manager = FindObjectOfType<TrafficManager>();
+            if (manager == null) manager = FindFirstObjectByType<TrafficManager>();
         }
 
         void FixedUpdate()
