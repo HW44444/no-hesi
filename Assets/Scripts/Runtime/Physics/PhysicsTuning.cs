@@ -1,0 +1,217 @@
+using System;
+using NoHesi.Core;
+using UnityEngine;
+
+namespace NoHesi
+{
+    /// <summary>Inspector mirror of EngineModel.Settings (every field tooltipped). Converted to the Core struct each step.</summary>
+    [Serializable]
+    public sealed class EngineTuning
+    {
+        [Tooltip("Automatic upshift when the wheel-derived rpm reaches this fraction of the redline.")] public float upshiftRpmFraction = EngineModel.Settings.Default.UpshiftRpmFraction;
+        [Tooltip("Automatic downshift when the wheel-derived rpm falls below this fraction of the redline.")] public float downshiftRpmFraction = EngineModel.Settings.Default.DownshiftRpmFraction;
+        [Tooltip("An automatic downshift is only taken if the rpm afterwards stays below this fraction of the redline.")] public float downshiftMaxRpmFraction = EngineModel.Settings.Default.DownshiftMaxRpmFraction;
+        [Tooltip("Minimum seconds between automatic shifts (anti-hunting).")] public float minShiftIntervalS = EngineModel.Settings.Default.MinShiftIntervalS;
+        [Tooltip("Clutch torque capacity as a multiple of peak engine torque.")] public float clutchCapacityFactor = EngineModel.Settings.Default.ClutchCapacityFactor;
+        [Tooltip("Rpm (multiple of idle) where the clutch starts to bite during a launch. Lower = more aggressive launches.")] public float clutchBiteIdleMultiple = EngineModel.Settings.Default.ClutchBiteIdleMultiple;
+        [Tooltip("Rpm (multiple of idle) where the clutch reaches full capacity.")] public float clutchFullIdleMultiple = EngineModel.Settings.Default.ClutchFullIdleMultiple;
+        [Tooltip("Rpm difference below which a slipping clutch locks to the wheel.")] public float lockToleranceRpm = EngineModel.Settings.Default.LockToleranceRpm;
+        [Tooltip("The clutch slips (never stalls) when the wheel-derived rpm is below idle times this.")] public float stallIdleMultiple = EngineModel.Settings.Default.StallIdleMultiple;
+        [Tooltip("Width of the soft rev-limiter band below the redline (rpm).")] public float limiterSoftBandRpm = EngineModel.Settings.Default.LimiterSoftBandRpm;
+        [Tooltip("Torque the idle governor can add to hold idle (Nm).")] public float idleGovernorNm = EngineModel.Settings.Default.IdleGovernorNm;
+        [Tooltip("Rpm band below idle over which the governor ramps to full torque.")] public float idleGovernorBandRpm = EngineModel.Settings.Default.IdleGovernorBandRpm;
+        [Tooltip("A manual downshift that would push the engine past this fraction of the redline is refused.")] public float manualDownshiftMaxRpmFraction = EngineModel.Settings.Default.ManualDownshiftMaxRpmFraction;
+        [Tooltip("Speed (m/s) below which neutral can be selected with the manual gearbox.")] public float neutralMaxSpeedMs = EngineModel.Settings.Default.NeutralMaxSpeedMs;
+
+        public EngineModel.Settings ToSettings() => new EngineModel.Settings
+        {
+            UpshiftRpmFraction = upshiftRpmFraction,
+            DownshiftRpmFraction = downshiftRpmFraction,
+            DownshiftMaxRpmFraction = downshiftMaxRpmFraction,
+            MinShiftIntervalS = minShiftIntervalS,
+            ClutchCapacityFactor = clutchCapacityFactor,
+            ClutchBiteIdleMultiple = clutchBiteIdleMultiple,
+            ClutchFullIdleMultiple = clutchFullIdleMultiple,
+            LockToleranceRpm = lockToleranceRpm,
+            StallIdleMultiple = stallIdleMultiple,
+            LimiterSoftBandRpm = limiterSoftBandRpm,
+            IdleGovernorNm = idleGovernorNm,
+            IdleGovernorBandRpm = idleGovernorBandRpm,
+            ManualDownshiftMaxRpmFraction = manualDownshiftMaxRpmFraction,
+            NeutralMaxSpeedMs = neutralMaxSpeedMs,
+        };
+    }
+
+    /// <summary>Inspector mirror of LeanModel.Settings. All torque gains are multiples of m·g·h.</summary>
+    [Serializable]
+    public sealed class LeanTuning
+    {
+        [Header("Target lean")]
+        [Tooltip("Fraction of max lean reached with full steer at standstill (design: 0.25).")] public float fullSteerLeanFractionAtZero = LeanModel.Settings.Default.FullSteerLeanFractionAtZero;
+        [Tooltip("Fraction of max lean reached with full steer at 'midSpeedMs' (design: 0.6 at 40 km/h).")] public float fullSteerLeanFractionAtMid = LeanModel.Settings.Default.FullSteerLeanFractionAtMid;
+        [Tooltip("Speed (m/s) of the mid point of the full-steer lean curve.")] public float midSpeedMs = LeanModel.Settings.Default.MidSpeedMs;
+        [Tooltip("Speed (m/s) from which full steer reaches the maximum lean (design: 90 km/h).")] public float fullLeanSpeedMs = LeanModel.Settings.Default.FullLeanSpeedMs;
+        [Tooltip("Speed (m/s) up to which steer authority is 1; above it the demanded curvature falls as 1/(1+(v/highSpeedStabilityMs)^2) so high speed needs deliberate input.")] public float authorityReferenceMs = LeanModel.Settings.Default.AuthorityReferenceMs;
+        [Tooltip("Lean limit (deg) when the stability assist is on.")] public float stabilityAssistMaxLeanDeg = LeanModel.Settings.Default.StabilityAssistMaxLeanDeg;
+        [Tooltip("Extra self-righting (fraction) added by the stability assist (design: 0.25).")] public float stabilityAssistExtraRighting = LeanModel.Settings.Default.StabilityAssistExtraRighting;
+
+        [Header("Roll controller (x m·g·h)")]
+        [Tooltip("Proportional stiffness on lean error, per radian (multiplied by spec.leanResponse). Higher = quicker lean response.")] public float leanStiffness = LeanModel.Settings.Default.LeanStiffness;
+        [Tooltip("Damping on lean rate, per rad/s (multiplied by spec.leanDamping). Higher = less overshoot, slower.")] public float leanDampingGain = LeanModel.Settings.Default.LeanDampingGain;
+        [Tooltip("Damping grows with speed: factor (1 + value * v / highSpeedStabilityMs). Makes direction changes slower at speed.")] public float dampingSpeedGain = LeanModel.Settings.Default.DampingSpeedGain;
+        [Tooltip("Stiffness grows with speed: factor (1 + value * v / highSpeedStabilityMs).")] public float stiffnessSpeedGain = LeanModel.Settings.Default.StiffnessSpeedGain;
+        [Tooltip("Roll torque saturation, multiples of m·g·h (design: 2.2). Prevents snap transitions from launching the bike.")] public float torqueLimit = LeanModel.Settings.Default.TorqueLimit;
+        [Tooltip("Linear part of the progressive self-righting term at max lean.")] public float selfRightingLinear = LeanModel.Settings.Default.SelfRightingLinear;
+        [Tooltip("Cubic part of the progressive self-righting term at max lean.")] public float selfRightingCubic = LeanModel.Settings.Default.SelfRightingCubic;
+        [Tooltip("Extra righting stiffness beyond the lean limit (per rad past the limit).")] public float overLeanStiffness = LeanModel.Settings.Default.OverLeanStiffness;
+        [Tooltip("Gravity-like fall torque at standstill (x sin(lean)). The bike must be balanced with the bars below lowSpeedStabilityMs.")] public float lowSpeedInstability = LeanModel.Settings.Default.LowSpeedInstability;
+        [Tooltip("Roll torque per unit steer at standstill; steering right pushes the bike left so the rider can catch a fall.")] public float lowSpeedSteerTorque = LeanModel.Settings.Default.LowSpeedSteerTorque;
+        [Tooltip("Fraction of the lean controller kept active at standstill (0 = expert: balance by hand; 1 = never falls).")] [Range(0f, 1f)] public float lowSpeedAssist = LeanModel.Settings.Default.LowSpeedAssist;
+        [Tooltip("The controller starts fading in at lowSpeedStabilityMs times this.")] public float stabilityStartSpeedMultiple = LeanModel.Settings.Default.StabilityStartSpeedMultiple;
+        [Tooltip("The controller is fully active at lowSpeedStabilityMs times this.")] public float stabilityFullSpeedMultiple = LeanModel.Settings.Default.StabilityFullSpeedMultiple;
+        [Tooltip("Lean-rate limit falls with speed: leanRateDegPerS * ratePeakFactor / (1 + value * v / highSpeedStabilityMs).")] public float rateSpeedGain = LeanModel.Settings.Default.RateSpeedGain;
+        [Tooltip("Peak roll rate as a multiple of spec.leanRateDegPerS.")] public float ratePeakFactor = LeanModel.Settings.Default.RatePeakFactor;
+        [Tooltip("Fraction of the roll torque applied while both wheels are in the air.")] [Range(0f, 1f)] public float airborneAuthority = LeanModel.Settings.Default.AirborneAuthority;
+
+        [Header("Countersteer")]
+        [Tooltip("Lean-target pulse (rad) per unit of steer step, opposite to the step (x spec.countersteerGain). 0 disables the counter-lean.")] public float countersteerLeanRad = LeanModel.Settings.Default.CountersteerLeanRad;
+        [Tooltip("Decay time constant of the countersteer pulse (s).")] public float countersteerTimeConstantS = LeanModel.Settings.Default.CountersteerTimeConstantS;
+        [Tooltip("Front-wheel counter-flick (deg) at the peak of a unit pulse at countersteerFadeFullMs; scales down with speed squared above it.")] public float countersteerSteerDeg = LeanModel.Settings.Default.CountersteerSteerDeg;
+        [Tooltip("Delay (s) between bar input and the lean target following it at speed. The counter-flick happens in this window.")] public float countersteerDelayS = LeanModel.Settings.Default.CountersteerDelayS;
+        [Tooltip("Speed (m/s) where countersteer shaping starts fading in.")] public float countersteerFadeStartMs = LeanModel.Settings.Default.CountersteerFadeStartMs;
+        [Tooltip("Speed (m/s) where countersteer shaping is fully in.")] public float countersteerFadeFullMs = LeanModel.Settings.Default.CountersteerFadeFullMs;
+
+        [Header("Steering")]
+        [Tooltip("Direct (walking-pace) steering starts fading out at lowSpeedStabilityMs times this.")] public float directSteerFadeStartMultiple = LeanModel.Settings.Default.DirectSteerFadeStartMultiple;
+        [Tooltip("Direct steering is fully replaced by lean-following steering at lowSpeedStabilityMs times this.")] public float directSteerFadeEndMultiple = LeanModel.Settings.Default.DirectSteerFadeEndMultiple;
+
+        [Header("Yaw assist (tyre camber thrust)")]
+        [Tooltip("Gain of the torque that drives the yaw rate to the kinematic v*curvature of the current lean. 0 = rely on WheelCollider slip only.")] public float yawAssistGain = LeanModel.Settings.Default.YawAssistGain;
+        [Tooltip("Time constant (s) for closing the yaw-rate error.")] public float yawAssistTimeConstantS = LeanModel.Settings.Default.YawAssistTimeConstantS;
+        [Tooltip("Yaw torque saturation, multiples of m·g·h.")] public float yawAssistLimit = LeanModel.Settings.Default.YawAssistLimit;
+
+        [Header("Rider")]
+        [Tooltip("Lateral CoM shift = value * cgHeight * sin(lean) (rider hanging off; design 0.15).")] public float hangOffFraction = LeanModel.Settings.Default.HangOffFraction;
+
+        public LeanModel.Settings ToSettings(bool stabilityAssist) => new LeanModel.Settings
+        {
+            FullSteerLeanFractionAtZero = fullSteerLeanFractionAtZero,
+            FullSteerLeanFractionAtMid = fullSteerLeanFractionAtMid,
+            MidSpeedMs = midSpeedMs,
+            FullLeanSpeedMs = fullLeanSpeedMs,
+            AuthorityReferenceMs = authorityReferenceMs,
+            StabilityAssistMaxLeanDeg = stabilityAssistMaxLeanDeg,
+            StabilityAssistExtraRighting = stabilityAssistExtraRighting,
+            LeanStiffness = leanStiffness,
+            LeanDampingGain = leanDampingGain,
+            DampingSpeedGain = dampingSpeedGain,
+            StiffnessSpeedGain = stiffnessSpeedGain,
+            TorqueLimit = torqueLimit,
+            SelfRightingLinear = selfRightingLinear,
+            SelfRightingCubic = selfRightingCubic,
+            OverLeanStiffness = overLeanStiffness,
+            LowSpeedInstability = lowSpeedInstability,
+            LowSpeedSteerTorque = lowSpeedSteerTorque,
+            LowSpeedAssist = lowSpeedAssist,
+            StabilityStartSpeedMultiple = stabilityStartSpeedMultiple,
+            StabilityFullSpeedMultiple = stabilityFullSpeedMultiple,
+            RateSpeedGain = rateSpeedGain,
+            RatePeakFactor = ratePeakFactor,
+            AirborneAuthority = airborneAuthority,
+            CountersteerLeanRad = countersteerLeanRad,
+            CountersteerTimeConstantS = countersteerTimeConstantS,
+            CountersteerSteerDeg = countersteerSteerDeg,
+            CountersteerDelayS = countersteerDelayS,
+            CountersteerFadeStartMs = countersteerFadeStartMs,
+            CountersteerFadeFullMs = countersteerFadeFullMs,
+            DirectSteerFadeStartMultiple = directSteerFadeStartMultiple,
+            DirectSteerFadeEndMultiple = directSteerFadeEndMultiple,
+            YawAssistGain = yawAssistGain,
+            YawAssistTimeConstantS = yawAssistTimeConstantS,
+            YawAssistLimit = yawAssistLimit,
+            HangOffFraction = hangOffFraction,
+            StabilityAssist = stabilityAssist,
+        };
+    }
+
+    /// <summary>Inspector mirror of TireModel.Settings.</summary>
+    [Serializable]
+    public sealed class TireTuning
+    {
+        [Tooltip("Forward slip ratio at the friction peak (WheelFrictionCurve.extremumSlip).")] public float forwardExtremumSlip = TireModel.Settings.Default.ForwardExtremumSlip;
+        [Tooltip("Forward slip ratio where friction settles to the sliding value.")] public float forwardAsymptoteSlip = TireModel.Settings.Default.ForwardAsymptoteSlip;
+        [Tooltip("Sliding friction as a fraction of peak (forward).")] public float forwardAsymptoteRatio = TireModel.Settings.Default.ForwardAsymptoteRatio;
+        [Tooltip("Sideways slip at the friction peak.")] public float sidewaysExtremumSlip = TireModel.Settings.Default.SidewaysExtremumSlip;
+        [Tooltip("Sideways slip where friction settles to the sliding value.")] public float sidewaysAsymptoteSlip = TireModel.Settings.Default.SidewaysAsymptoteSlip;
+        [Tooltip("Sliding friction as a fraction of peak (sideways).")] public float sidewaysAsymptoteRatio = TireModel.Settings.Default.SidewaysAsymptoteRatio;
+        [Tooltip("Lean angle (deg) up to which there is no edge-grip penalty.")] public float leanPenaltyStartDeg = TireModel.Settings.Default.LeanPenaltyStartDeg;
+        [Tooltip("Grip fraction remaining at the spec's maximum lean angle (~0.7).")] public float leanPenaltyAtMaxLean = TireModel.Settings.Default.LeanPenaltyAtMaxLean;
+        [Tooltip("Extra grip fraction lost per degree beyond the maximum lean angle (lowside territory).")] public float leanPenaltyBeyondMaxPerDeg = TireModel.Settings.Default.LeanPenaltyBeyondMaxPerDeg;
+        [Tooltip("Lowest lean-penalty factor.")] public float leanPenaltyFloor = TireModel.Settings.Default.LeanPenaltyFloor;
+        [Tooltip("Grip fraction at spawn before the tyres warm up (ramps to 1 over spec.tireWarmupS of riding).")] public float warmupStartFactor = TireModel.Settings.Default.WarmupStartFactor;
+        [Tooltip("Grip lost at full wetness because rain cools the tyre.")] public float wetCoolingLoss = TireModel.Settings.Default.WetCoolingLoss;
+        [Tooltip("Speed (m/s) above which the warm-up timer advances.")] public float warmupMinSpeedMs = TireModel.Settings.Default.WarmupMinSpeedMs;
+        [Tooltip("Lower clamp of load/referenceLoad in the load-sensitivity term.")] public float loadRatioMin = TireModel.Settings.Default.LoadRatioMin;
+        [Tooltip("Upper clamp of load/referenceLoad in the load-sensitivity term.")] public float loadRatioMax = TireModel.Settings.Default.LoadRatioMax;
+        [Tooltip("Smallest WheelFrictionCurve stiffness ever emitted.")] public float minStiffness = TireModel.Settings.Default.MinStiffness;
+
+        public TireModel.Settings ToSettings() => new TireModel.Settings
+        {
+            ForwardExtremumSlip = forwardExtremumSlip,
+            ForwardAsymptoteSlip = forwardAsymptoteSlip,
+            ForwardAsymptoteRatio = forwardAsymptoteRatio,
+            SidewaysExtremumSlip = sidewaysExtremumSlip,
+            SidewaysAsymptoteSlip = sidewaysAsymptoteSlip,
+            SidewaysAsymptoteRatio = sidewaysAsymptoteRatio,
+            LeanPenaltyStartDeg = leanPenaltyStartDeg,
+            LeanPenaltyAtMaxLean = leanPenaltyAtMaxLean,
+            LeanPenaltyBeyondMaxPerDeg = leanPenaltyBeyondMaxPerDeg,
+            LeanPenaltyFloor = leanPenaltyFloor,
+            WarmupStartFactor = warmupStartFactor,
+            WetCoolingLoss = wetCoolingLoss,
+            WarmupMinSpeedMs = warmupMinSpeedMs,
+            LoadRatioMin = loadRatioMin,
+            LoadRatioMax = loadRatioMax,
+            MinStiffness = minStiffness,
+        };
+    }
+
+    /// <summary>Inspector mirror of AbsModel.Settings.</summary>
+    [Serializable]
+    public sealed class AbsTuning
+    {
+        [Tooltip("Longitudinal slip at which the brake is released.")] public float releaseSlip = AbsModel.Settings.Default.ReleaseSlip;
+        [Tooltip("Slip below which the brake is re-applied.")] public float reapplySlip = AbsModel.Settings.Default.ReapplySlip;
+        [Tooltip("Release rate (fraction of full brake per second).")] public float releaseRate = AbsModel.Settings.Default.ReleaseRate;
+        [Tooltip("Re-apply rate (fraction of full brake per second).")] public float reapplyRate = AbsModel.Settings.Default.ReapplyRate;
+        [Tooltip("Speed (m/s) below which ABS does not intervene so the bike can stop completely.")] public float minSpeedMs = AbsModel.Settings.Default.MinSpeedMs;
+        [Tooltip("Rear-wheel ABS strength as a fraction of the spec's absStrength (rear ABS is usually weaker).")] [Range(0f, 1f)] public float rearStrengthFraction = 0.6f;
+
+        public AbsModel.Settings ToSettings() => new AbsModel.Settings
+        {
+            ReleaseSlip = releaseSlip,
+            ReapplySlip = reapplySlip,
+            ReleaseRate = releaseRate,
+            ReapplyRate = reapplyRate,
+            MinSpeedMs = minSpeedMs,
+        };
+    }
+
+    /// <summary>Inspector mirror of WeightTransferModel.Settings.</summary>
+    [Serializable]
+    public sealed class WeightTransferTuning
+    {
+        [Tooltip("Speed (m/s) where the rider starts tucking automatically (design: 180 km/h fully tucked).")] public float autoTuckStartMs = WeightTransferModel.Settings.Default.AutoTuckStartMs;
+        [Tooltip("Speed (m/s) where the rider is fully tucked automatically.")] public float autoTuckFullMs = WeightTransferModel.Settings.Default.AutoTuckFullMs;
+        [Tooltip("How much of the rider-weight-back input counts as a tuck for the drag blend.")] [Range(0f, 1f)] public float weightBackTuckFraction = WeightTransferModel.Settings.Default.WeightBackTuckFraction;
+        [Tooltip("Lateral CoM shift = value * cgHeight * sin(lean) when no lean-model shift is supplied.")] public float hangOffFraction = WeightTransferModel.Settings.Default.HangOffFraction;
+
+        public WeightTransferModel.Settings ToSettings() => new WeightTransferModel.Settings
+        {
+            AutoTuckStartMs = autoTuckStartMs,
+            AutoTuckFullMs = autoTuckFullMs,
+            WeightBackTuckFraction = weightBackTuckFraction,
+            HangOffFraction = hangOffFraction,
+        };
+    }
+}

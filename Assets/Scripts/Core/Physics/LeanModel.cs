@@ -53,6 +53,8 @@ namespace NoHesi.Core
             public float SelfRightingLinear;
             /// <summary>Cubic part of the self-righting term at max lean.</summary>
             public float SelfRightingCubic;
+            /// <summary>Extra righting stiffness beyond the lean limit (× m·g·h per rad past the limit).</summary>
+            public float OverLeanStiffness;
             /// <summary>Gravity-like fall torque at standstill (× m·g·h · sin(lean)).</summary>
             public float LowSpeedInstability;
             /// <summary>Roll torque per unit steer at standstill (× m·g·h); steering right pushes the bike left.</summary>
@@ -75,7 +77,7 @@ namespace NoHesi.Core
             public float CountersteerLeanRad;
             /// <summary>Decay time constant of the countersteer pulse (s).</summary>
             public float CountersteerTimeConstantS;
-            /// <summary>Front-wheel counter-flick (deg) at the peak of a unit pulse.</summary>
+            /// <summary>Front-wheel counter-flick (deg) at the peak of a unit pulse at CountersteerFadeFullMs; scales with (vFull/v)² above it.</summary>
             public float CountersteerSteerDeg;
             /// <summary>Delay (s) between bar input and the lean target following it at speed (the bar push comes first).</summary>
             public float CountersteerDelayS;
@@ -119,6 +121,7 @@ namespace NoHesi.Core
                 TorqueLimit = 2.2f,
                 SelfRightingLinear = 0.15f,
                 SelfRightingCubic = 0.85f,
+                OverLeanStiffness = 6f,
                 LowSpeedInstability = 0.6f,
                 LowSpeedSteerTorque = 0.5f,
                 LowSpeedAssist = 0f,
@@ -363,6 +366,8 @@ namespace NoHesi.Core
 
             float torque = kd * (rateDemand - leanRate);
             torque += (SelfRighting(i.LeanDeg) - SelfRighting(targetDeg)) * stab;
+            float over = MathUtil.Abs(i.LeanDeg) - limitDeg;
+            if (over > 0f) torque -= MathUtil.Sign(i.LeanDeg) * cfg.OverLeanStiffness * over * MathUtil.Deg2Rad * stab;
             float lowW = 1f - stab;
             torque += cfg.LowSpeedInstability * lowW * MathUtil.Sin(leanRad);
             torque += -cfg.LowSpeedSteerTorque * lowW * steer * MathUtil.Max(0f, spec.steerResponse);
@@ -376,7 +381,8 @@ namespace NoHesi.Core
             float leanCurv = CurvatureFromLean(i.LeanDeg, v);
             o.LeanCurvature = leanCurv;
             float steerLean = MathUtil.Atan(spec.wheelbaseM * leanCurv) * MathUtil.Rad2Deg;
-            float csSteer = cfg.CountersteerSteerDeg * (cfg.CountersteerLeanRad > 1e-4f ? csState / cfg.CountersteerLeanRad : 0f);
+            float csSpeedScale = v > cfg.CountersteerFadeFullMs ? (cfg.CountersteerFadeFullMs / v) * (cfg.CountersteerFadeFullMs / v) : 1f;
+            float csSteer = cfg.CountersteerSteerDeg * csSpeedScale * (cfg.CountersteerLeanRad > 1e-4f ? csState / cfg.CountersteerLeanRad : 0f);
             float steerDeg = direct * barDirect + (1f - direct) * (steerLean + csSteer);
             o.SteerAngleDeg = MathUtil.Clamp(steerDeg, -spec.maxSteerDeg, spec.maxSteerDeg);
 

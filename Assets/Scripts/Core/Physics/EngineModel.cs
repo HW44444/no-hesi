@@ -268,6 +268,14 @@ namespace NoHesi.Core
                 // Do not let the clutch torque reverse the slip within one step (prevents chatter).
                 float inertia = MathUtil.Max(0.005f, spec.engineInertia);
                 float maxTorqueThisStep = MathUtil.Abs(slip) * Units.RpmToRadS * inertia / dt + MathUtil.Abs(engineTorqueNm);
+                if (!inRearGrounded && inGear)
+                {
+                    // Free wheel in the air: do not spin it past the engine within one step (prevents 100 Hz chatter).
+                    float wheelInertia = MathUtil.Max(0.05f, 0.5f * spec.rearWheelMassKg * spec.wheelRadiusM * spec.wheelRadiusM);
+                    float wheelSlipRadS = MathUtil.Abs(slip) * Units.RpmToRadS / ratio;
+                    float maxAtClutch = wheelSlipRadS * wheelInertia / dt / (ratio * MathUtil.Clamp(spec.drivelineEfficiency, 0.1f, 1f));
+                    if (maxAtClutch < maxTorqueThisStep) maxTorqueThisStep = maxAtClutch;
+                }
                 if (MathUtil.Abs(transmitted) > maxTorqueThisStep) transmitted = dir * maxTorqueThisStep;
                 clutchEngagement = capacityFull > 0f ? MathUtil.Clamp01(MathUtil.Abs(capacity) / capacityFull) : 0f;
 

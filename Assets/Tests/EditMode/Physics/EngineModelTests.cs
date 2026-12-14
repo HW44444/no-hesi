@@ -208,8 +208,8 @@ namespace NoHesi.Tests.Physics
                 if (e.Gear < spec.GearCount) Assert.LessOrEqual(rpm, spec.redlineRpm * 0.8f + 1f, "speed " + v);
                 else Assert.LessOrEqual(rpm, spec.redlineRpm * 1.03f, "top gear near top speed may sit above 80%");
                 if (e.Gear > 1) Assert.Greater(spec.GroundSpeedToRpm(v, e.Gear - 1), spec.redlineRpm * 0.8f, "lowest gear that fits is chosen");
-                if (v > 3f) Assert.IsTrue(e.ClutchLocked);
-                Assert.AreEqual(rpm, e.Rpm, 1f);
+                if (v > 3f) { Assert.IsTrue(e.ClutchLocked); Assert.AreEqual(rpm, e.Rpm, 1f); }
+                else Assert.AreEqual(spec.idleRpm, e.Rpm, 1f, "idling at standstill");
             }
         }
 
