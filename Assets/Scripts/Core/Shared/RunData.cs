@@ -79,6 +79,10 @@ namespace NoHesi.Core
         public float LandingQuality;           // 0..1
         public bool LoopedOut;
         public long Reward;
+        // ---- Added by Progression (Economy.Reward uses them; 0 = unknown and falls back to MaxAngleDeg / no speed bonus / 47°) ----
+        public float AverageAngleDeg;          // mean pitch angle while the front wheel was up (θ_avg in design §7.9)
+        public float AverageSpeedMs;           // mean ground speed during the wheelie (v_avg in design §7.9)
+        public float BalancePointDeg;          // the bike's balance point at the time (θ_b in design §7.9)
     }
 
     /// <summary>
