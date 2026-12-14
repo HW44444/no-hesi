@@ -1,0 +1,14 @@
+{
+    "name": "NoHesi.Runtime",
+    "rootNamespace": "NoHesi",
+    "references": [ "NoHesi.Core" ],
+    "includePlatforms": [],
+    "excludePlatforms": [],
+    "allowUnsafeCode": false,
+    "overrideReferences": false,
+    "precompiledReferences": [],
+    "autoReferenced": true,
+    "defineConstraints": [],
+    "versionDefines": [],
+    "noEngineReferences": false
+}

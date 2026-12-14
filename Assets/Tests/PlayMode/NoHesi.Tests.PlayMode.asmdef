@@ -1,0 +1,14 @@
+{
+    "name": "NoHesi.Tests.PlayMode",
+    "rootNamespace": "NoHesi.Tests.PlayMode",
+    "references": [ "NoHesi.Core", "NoHesi.Runtime", "UnityEngine.TestRunner", "UnityEditor.TestRunner" ],
+    "includePlatforms": [],
+    "excludePlatforms": [],
+    "allowUnsafeCode": false,
+    "overrideReferences": true,
+    "precompiledReferences": [ "nunit.framework.dll" ],
+    "autoReferenced": false,
+    "defineConstraints": [ "UNITY_INCLUDE_TESTS" ],
+    "versionDefines": [],
+    "noEngineReferences": false
+}

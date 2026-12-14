@@ -1,0 +1,9 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <AssemblyName>NoHesi.Core</AssemblyName>
+    <RootNamespace>NoHesi.Core</RootNamespace>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="$(RepoRoot)Assets/Scripts/Core/**/*.cs" />
+  </ItemGroup>
+</Project>

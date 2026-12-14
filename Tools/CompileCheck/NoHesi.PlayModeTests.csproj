@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <AssemblyName>NoHesi.Tests.PlayMode</AssemblyName>
+    <DefineConstants>UNITY_5_3_OR_NEWER;UNITY_2021_3_OR_NEWER;UNITY_STANDALONE;UNITY_INCLUDE_TESTS</DefineConstants>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="$(RepoRoot)Assets/Tests/PlayMode/**/*.cs" />
+    <Compile Include="Shims/**/*.cs" />
+    <ProjectReference Include="NoHesi.Core.csproj" />
+    <ProjectReference Include="NoHesi.Runtime.csproj" />
+    <PackageReference Include="NUnit" Version="3.13.3" />
+    <Reference Include="$(UnityRefs)UnityEngine.dll" />
+    <Reference Include="$(UnityRefs)UnityEngine.*Module.dll" />
+  </ItemGroup>
+</Project>

@@ -1,0 +1,14 @@
+{
+    "name": "NoHesi.Editor",
+    "rootNamespace": "NoHesi.EditorTools",
+    "references": [ "NoHesi.Core", "NoHesi.Runtime" ],
+    "includePlatforms": [ "Editor" ],
+    "excludePlatforms": [],
+    "allowUnsafeCode": false,
+    "overrideReferences": false,
+    "precompiledReferences": [],
+    "autoReferenced": true,
+    "defineConstraints": [],
+    "versionDefines": [],
+    "noEngineReferences": false
+}
