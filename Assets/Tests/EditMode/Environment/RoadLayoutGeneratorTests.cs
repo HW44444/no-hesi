@@ -8,6 +8,19 @@ namespace NoHesi.Tests.Environment
     {
         const int SegmentCount = 2000;
 
+        [Test]
+        public void EveryGeneratedKindIsAMedianSeparatedHighwayWithoutOncomingTraffic()
+        {
+            // Design §5.3 / §9.2: the generated world is highway only; oncoming traffic belongs to streets and boulevards.
+            foreach (RoadSegmentKind kind in System.Enum.GetValues(typeof(RoadSegmentKind)))
+            {
+                Assert.IsTrue(RoadArchetype.IsHighway(kind), kind + " is a highway kind");
+                Assert.IsFalse(RoadArchetype.HasOncomingTraffic(kind), kind + " has no oncoming traffic");
+            }
+            foreach (var plan in Generate(11, 0.7f, 300)) Assert.IsFalse(plan.HasOncomingTraffic);
+            Assert.IsFalse(RoadArchetype.HasOncomingTraffic(RoadSegmentKind.Straight));
+        }
+
         static List<RoadSegmentPlan> Generate(int seed, float difficulty, int count = SegmentCount)
         {
             var g = new RoadLayoutGenerator(seed);

@@ -21,7 +21,9 @@ Limitations:
 - Weather wetness is global: SurfaceProvider applies a fixed 35 % wetness factor inside tunnels for any position, while the player's own wetness also decays through the rain model, so entering a tunnel gives a small grip step on top of the gradual drying.
 - Segment meshes are rebuilt from scratch on pool reuse (one per frame from the queue; the EnsureGenerated guarantee path may build several in one frame when the player teleports). The spline table is never trimmed (~1.4 MB per 50 km).
 - PlayMode tests are compile-checked only; they have not executed in Unity here. Mesh/collider cooking and particle behaviour were reasoned about, not observed.
-- Visor droplets are only a scalar (IWeatherState.VisorDroplets); no standing-water patches are placed; neon uses renderer toggling rather than fades.
+- Visor droplets are only a scalar (IWeatherState.VisorDroplets); standing-water patches are flat glossy quads placed by RainEffects above wetness 0.8; neon uses renderer toggling rather than fades.
+- Design §5.3 street/boulevard/ramp archetypes are not generated (highway only); RoadArchetype.HasOncomingTraffic is therefore false everywhere and RoadNetwork.HasOncomingTrafficAt (bound by name from Traffic) keeps the oncoming carriageway empty behind a median barrier.
+- WeatherSystem reads the Traffic area's TrafficManager.Active (read-only) for the truck spray occlusion term of IWeatherState.Visibility; without a manager the term is 0.
 - The 7 failing tests in the full suite are Physics-area EngineModel tests (another agent mid-edit); none are in Environment files and no shared file was modified.
 - RainEffects.VehicleSpray pool root is created lazily; without a RainEffects instance, stale emitters are only pruned on the next VehicleSpray call.
 
@@ -108,7 +110,8 @@ Limitations:
 - TrafficManager.laneDropTaperM (60) must be kept equal to RoadNetwork.taperLengthM; it cannot be read through IRoadNetwork.
 - Lane gains shift lane indices by nearest geometric lane centre (the sample carries no side for gains); lane drops use RoadSample.LaneDropsOnLeft.
 - A vehicle stepped without a manager uses a fixed 120 m lane-drop distance from the sample flag (TrafficManager.FallbackLaneDropDistanceM).
-- Drivers do not react to the bike's near misses (no startle swerve); they only follow the bike via IDM and show courtesy to signalling neighbours.
+- Drivers react to a close pass with a brake tap (startle, 30 %, 0.2 s), not a swerve; the horn is WorldAudio's own near-miss reaction. After a crash the Crash area's CrashSystem.Ragdoll pelvis is registered as a stopped obstacle (Brake state for followers). Motorcycles lane-split as an offset onto the lane line without registering in the neighbour lane.
+- Oncoming traffic spawns only where RoadNetwork.HasOncomingTrafficAt is true (never on the generated highway); the TrafficRewards combo is reset by the detectors' per-scene RunStarted handlers rather than a static subscription.
 - Near-miss tiers are computed by ProximityRules but money comes from Progression's Economy formula; tiers are derivable from NearMissInfo.GapM/ClosingSpeedMs for UI/audio.
 - LaneSplitInfo.GapM is the vehicle-to-vehicle width (both side gaps plus the bike width), not a single-side gap.
 - Rain spray is attached through a by-name binding to RainEffects.VehicleSpray; without the Environment assembly it is a no-op.
@@ -186,7 +189,7 @@ Gaps / expectations of other areas:
 - Traffic: TrafficManager has no runtime-settable density/aggressiveness/speed-variation multipliers (SpawnPolicy and brain settings are built once in Initialise), so DifficultyRamp outputs cannot be pushed; only Difficulty01 is consumed. A hook such as TrafficManager.SetDifficultyOverrides(DifficultyOutputs) would let the applier push the derived table.
 - Traffic: no way to register pursuit vehicles as obstacles in the LaneRegistry so civilians yield to police cars.
 - Environment: RoadNetwork exposes no runtime lane-drop/curvature multiplier (layout settings are read by the generator with Difficulty01), so DifficultyApplier cannot push LaneDropFrequencyMultiplier.
-- Progression/Shared: GameSettingsData has no 'chill' setting and SaveSerializer maps fields explicitly, so the Chill option cannot be persisted from this area; a chillMode flag on RunDirector stands in.
+- Progression/UI/Shared: GameSettingsData.chill now exists and RunDirector reads it in Awake (chillFromSettings), but Progression's SaveSerializer does not map it and the UI's SettingsController has no Chill row, so the option neither persists nor has a menu toggle until those areas add them.
 - Shared: IRiderInputSource has no edge-detected/peek API for one-shot buttons; pause/restart handling relies on Current plus rising-edge detection and on Read() while paused.
 - Audio: the brief names ISirenEmitter; the Audio area defines ISirenSource/ISirenSourceRegistry, so ISirenEmitter is declared here as a subinterface of ISirenSource and PoliceVehicle registers in that registry.
 - UI/Scenes: the HUD contract was not available; RunStatsSnapshot (via RunDirector.Snapshot/GetSnapshot) is the proposed read surface, and the GameplayBootstrap must add RunDirector, PoliceSystem and optionally DifficultyApplier (no wiring needed).
@@ -194,10 +197,10 @@ Gaps / expectations of other areas:
 Limitations:
 
 - Pursuit cars are the Police area's own PoliceVehicles rather than TrafficManager.SpawnSpecific vehicles: a pooled TrafficVehicle is driven by the civilian TrafficBrain and despawned by the manager's window, so it cannot chase at player+5 in the player's lane or honour the catch rule. TrafficManager.Active is used read-only for civilian avoidance; without a TrafficManager pursuers ignore traffic (kinematic, may pass through cars). Civilians do not yield to police (no LaneRegistry integration).
-- Caught is decided by the slow timer, the stationary rule or a pursuer's catch rule; the meter reaching 1.0 does not end the run unless RunDirector.caughtAtFullThreat is enabled (off by default so the pursuit cars matter). The design's 'off-road for 3 s' fail condition is not implemented.
-- Default minimum-speed curve follows the brief (12 m/s after 20 s, gentle rise, 45 m/s cap) rather than the design's 80->200 km/h; RunRulesSettings.Design reproduces the design curve (with grace 0, since the design's 10 s grace belongs to the threat meter) and is what scenario 13 is tested against.
-- Chill mode is an Inspector flag on RunDirector (GameSettingsData has no chill field and Progression's SaveSerializer maps fields explicitly, so a new field would not persist); money halving is applied to the summary and live figure, not inside the Economy.
-- Pause/restart detect rising edges of RiderInput.Pause/Restart on IRiderInputSource.Current; with no motorcycle controller consuming LegacyInputSource's latches a second press cannot be detected until something calls Read(). While paused the director consumes the input itself. Without a PoliceSystem the director's PoliceThreat stays 0.
+- The threat meter reaching 1.0 ends the run as Caught (RunDirector.caughtAtFullThreat on, design §10.3); the slow timer, the stationary rule and the pursuers' catch rule are backstops, which makes the pursuit cars mostly visual. The design's 'off-road for 3 s' fail condition is not implemented.
+- The shipped minimum-speed curve is the design's (RunRulesTuning: 10 s grace, 80->200 km/h, tau 240 s, no distance term); the Core RunRulesSettings field defaults keep the gentler reference curve for the EditMode tests. The threat meter's proximity and time-pressure extensions ship with zero weight.
+- Chill mode is read from GameSettingsData.chill at scene start; persistence and the Settings row depend on Progression/UI (see above); money halving is applied to the summary and live figure, not inside the Economy.
+- Pause/restart detect rising edges of RiderInput.Pause/Restart on IRiderInputSource.Current; with no motorcycle controller consuming LegacyInputSource's latches a second press cannot be detected until something calls Read(). While paused the director consumes the input itself and ignores the Restart hotkey (the pause menu confirms destructive actions). Without a PoliceSystem the director's PoliceThreat stays 0.
 - DifficultyApplier pushes nothing into other areas because TrafficManager, RoadNetwork and WeatherSystem build their policies once from their own Inspector tuning and read IRunClock.Difficulty01 directly; the ramp reaches them only through Difficulty01.
 - Pursuers spawn only where the road network has generated road behind the player (falls back to 60 m behind); strobes are real point Lights (two per car); PlayMode tests are compile-checked here but execute only inside Unity.
 - A player flagged crashed without a RunEvents.Crashed event is recorded with cause Collision.

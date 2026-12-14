@@ -22,6 +22,40 @@ namespace NoHesi.Core
     public enum LaneSide { None, Left, Right }
 
     /// <summary>
+    /// Road archetype classes of design §5.3 / §9.2. Every kind the layout generator emits today is a stretch of
+    /// median-separated highway (straights, curves, hills, lane changes, tunnels, bridges, overpasses); city streets
+    /// and coastal boulevards, the archetypes that carry oncoming traffic, are not generated. Keeping the rule here
+    /// lets the traffic and road systems agree on where oncoming lanes are populated.
+    /// </summary>
+    public static class RoadArchetype
+    {
+        /// <summary>True for highway kinds: two carriageways separated by a median barrier, no oncoming traffic.</summary>
+        public static bool IsHighway(RoadSegmentKind kind)
+        {
+            switch (kind)
+            {
+                case RoadSegmentKind.Straight:
+                case RoadSegmentKind.CurveLeft:
+                case RoadSegmentKind.CurveRight:
+                case RoadSegmentKind.SCurve:
+                case RoadSegmentKind.Hill:
+                case RoadSegmentKind.Dip:
+                case RoadSegmentKind.LaneDrop:
+                case RoadSegmentKind.LaneGain:
+                case RoadSegmentKind.Tunnel:
+                case RoadSegmentKind.Bridge:
+                case RoadSegmentKind.Overpass:
+                    return true;
+                default:
+                    return false;
+            }
+        }
+
+        /// <summary>Design §9.2: oncoming traffic exists on city streets and boulevards, never on a median-separated highway.</summary>
+        public static bool HasOncomingTraffic(RoadSegmentKind kind) => !IsHighway(kind);
+    }
+
+    /// <summary>
     /// One record of the road plan. Pure data: the spline integrates it into geometry and the
     /// runtime builds meshes from it. Distances in metres, curvature in 1/m (right positive),
     /// grades in degrees.
@@ -51,6 +85,8 @@ namespace NoHesi.Core
         public bool IsLaneChange => Kind == RoadSegmentKind.LaneDrop || Kind == RoadSegmentKind.LaneGain;
         public bool IsElevated => Kind == RoadSegmentKind.Bridge || Kind == RoadSegmentKind.Overpass;
         public bool IsTunnel => Kind == RoadSegmentKind.Tunnel;
+        /// <summary>Design §9.2: whether this segment's oncoming carriageway carries traffic (see <see cref="RoadArchetype"/>).</summary>
+        public bool HasOncomingTraffic => RoadArchetype.HasOncomingTraffic(Kind);
 
         public static RoadSegmentPlan Straight(float lengthM, int lanes, float speedHintMs = 50f) => new RoadSegmentPlan
         {

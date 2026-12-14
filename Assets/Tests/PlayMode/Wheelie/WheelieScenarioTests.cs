@@ -188,7 +188,7 @@ namespace NoHesi.Tests.PlayMode
             Assert.AreEqual(0, crashes.Count, "no crash during the recovery");
             Assert.IsFalse(bike.IsCrashed);
             Assert.IsFalse(wheelie.LoopOutRaised);
-            Assert.Less(maxPitch, wheelie.Balance.LoopOutAngleDeg(0f));
+            Assert.Less(maxPitch, wheelie.LoopOut.LoopOutAngleDeg(0f));
         }
 
         // 11 --------------------------------------------------------------------------------------
@@ -274,7 +274,8 @@ namespace NoHesi.Tests.PlayMode
             wheelie.SetAssist(true);
             Assert.IsTrue(wheelie.AssistEnabled);
             yield return BikeTestRig.SimulateSeconds(0.2f);
-            Assert.AreEqual(0f, wheelie.LastAssistTorqueNm, 1e-4f, "no assist torque while the front wheel is on the ground");
+            Assert.AreEqual(0f, wheelie.LastAssistBrake, 1e-4f, "no assist brake while the front wheel is on the ground");
+            Assert.AreEqual(1f, wheelie.LastAssistThrottleScale, 1e-4f, "...and the throttle is untouched");
         }
 
         [UnityTest]

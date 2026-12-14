@@ -269,8 +269,14 @@ namespace NoHesi.Tests.Physics
             model.Reset();
             var halfway = model.Step(Leaned(0.5f * (model.Config.GripFadeSlipStart + model.Config.GripFadeSlipEnd)));
             Assert.AreEqual(0.5f, halfway.GripAuthority, 1e-4f);
-            Assert.Greater(halfway.RollTorqueNm, gripping.RollTorqueNm, "half the authority: less righting torque");
+            Assert.GreaterOrEqual(halfway.RollTorqueNm, gripping.RollTorqueNm, "half the authority: no more righting torque than with grip (both may sit at the saturation limit)");
             Assert.Less(halfway.RollTorqueNm, 0f);
+            model.Reset();
+            var mildGrip = model.Step(new LeanModel.Input { SpeedMs = 40f, LeanDeg = 5f, LeanRateDegS = 0f, GripMultiplier = 1f, Grounded = true, FrontSlip = 0.3f, RearSlip = 0.3f, Dt = 0.01f });
+            model.Reset();
+            var mildHalf = model.Step(new LeanModel.Input { SpeedMs = 40f, LeanDeg = 5f, LeanRateDegS = 0f, GripMultiplier = 1f, Grounded = true, FrontSlip = 1.7f, RearSlip = 1.7f, Dt = 0.01f });
+            Assert.Less(MathUtil.Abs(mildGrip.RollTorqueNm), model.Config.TorqueLimit * model.Mgh * 0.99f, "unsaturated case");
+            Assert.AreEqual(0.5f * mildGrip.RollTorqueNm, mildHalf.RollTorqueNm, MathUtil.Abs(mildGrip.RollTorqueNm) * 0.02f, "torque scales with the authority when unsaturated");
             model.Reset();
             var sliding = model.Step(Leaned(model.Config.GripFadeSlipEnd + 0.5f));
             Assert.AreEqual(0f, sliding.GripAuthority, 1e-6f);

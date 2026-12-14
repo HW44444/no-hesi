@@ -18,10 +18,10 @@ namespace NoHesi
         [Tooltip("Gameplay scale on the rear-brake moment the model describes (1 = physical). Affects the recovery estimates only.")] public float rearBrakeAuthority = BalancePointModel.Settings.Default.RearBrakeAuthority;
         [Tooltip("A wheelie counts as recoverable while pitch is below balance + this (deg).")] public float recoverableMarginDeg = BalancePointModel.Settings.Default.RecoverableMarginDeg;
         [Tooltip("...and the nose-up pitch rate is below this (deg/s).")] public float recoverableRateLimitDegS = BalancePointModel.Settings.Default.RecoverableRateLimitDegS;
-        [Tooltip("Loop-out when pitch exceeds the balance angle + this (deg).")] public float loopOutOffsetDeg = BalancePointModel.Settings.Default.LoopOutOffsetDeg;
-        [Tooltip("Loop-out also when pitch exceeds balance + this (deg) while still rotating nose-up faster than loopOutRateDegS.")] public float loopOutRateMarginDeg = BalancePointModel.Settings.Default.LoopOutRateMarginDeg;
-        [Tooltip("Nose-up pitch rate (deg/s) that, together with loopOutRateMarginDeg, makes a loop-out.")] public float loopOutRateDegS = BalancePointModel.Settings.Default.LoopOutRateDegS;
-        [Tooltip("Absolute pitch (deg) that is always a loop-out.")] public float loopOutHardAngleDeg = BalancePointModel.Settings.Default.LoopOutHardAngleDeg;
+        [Tooltip("Loop-out timer (design §7.5): pitch past balance + this (deg) while still rotating nose-up starts the confirmation timer.")] public float loopOutOffsetDeg = LoopOutDetector.Settings.Default.OffsetDeg;
+        [Tooltip("Seconds past the offset with a nose-up rate before the loop-out is called (design: 0.2). A rider already bringing the nose down is never crashed by the angle alone.")] public float loopOutConfirmS = LoopOutDetector.Settings.Default.ConfirmS;
+        [Tooltip("Absolute pitch (deg) that is always a loop-out (design: 75).")] public float loopOutHardAngleDeg = BalancePointModel.Settings.Default.LoopOutHardAngleDeg;
+        [Tooltip("Also call the loop-out the moment the model's moment balance says the full rear brake can no longer reverse the nose-up rotation.")] public bool loopOutWhenBrakeCannotRecover = BalancePointModel.Settings.Default.LoopOutWhenBrakeCannotRecover;
         [Tooltip("Lower clamp on the CoM distance ahead of the rear contact patch (m).")] public float minCgFromRearM = BalancePointModel.Settings.Default.MinCgFromRearM;
         [Tooltip("Lower clamp on the CoM height (m).")] public float minCgHeightM = BalancePointModel.Settings.Default.MinCgHeightM;
 
@@ -37,12 +37,16 @@ namespace NoHesi
             RearBrakeAuthority = rearBrakeAuthority,
             RecoverableMarginDeg = recoverableMarginDeg,
             RecoverableRateLimitDegS = recoverableRateLimitDegS,
-            LoopOutOffsetDeg = loopOutOffsetDeg,
-            LoopOutRateMarginDeg = loopOutRateMarginDeg,
-            LoopOutRateDegS = loopOutRateDegS,
             LoopOutHardAngleDeg = loopOutHardAngleDeg,
+            LoopOutWhenBrakeCannotRecover = loopOutWhenBrakeCannotRecover,
             MinCgFromRearM = minCgFromRearM,
             MinCgHeightM = minCgHeightM,
+        };
+
+        public LoopOutDetector.Settings ToLoopOutSettings() => new LoopOutDetector.Settings
+        {
+            OffsetDeg = loopOutOffsetDeg,
+            ConfirmS = loopOutConfirmS,
         };
     }
 
@@ -108,25 +112,19 @@ namespace NoHesi
         };
     }
 
-    /// <summary>Inspector mirror of WheelieAssistModel.Settings.</summary>
+    /// <summary>Inspector mirror of WheelieAssistModel.Settings (design §7.8: rear brake + throttle cut, no hidden torque).</summary>
     [Serializable]
     public sealed class AssistTuning
     {
-        [Tooltip("The assist steers toward balance − this (deg).")] public float marginDeg = WheelieAssistModel.Settings.Default.MarginDeg;
-        [Tooltip("Proportional gain (Nm per deg of pitch error).")] public float kpNmPerDeg = WheelieAssistModel.Settings.Default.KpNmPerDeg;
-        [Tooltip("Derivative gain (Nm per deg/s of pitch rate).")] public float kdNmPerDegS = WheelieAssistModel.Settings.Default.KdNmPerDegS;
-        [Tooltip("Largest nose-up assist torque as a fraction of m·g·h. Keep small: the assist must not hold a wheelie on its own.")] [Range(0f, 1f)] public float noseUpAuthority = WheelieAssistModel.Settings.Default.NoseUpAuthority;
-        [Tooltip("Largest nose-down assist torque as a fraction of m·g·h.")] [Range(0f, 2f)] public float noseDownAuthority = WheelieAssistModel.Settings.Default.NoseDownAuthority;
-        [Tooltip("No nose-up help below this throttle (a closed throttle means the player wants the front down).")] [Range(0f, 1f)] public float minThrottleForNoseUp = WheelieAssistModel.Settings.Default.MinThrottleForNoseUp;
+        [Tooltip("The assist starts applying rear brake at this fraction of the balance angle (design: 0.9).")] [Range(0f, 1f)] public float startFraction = WheelieAssistModel.Settings.Default.StartFraction;
+        [Tooltip("Largest rear brake the assist applies, reached at the balance point (design: 0.6). The player's own rear brake still adds on top through max().")] [Range(0f, 1f)] public float maxBrake = WheelieAssistModel.Settings.Default.MaxBrake;
+        [Tooltip("The throttle is multiplied by (1 − this × brake); 1 = cut by the same fraction as the brake (design).")] [Range(0f, 1f)] public float throttleCutFraction = WheelieAssistModel.Settings.Default.ThrottleCutFraction;
 
         public WheelieAssistModel.Settings ToSettings() => new WheelieAssistModel.Settings
         {
-            MarginDeg = marginDeg,
-            KpNmPerDeg = kpNmPerDeg,
-            KdNmPerDegS = kdNmPerDegS,
-            NoseUpAuthority = noseUpAuthority,
-            NoseDownAuthority = noseDownAuthority,
-            MinThrottleForNoseUp = minThrottleForNoseUp,
+            StartFraction = startFraction,
+            MaxBrake = maxBrake,
+            ThrottleCutFraction = throttleCutFraction,
         };
     }
 }

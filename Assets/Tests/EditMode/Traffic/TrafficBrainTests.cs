@@ -514,6 +514,124 @@ namespace NoHesi.Tests.Traffic
             Assert.Fail("no drift mistake in 200 seeds");
         }
 
+        // ------------------------------------------------------------------ startle, Brake state, lane splitting (design §9.3 / §9.1)
+
+        [Test]
+        public void StartleIsA30PercentChanceOfA0Point2SecondBrakeTap()
+        {
+            int startled = 0, seeds = 400;
+            for (int seed = 0; seed < seeds; seed++)
+            {
+                var b = Sedan(seed, 30f, 1, 3);
+                var inp = BrainInputs.FreeRoad(30f, 3);
+                b.Step(in inp, Dt);
+                Assert.IsFalse(b.Last.Startled);
+                if (!b.Startle()) { Assert.IsFalse(b.Startle(), "one roll per pass: the cooldown swallows the repeats"); continue; }
+                startled++;
+                float tapTime = 0f;
+                bool everBrake = false;
+                for (int i = 0; i < 100; i++)
+                {
+                    var o = b.Step(in inp, Dt);
+                    if (o.Startled)
+                    {
+                        tapTime += Dt;
+                        Assert.LessOrEqual(o.Acceleration, -Defaults.StartleDecelMs2 + 1e-4f, "−3 m/s² during the tap");
+                        Assert.IsTrue(o.BrakeLights);
+                        Assert.AreEqual(TrafficState.Brake, o.State);
+                        everBrake = true;
+                    }
+                }
+                Assert.IsTrue(everBrake);
+                Assert.AreEqual(Defaults.StartleBrakeS, tapTime, 0.015f, "a 0.2 s tap");
+                Assert.Greater(b.Last.Acceleration, -Defaults.StartleDecelMs2 + 0.5f, "back to free-road driving after the tap");
+                Assert.AreNotEqual(TrafficState.Brake, b.Last.State);
+                Assert.IsFalse(b.Startle(), "still on cooldown");
+            }
+            Assert.AreEqual(seeds * Defaults.StartleChance, startled, seeds * 0.07f, "about 30 % of the drivers startle");
+        }
+
+        [Test]
+        public void StartleCooldownExpiresAndAllowsTheNextPass()
+        {
+            var b = Sedan(7, 30f, 1, 3);
+            var inp = BrainInputs.FreeRoad(30f, 3);
+            b.Startle();
+            int steps = (int)((Defaults.StartleCooldownS + 0.1f) / Dt);
+            for (int i = 0; i < steps; i++) b.Step(in inp, Dt);
+            int rolls = 0;
+            for (int pass = 0; pass < 50; pass++)
+            {
+                if (b.Startle()) rolls++;
+                for (int i = 0; i < steps; i++) b.Step(in inp, Dt);
+            }
+            Assert.Greater(rolls, 5, "later passes roll again");
+            Assert.Less(rolls, 30);
+        }
+
+        [Test]
+        public void BrakeStateForAStoppedObstacleAhead()
+        {
+            // A stopped leader (crash debris, a stalled car) ahead: the driver brakes hard and reports Brake, then
+            // Follow/Cruise once the obstacle is passed. A slow but moving leader is ordinary following.
+            var b = Sedan(3, 30f, 1, 3);
+            var inp = BrainInputs.FreeRoad(30f, 3);
+            inp.GapAhead = 25f; inp.LeaderSpeed = 0f;
+            var o = b.Step(in inp, Dt);
+            Assert.AreEqual(TrafficState.Brake, o.State);
+            Assert.Less(o.Acceleration, -2f);
+            Assert.IsTrue(o.BrakeLights);
+            inp.GapAhead = 25f; inp.LeaderSpeed = 12f;
+            o = b.Step(in inp, Dt);
+            Assert.AreNotEqual(TrafficState.Brake, o.State, "a moving leader is followed, not an obstacle");
+            inp.GapAhead = float.PositiveInfinity;
+            for (int i = 0; i < 200; i++) o = b.Step(in inp, Dt);
+            Assert.AreEqual(TrafficState.Cruise, o.State);
+            // Nearly stopped ourselves behind the obstacle: no longer "braking", just waiting.
+            inp.GapAhead = 3f; inp.LeaderSpeed = 0f; inp.Speed = 0.5f;
+            o = b.Step(in inp, Dt);
+            Assert.AreNotEqual(TrafficState.Brake, o.State);
+        }
+
+        [Test]
+        public void MotorcycleLaneSplitsOccasionallyWhenHeldUp_CarsNever()
+        {
+            // Held up behind a slower leader with no overtaking gap: the motorcycle sometimes rides the lane line.
+            var moto = new TrafficBrain(Defaults, VehicleCatalog.Get(VehicleArchetypeId.Motorcycle), 21, 35f, 1, 3);
+            var inp = BrainInputs.FreeRoad(20f, 3);
+            inp.GapAhead = 12f; inp.LeaderSpeed = 20f;
+            inp.Left = LaneGaps.Of(3f, 20f, 3f, 20f);   // no room to change lanes on either side
+            inp.Right = LaneGaps.Of(3f, 20f, 3f, 20f);
+            float maxOffset = 0f; bool everSplit = false; int splitSteps = 0;
+            for (int i = 0; i < 12000; i++)
+            {
+                var o = moto.Step(in inp, Dt);
+                Assert.AreEqual(1, o.Lane, "the split is an offset, not a lane change");
+                Assert.AreEqual(0, o.DriftDirection, "a splitting bike stays registered in its own lane");
+                if (o.LaneSplitting) { everSplit = true; splitSteps++; }
+                maxOffset = System.Math.Max(maxOffset, System.Math.Abs(o.LateralDriftM));
+                Assert.LessOrEqual(System.Math.Abs(o.LateralDriftM), inp.LaneWidthM * Defaults.LaneSplitLaneFraction + 1e-4f);
+            }
+            Assert.IsTrue(everSplit, "the motorcycle lane-splits at least once in two minutes");
+            Assert.Greater(moto.LaneSplitCount, 1, "occasionally, i.e. more than once");
+            Assert.AreEqual(inp.LaneWidthM * Defaults.LaneSplitLaneFraction, maxOffset, 0.05f, "it reaches the lane line");
+            Assert.Less(splitSteps, 12000, "and comes back");
+            // A split ends when the road clears: the offset ramps back to zero.
+            inp.GapAhead = float.PositiveInfinity;
+            for (int i = 0; i < 500; i++) moto.Step(in inp, Dt);
+            Assert.AreEqual(0f, moto.Last.LateralDriftM, 1e-4f);
+            Assert.IsFalse(moto.Last.LaneSplitting);
+
+            var sedan = Sedan(21, 35f, 1, 3);
+            inp.GapAhead = 12f;
+            for (int i = 0; i < 12000; i++)
+            {
+                var o = sedan.Step(in inp, Dt);
+                Assert.IsFalse(o.LaneSplitting);
+                if (o.Mistake != MistakeKind.Drift) Assert.AreEqual(0f, o.LateralDriftM, 1e-6f, "cars never ride the line");
+            }
+        }
+
         [Test]
         public void SameSeedIsDeterministic()
         {

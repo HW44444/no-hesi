@@ -45,6 +45,18 @@ namespace NoHesi.Environment
         [Tooltip("Pooled spray emitters available to traffic through RainEffects.VehicleSpray.")] public int vehicleSprayPoolSize = 24;
         [Tooltip("Seconds without a refresh after which a vehicle spray emitter is released.")] public float vehicleSprayTimeoutS = 0.5f;
 
+        [Header("Standing water (design §5.6)")]
+        [Tooltip("Place flat water patches in the lane ruts once the weather's standing water rises (wetness above the WeatherSystem threshold, 0.8).")] public bool standingWater = true;
+        [Tooltip("Patches kept around the player (pooled, moved along as the road streams).")] public int waterPatchCount = 28;
+        [Tooltip("Length of a patch along the road at full standing water (m).")] public float waterPatchLengthM = 7f;
+        [Tooltip("Width of a patch across the rut (m).")] public float waterPatchWidthM = 0.55f;
+        [Tooltip("Offset of the wheel ruts from the lane centre (m).")] public float waterRutOffsetM = 0.8f;
+        [Tooltip("Patches are spread from this far behind the player (m)…")] public float waterBehindM = 20f;
+        [Tooltip("…to this far ahead (m).")] public float waterAheadM = 160f;
+        [Tooltip("Height of a patch above the road surface (m, avoids z-fighting).")] public float waterLiftM = 0.012f;
+        [Tooltip("Colour of the standing water (dark, glossy).")] public Color waterColor = new Color(0.07f, 0.09f, 0.12f, 1f);
+        [Tooltip("Smoothness of the water material (reflective).")] [Range(0f, 1f)] public float waterSmoothness = 0.96f;
+
         ParticleSystem rainPs;
         ParticleSystemRenderer rainRenderer;
         ParticleSystem sprayFront, sprayRear;
@@ -59,6 +71,14 @@ namespace NoHesi.Environment
         public float RainRate { get; private set; }
         /// <summary>Current spray rate per wheel.</summary>
         public float SprayRate { get; private set; }
+        /// <summary>Water patches currently shown.</summary>
+        public int ActiveWaterPatches { get; private set; }
+
+        // ---- standing water pool ----
+        readonly List<Transform> waterPatches = new List<Transform>(32);
+        Transform waterRoot;
+        Mesh waterMesh;
+        Material waterMaterial;
 
         // ---- static vehicle spray pool ----
         sealed class SprayEmitter
@@ -105,6 +125,28 @@ namespace NoHesi.Environment
             CreateRain();
             sprayFront = CreateSpray("SprayFront", transform);
             sprayRear = CreateSpray("SprayRear", transform);
+            CreateWaterPatches();
+        }
+
+        void CreateWaterPatches()
+        {
+            waterRoot = new GameObject("StandingWater").transform;
+            waterRoot.SetParent(transform, false);
+            // Unit quad in the XZ plane (length along +Z), scaled per patch.
+            var verts = new List<Vector3> { new Vector3(-0.5f, 0f, -0.5f), new Vector3(-0.5f, 0f, 0.5f), new Vector3(0.5f, 0f, 0.5f), new Vector3(0.5f, 0f, -0.5f) };
+            var tris = new List<int> { 0, 1, 2, 0, 2, 3 };
+            var uvs = new List<Vector2> { new Vector2(0f, 0f), new Vector2(0f, 1f), new Vector2(1f, 1f), new Vector2(1f, 0f) };
+            waterMesh = PrimitiveFactory.BuildMesh(verts, tris, uvs, "WaterPatch");
+            waterMaterial = PrimitiveFactory.Lit(waterColor, waterSmoothness, 0f);
+            int n = Mathf.Max(0, waterPatchCount);
+            for (int i = 0; i < n; i++)
+            {
+                var go = PrimitiveFactory.MeshObject("WaterPatch", waterRoot, waterMesh, waterMaterial, false, Layers.Environment);
+                var r = go.GetComponent<MeshRenderer>();
+                if (r != null) { r.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off; r.receiveShadows = false; }
+                go.SetActive(false);
+                waterPatches.Add(go.transform);
+            }
         }
 
         void OnDestroy()
@@ -273,6 +315,71 @@ namespace NoHesi.Environment
             PlaceSpray(sprayRear, WheelContact(rearWheel, pos, forward, up, -0.7f), sprayRot, SprayRate, speed);
 
             PruneVehicleSprays(Time.time);
+            PlaceWaterPatches(weather);
+        }
+
+        /// <summary>Standing water 0..1 from the weather: the WeatherSystem's model value, else wetness above 0.8.</summary>
+        static float StandingWaterOf(IWeatherState weather)
+        {
+            if (weather == null) return 0f;
+            if (weather is WeatherSystem ws) return ws.StandingWater01;
+            return Mathf.Clamp01((weather.Wetness - 0.8f) / 0.2f);
+        }
+
+        /// <summary>
+        /// Spreads the pooled patches over the lane ruts between waterBehindM and waterAheadM of the player. Each slot owns a
+        /// fixed distance bin (bin = slot pitch), so patches stay put as the player advances and are recycled behind. Lane
+        /// and rut side are hashed from the bin index. Patches shrink to nothing as the standing water drains.
+        /// </summary>
+        void PlaceWaterPatches(IWeatherState weather)
+        {
+            int n = waterPatches.Count;
+            if (n == 0) return;
+            float standing = standingWater ? StandingWaterOf(weather) : 0f;
+            var road = GameServices.Road;
+            ActiveWaterPatches = 0;
+            if (standing <= 0.001f || road == null || boundPlayer == null)
+            {
+                for (int i = 0; i < n; i++) if (waterPatches[i].gameObject.activeSelf) waterPatches[i].gameObject.SetActive(false);
+                return;
+            }
+            var playerSample = road.Sample(boundPlayer.position);
+            if (!playerSample.Valid)
+            {
+                for (int i = 0; i < n; i++) if (waterPatches[i].gameObject.activeSelf) waterPatches[i].gameObject.SetActive(false);
+                return;
+            }
+            float span = Mathf.Max(10f, waterBehindM + waterAheadM);
+            float pitch = span / n;
+            float from = playerSample.DistanceAlong - waterBehindM;
+            int firstBin = Mathf.FloorToInt(from / pitch);
+            for (int i = 0; i < n; i++)
+            {
+                int bin = firstBin + i;
+                var patch = waterPatches[(bin % n + n) % n];           // the slot that owns this bin
+                uint h = Hash((uint)bin);
+                float d = (bin + 0.25f + 0.5f * ((h >> 8) & 0xFF) / 255f) * pitch;
+                var s = road.SampleAt(d);
+                if (!s.Valid || s.InTunnel || s.LaneCount < 1)
+                {
+                    if (patch.gameObject.activeSelf) patch.gameObject.SetActive(false);
+                    continue;
+                }
+                int lane = (int)(h % (uint)s.LaneCount);
+                float side = ((h >> 16) & 1u) == 0u ? -1f : 1f;
+                Vector3 pos = s.LaneCenter(lane) + s.Right * (side * waterRutOffsetM) + s.Up * waterLiftM;
+                patch.SetPositionAndRotation(pos, Quaternion.LookRotation(s.Forward, s.Up));
+                float grow = 0.5f + 0.5f * standing;
+                patch.localScale = new Vector3(waterPatchWidthM * grow, 1f, waterPatchLengthM * (0.6f + 0.4f * ((h >> 24) / 255f)) * standing);
+                if (!patch.gameObject.activeSelf) patch.gameObject.SetActive(true);
+                ActiveWaterPatches++;
+            }
+        }
+
+        static uint Hash(uint x)
+        {
+            x ^= x >> 16; x *= 0x7FEB352Du; x ^= x >> 15; x *= 0x846CA68Bu; x ^= x >> 16;
+            return x;
         }
 
         static Vector3 WheelContact(WheelCollider wheel, Vector3 bodyPos, Vector3 forward, Vector3 up, float fallbackOffset)

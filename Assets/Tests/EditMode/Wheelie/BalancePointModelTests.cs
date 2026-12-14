@@ -286,7 +286,7 @@ namespace NoHesi.Tests.Wheelie
             Assert.Greater(tBack, 0f); Assert.Greater(tNeutral, 0f); Assert.Greater(tFwd, 0f);
             Assert.Less(tBack, tNeutral, "weight back reaches 20° sooner");
             Assert.Less(tNeutral, tFwd, "weight forward reaches 20° later");
-            Assert.Greater(TimeToPitch(0f, m.LoopOutAngleDeg(0f)), 0f, "held thrust eventually loops out");
+            Assert.Greater(TimeToPitch(0f, m.Config.LoopOutHardAngleDeg), 0f, "held thrust eventually loops out");
         }
 
         [Test]
@@ -332,17 +332,23 @@ namespace NoHesi.Tests.Wheelie
             Assert.False(m.IsRecoverable(b + 8.1f, 0f, 0f), "too far past balance");
             Assert.False(m.IsRecoverable(b - 10f, 61f, 0f), "rotating up too fast");
 
+            // The instantaneous loop-out is only the hard angle or the moment balance saying the brake cannot win.
             Assert.False(m.IsLoopOut(b + 7f, 200f, 0f));
-            Assert.False(m.IsLoopOut(b + 9f, 59f, 0f));
-            Assert.True(m.IsLoopOut(b + 9f, 61f, 0f), "past the rate margin while rotating up fast");
-            Assert.False(m.IsLoopOut(b + 17f, 0f, 0f));
-            Assert.True(m.IsLoopOut(b + 18.5f, -50f, 0f), "past the angle offset even when coming back");
-            Assert.AreEqual(b + 18f, m.LoopOutAngleDeg(0f), 1e-4f);
-
-            var cfg = m.Config; cfg.LoopOutOffsetDeg = 60f; m.Config = cfg;
-            Assert.AreEqual(75f, m.LoopOutAngleDeg(0f), 1e-4f, "the hard angle caps the loop-out angle");
-            Assert.True(m.IsLoopOut(76f, -100f, 1f));
+            Assert.False(m.IsLoopOut(b + 18.5f, -50f, 0f), "past the old fixed offset but coming back: the brake can still recover, no loop-out");
+            Assert.False(m.IsLoopOut(b + 18.5f, 40f, 0f), "at balance + 18 the full brake moment still exceeds gravity's");
+            Assert.True(m.CanRearBrakeRecover(b + 18f, 0f, 0f));
+            Assert.Less(m.NetMomentWithFullBrakeNm(b + 18f, 0f, 0f, 0f), 0f, "full brake: net nose-down");
+            Assert.True(m.IsLoopOut(76f, -100f, 1f), "past the hard angle whatever the rate");
             Assert.False(m.IsLoopOut(74f, 0f, 1f));
+
+            // With the brake authority turned down the moment balance alone calls the loop-out once gravity beats the brake.
+            var cfg = m.Config; cfg.RearBrakeAuthority = 0.2f; m.Config = cfg;
+            Assert.False(m.CanRearBrakeRecover(b + 18f, 0f, 0f), "a weak brake cannot hold balance + 18");
+            Assert.True(m.IsLoopOut(b + 18f, 5f, 0f), "...so a nose-up rotation there is unrecoverable");
+            Assert.False(m.IsLoopOut(b + 18f, -5f, 0f), "but a nose-down rotation is never called by the moment rule");
+            cfg.LoopOutWhenBrakeCannotRecover = false; m.Config = cfg;
+            Assert.False(m.IsLoopOut(b + 18f, 5f, 0f), "the moment rule can be switched off; only the hard angle remains");
+            Assert.True(m.IsLoopOut(80f, 5f, 0f));
         }
 
         // ---------------------------------------------------------------- rider offset & ease

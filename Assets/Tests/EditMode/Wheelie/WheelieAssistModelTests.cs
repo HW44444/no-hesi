@@ -6,126 +6,101 @@ namespace NoHesi.Tests.Wheelie
     public class WheelieAssistModelTests
     {
         const float Balance = 48f;
-        const float Mgh = 1600f;
 
         static WheelieAssistModel Assist() => new WheelieAssistModel();
 
         [Test]
-        public void NoTorque_WhileTheFrontIsOnTheGround()
+        public void NothingHappens_WhileTheFrontIsOnTheGround()
         {
             var a = Assist();
-            Assert.AreEqual(0f, a.TorqueNm(10f, 0f, Balance, 1f, false, Mgh), 1e-6f);
-            Assert.AreEqual(0f, a.TorqueNm(60f, 100f, Balance, 1f, false, Mgh), 1e-6f);
+            var o = a.Shape(Balance + 5f, Balance, false);
+            Assert.AreEqual(0f, o.RearBrake, 1e-6f);
+            Assert.AreEqual(1f, o.ThrottleScale, 1e-6f);
+            Assert.IsFalse(o.Active);
         }
 
         [Test]
-        public void Target_IsBalanceMinusMargin()
-        {
-            Assert.AreEqual(Balance - 6f, Assist().TargetPitchDeg(Balance), 1e-6f);
-        }
-
-        [Test]
-        public void BelowTarget_PushesNoseUp_LimitedToSmallAuthority()
+        public void StartsAtNinetyPercentOfTheBalanceAngle()
         {
             var a = Assist();
-            float t = a.TorqueNm(Balance - 7f, 0f, Balance, 1f, true, Mgh);
-            Assert.AreEqual(120f, t, 1e-4f, "1° below the target: Kp × 1");
-            float capped = a.TorqueNm(Balance - 30f, 0f, Balance, 1f, true, Mgh);
-            Assert.AreEqual(0.1f * Mgh, capped, 1e-4f, "nose-up is capped at 10 % of m·g·h");
-            Assert.AreEqual(0.5f * 0.1f * Mgh, a.TorqueNm(Balance - 30f, 0f, Balance, 1f, true, Mgh, 0.5f), 1e-4f, "spec authority scales the cap");
+            Assert.AreEqual(0.9f * Balance, a.StartPitchDeg(Balance), 1e-4f);
+            Assert.AreEqual(0f, a.BrakeFraction(0.9f * Balance - 0.1f, Balance), 1e-6f, "below 0.9·θb: nothing");
+            Assert.AreEqual(0f, a.BrakeFraction(10f, Balance), 1e-6f);
+            Assert.Greater(a.BrakeFraction(0.9f * Balance + 0.5f, Balance), 0f, "just past it: some brake");
         }
 
         [Test]
-        public void AboveTarget_PushesNoseDown_WithLargerAuthority()
+        public void BrakeFollowsTheDesignFormula_AndIsCappedAtSixtyPercent()
         {
             var a = Assist();
-            float t = a.TorqueNm(Balance - 4f, 0f, Balance, 1f, true, Mgh);
-            Assert.AreEqual(-240f, t, 1e-4f, "2° above the target: −Kp × 2");
-            float capped = a.TorqueNm(Balance + 20f, 100f, Balance, 1f, true, Mgh);
-            Assert.AreEqual(-0.6f * Mgh, capped, 1e-4f, "nose-down is capped at 60 % of m·g·h");
+            // b = clamp((θ − 0.9θb) / (0.1θb), 0, 0.6)
+            float theta = 0.95f * Balance;
+            float expected = (theta - 0.9f * Balance) / (0.1f * Balance);
+            Assert.AreEqual(expected, a.BrakeFraction(theta, Balance), 1e-4f, "half way to balance: b = 0.5");
+            Assert.AreEqual(0.5f, expected, 1e-4f);
+            Assert.AreEqual(0.6f, a.BrakeFraction(Balance, Balance), 1e-4f, "capped at 0.6 at the balance point");
+            Assert.AreEqual(0.6f, a.BrakeFraction(Balance + 20f, Balance), 1e-4f, "...and beyond it");
         }
 
         [Test]
-        public void RateTerm_DampsTheMotion()
+        public void ThrottleIsReducedByTheSameFraction()
         {
             var a = Assist();
-            float still = a.TorqueNm(Balance - 6f, 0f, Balance, 1f, true, Mgh);
-            float risingFast = a.TorqueNm(Balance - 6f, 20f, Balance, 1f, true, Mgh);
-            float falling = a.TorqueNm(Balance - 6f, -5f, Balance, 1f, true, Mgh);
-            Assert.AreEqual(0f, still, 1e-6f);
-            Assert.AreEqual(-240f, risingFast, 1e-4f, "−Kd × 20");
-            Assert.AreEqual(60f, falling, 1e-4f, "+Kd × 5");
+            var o = a.Shape(0.95f * Balance, Balance, true);
+            Assert.AreEqual(0.5f, o.RearBrake, 1e-4f);
+            Assert.AreEqual(0.5f, o.ThrottleScale, 1e-4f, "throttle × (1 − b)");
+            Assert.IsTrue(o.Active);
+            var full = a.Shape(Balance + 5f, Balance, true);
+            Assert.AreEqual(0.6f, full.RearBrake, 1e-4f);
+            Assert.AreEqual(0.4f, full.ThrottleScale, 1e-4f, "even at full assist 40 % of the throttle survives: a pinned throttle can still loop out");
         }
 
         [Test]
-        public void NeverPushesNoseUp_AtOrBeyondTheBalancePoint_OrWithTheThrottleClosed()
+        public void NeverAddsThrust_SoItCannotPushPastTheBalancePoint()
         {
             var a = Assist();
-            Assert.LessOrEqual(a.TorqueNm(Balance, -500f, Balance, 1f, true, Mgh), 0f, "huge nose-down rate at balance would ask for nose-up; refused");
-            Assert.LessOrEqual(a.TorqueNm(Balance + 5f, -500f, Balance, 1f, true, Mgh), 0f);
-            Assert.AreEqual(0f, a.TorqueNm(Balance - 20f, 0f, Balance, 0f, true, Mgh), 1e-6f, "throttle closed: the player wants the front down");
-            Assert.AreEqual(0f, a.TorqueNm(Balance - 20f, 0f, Balance, 0.04f, true, Mgh), 1e-6f);
-            Assert.Greater(a.TorqueNm(Balance - 20f, 0f, Balance, 0.06f, true, Mgh), 0f);
-            Assert.Less(a.TorqueNm(Balance - 2f, 0f, Balance, 0f, true, Mgh), 0f, "nose-down still works with the throttle closed");
+            for (float pitch = -10f; pitch <= 90f; pitch += 2.5f)
+            {
+                var o = a.Shape(pitch, Balance, true);
+                Assert.LessOrEqual(o.ThrottleScale, 1f, "pitch " + pitch);
+                Assert.GreaterOrEqual(o.ThrottleScale, 0f);
+                Assert.GreaterOrEqual(o.RearBrake, 0f);
+                Assert.LessOrEqual(o.RearBrake, 0.6f);
+            }
         }
 
         [Test]
-        public void CannotHoldAWheelieByItself()
+        public void WithTheBrake_TheModelBringsTheNoseDown_FromJustPastBalance()
         {
             var spec = new BikeSpec { massKg = 200f, riderMassKg = 78f, wheelbaseM = 1.42f, cgHeightM = 0.58f, cgRearFraction = 0.66f / 1.42f };
             var bp = new BalancePointModel(spec);
             var a = Assist();
             float balance = bp.BalanceAngleDeg(0f);
-            float target = a.TargetPitchDeg(balance);
-            float maxNoseUp = a.TorqueNm(target - 40f, 0f, balance, 1f, true, bp.MghNm, spec.wheelieControlAuthority);
-            Assert.Less(maxNoseUp, -bp.GravityMomentNm(target, 0f), "the strongest nose-up help is weaker than gravity at the target");
-
-            // Integrate with zero drive: the assist alone lets the front come down.
-            float pitch = target, rate = 0f;
+            float pitch = balance + 2f, rate = 10f;
             const float dt = 0.01f;
+            float hold = bp.RequiredDriveForceToHold(balance - 6f, 0f);     // the player holds a wheelie-sustaining throttle
+            float maxPitch = pitch;
             for (int i = 0; i < 300; i++)
             {
-                float torque = a.TorqueNm(pitch, rate, balance, 1f, true, bp.MghNm, spec.wheelieControlAuthority);
-                float accel = (bp.NetMomentNm(pitch, rate, 0f, 0f, 0f, 0f) + torque) / bp.PitchInertiaAboutPivot(0f) * MathUtil.Rad2Deg;
-                rate += accel * dt;
-                pitch += rate * dt;
-            }
-            Assert.Less(pitch, target - 5f, "without throttle the front falls despite the assist: " + pitch);
-        }
-
-        [Test]
-        public void WithTheHoldingThrottle_TheAssistSettlesNearTheTarget_WithoutPassingBalance()
-        {
-            var spec = new BikeSpec { massKg = 200f, riderMassKg = 78f, wheelbaseM = 1.42f, cgHeightM = 0.58f, cgRearFraction = 0.66f / 1.42f };
-            var bp = new BalancePointModel(spec);
-            var a = Assist();
-            float balance = bp.BalanceAngleDeg(0f);
-            float target = a.TargetPitchDeg(balance);
-            float hold = bp.RequiredDriveForceToHold(target, 0f);
-            float pitch = target + 4f, rate = 15f;      // 2° under balance, still rotating up
-            const float dt = 0.01f;
-            float maxPitch = pitch;
-            for (int i = 0; i < 600; i++)
-            {
-                float torque = a.TorqueNm(pitch, rate, balance, 1f, true, bp.MghNm, spec.wheelieControlAuthority);
-                float accel = (bp.NetMomentNm(pitch, rate, hold, 0f, 0f, 0f) + torque) / bp.PitchInertiaAboutPivot(0f) * MathUtil.Rad2Deg;
-                rate += accel * dt;
-                pitch += rate * dt;
+                var o = a.Shape(pitch, balance, true);
+                float drive = hold * o.ThrottleScale;
+                float brake = o.RearBrake * bp.MaxRearBrakeForceN;
+                bp.Step(ref pitch, ref rate, drive, brake, 15f, 0f, dt);
                 maxPitch = MathUtil.Max(maxPitch, pitch);
             }
-            Assert.Less(maxPitch, balance, "never pushed past the balance point");
-            Assert.AreEqual(target, pitch, 1.5f, "settles close to the target within 6 s");
-            Assert.Less(MathUtil.Abs(rate), 5f);
+            Assert.Less(maxPitch, balance + 12f, "the assist's brake and throttle cut keep the bike out of the loop-out band; peaked at " + maxPitch);
+            Assert.Less(pitch, balance, "and the nose is below balance after 3 s: " + pitch);
         }
 
         [Test]
-        public void ZeroAuthorityOrMgh_GivesNoTorque()
+        public void CustomSettings_AreHonoured()
         {
-            var a = Assist();
-            Assert.AreEqual(0f, a.TorqueNm(10f, 0f, Balance, 1f, true, 0f), 1e-6f);
-            Assert.AreEqual(0f, a.TorqueNm(10f, 0f, Balance, 1f, true, Mgh, 0f), 1e-6f);
-            var cfg = a.Config; cfg.KpNmPerDeg = 100f; a.Config = cfg;
-            Assert.AreEqual(100f, a.TorqueNm(Balance - 7f, 0f, Balance, 1f, true, Mgh), 1e-4f);
+            var a = new WheelieAssistModel(new WheelieAssistModel.Settings { StartFraction = 0.8f, MaxBrake = 0.3f, ThrottleCutFraction = 0.5f });
+            Assert.AreEqual(0.8f * Balance, a.StartPitchDeg(Balance), 1e-4f);
+            var o = a.Shape(Balance, Balance, true);
+            Assert.AreEqual(0.3f, o.RearBrake, 1e-4f);
+            Assert.AreEqual(1f - 0.5f * 0.3f, o.ThrottleScale, 1e-4f);
+            Assert.AreEqual(0f, a.BrakeFraction(30f, 0f), 1e-6f, "no balance angle: no assist");
         }
     }
 }

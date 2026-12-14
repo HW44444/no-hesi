@@ -74,6 +74,8 @@ namespace NoHesi.Tests.Traffic
             var moto = VehicleCatalog.Get(VehicleArchetypeId.Motorcycle);
             Assert.AreEqual(0.8f, moto.WidthM, 1e-4f);
             Assert.AreEqual(VehicleClass.Bike, moto.Class);
+            Assert.IsTrue(moto.LaneSplits, "design §9.1: motorcycles lane-split occasionally");
+            for (int i = 0; i < VehicleCatalog.Count; i++) if ((VehicleArchetypeId)i != VehicleArchetypeId.Motorcycle) Assert.IsFalse(VehicleCatalog.Get(i).LaneSplits, VehicleCatalog.Get(i).Name);
         }
 
         [Test]

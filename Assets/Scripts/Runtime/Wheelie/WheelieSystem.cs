@@ -9,10 +9,13 @@ namespace NoHesi
     ///   1. smooths the rider-weight input and moves the centre of mass through ApplyRiderOffset
     ///      (range scaled by spec.wheelieEase, briefly nudged forward after a hard landing);
     ///   2. computes the balance point and margin from the BalancePointModel and publishes them with SetWheelieInfo;
-    ///   3. detects loop-outs and raises RunEvents.Crashed(LoopOut) once;
+    ///   3. detects loop-outs (LoopOutDetector: design §7.5 timed rule, hard angle, or the moment balance saying the rear
+    ///      brake can no longer win) and raises RunEvents.Crashed(LoopOut) once;
     ///   4. feeds the WheelieTracker and raises RunEvents.WheelieStarted / WheelieEnded with the WheelieScorer's money;
-    ///   5. applies the optional assist torque and the ease-driven lift bias through AddPitchTorque.
-    /// The rear brake is applied by the controller itself; nothing here duplicates it.
+    ///   5. shapes the rider's input for the optional assist (design §7.8: rear brake added and throttle cut through
+    ///      MotorcycleController.ApplyAssistInput, consumed by the controller's next step; no hidden torque).
+    /// The ease-driven lift bias (BalancePointModel.LiftBiasMomentNm) is a debug aid only, off by default: nothing in the
+    /// code produces a wheelie, the moment balance does (design §7.1).
     /// </summary>
     [DefaultExecutionOrder(50)]
     [DisallowMultipleComponent]
@@ -44,8 +47,8 @@ namespace NoHesi
         [Tooltip("Raise RunEvents.Notification when the assist is toggled.")] public bool notifyAssistToggle = true;
         public AssistTuning assist = new AssistTuning();
 
-        [Header("Lift bias (spec.wheelieEase)")]
-        [Tooltip("Apply the ease-driven lift bias torque near zero pitch (bikes with wheelieEase above 1 lift more readily, below 1 less).")] public bool applyLiftBias = true;
+        [Header("Lift bias (debug aid, spec.wheelieEase)")]
+        [Tooltip("DEBUG ONLY (default off): inject the ease-driven lift bias torque near zero pitch through AddPitchTorque. With it off, wheelie character comes solely from the spec's geometry (CoM height/position), torque curve and gearing through the real moment balance, as design §7.1 requires; wheelieEase then only scales the rider's reach.")] public bool applyLiftBias = false;
 
         [Header("Landing")]
         [Tooltip("Nose-down pitch rate at touchdown (deg/s) above which the rider is nudged forward over the bars.")] public float landingNudgeRateDegS = 60f;
@@ -57,6 +60,7 @@ namespace NoHesi
         MotorcycleController controller;
         BikeSpec boundSpec;
         BalancePointModel balanceModel;
+        LoopOutDetector loopOutDetector;
         WheelieTracker tracker;
         WheelieScorer scorer;
         WheelieAssistModel assistModel;
@@ -72,13 +76,15 @@ namespace NoHesi
         bool assistUsedThisWheelie;
         float lastDistance;
         float balanceDeg, marginDeg, loopOutDeg;
-        float lastAssistTorque, lastLiftBias;
+        float lastLiftBias;
+        WheelieAssistModel.Output lastAssist = new WheelieAssistModel.Output { ThrottleScale = 1f };
         WheelieResult lastResult;
         bool hasResult;
 
         // ---- public surface ----
         public MotorcycleController Controller => controller;
         public BalancePointModel Balance => balanceModel;
+        public LoopOutDetector LoopOut => loopOutDetector;
         public WheelieTracker Tracker => tracker;
         public WheelieScorer Scorer => scorer;
         public WheelieAssistModel Assist => assistModel;
@@ -97,7 +103,10 @@ namespace NoHesi
         public WheelieTracker.Progress Progress => tracker != null ? tracker.Current : default;
         public WheelieResult LastResult => lastResult;
         public bool HasResult => hasResult;
-        public float LastAssistTorqueNm => lastAssistTorque;
+        /// <summary>Rear brake (0..maxBrake) the assist asked the controller for on the last step; 0 with the front down or the assist off.</summary>
+        public float LastAssistBrake => lastAssist.RearBrake;
+        /// <summary>Throttle multiplier the assist asked for on the last step (1 = untouched).</summary>
+        public float LastAssistThrottleScale => lastAssist.ThrottleScale;
         public float LastLiftBiasNm => lastLiftBias;
         public bool LoopOutRaised => loopOutRaised;
         /// <summary>Forward CoM nudge currently applied after a hard landing (m).</summary>
@@ -150,6 +159,7 @@ namespace NoHesi
             boundSpec = controller != null ? controller.Spec : null;
             var spec = boundSpec ?? new BikeSpec();
             balanceModel = new BalancePointModel(spec, balance.ToSettings());
+            loopOutDetector = new LoopOutDetector(balanceModel, balance.ToLoopOutSettings());
             tracker = new WheelieTracker(tracking.ToSettings());
             scorer = new WheelieScorer(scoring.ToSettings());
             assistModel = new WheelieAssistModel(assist.ToSettings());
@@ -158,6 +168,7 @@ namespace NoHesi
         void SyncTuning()
         {
             balanceModel.Config = balance.ToSettings();
+            loopOutDetector.Config = balance.ToLoopOutSettings();
             tracker.Config = tracking.ToSettings();
             scorer.Config = scoring.ToSettings();
             assistModel.Config = assist.ToSettings();
@@ -167,12 +178,14 @@ namespace NoHesi
         public void ResetState()
         {
             tracker.Reset();
+            loopOutDetector.Reset();
             loopOutRaised = false;
             externalCrash = false;
             landingNudgeAmplitude = landingNudgeTimer = landingNudgeNow = 0f;
             assistUsedThisWheelie = false;
             riderWeightApplied = 0f;
-            lastAssistTorque = lastLiftBias = 0f;
+            lastLiftBias = 0f;
+            lastAssist = new WheelieAssistModel.Output { RearBrake = 0f, ThrottleScale = 1f };
         }
 
         /// <summary>Clears everything including the run statistics (new run).</summary>
@@ -246,7 +259,6 @@ namespace NoHesi
 
             MotorcycleTelemetry t = controller.Telemetry;
             RiderInput input = controller.LastInput;
-            var spec = controller.Spec;
 
             // ---- reset detection: ResetTo zeroes the odometer and clears the crashed flag ----
             if (t.DistanceM + 0.5f < lastDistance || (wasCrashed && !controller.IsCrashed)) ResetState();
@@ -276,13 +288,12 @@ namespace NoHesi
             // ---- balance point ----
             balanceDeg = balanceModel.BalanceAngleDeg(riderWeightApplied);
             marginDeg = balanceDeg - t.PitchDeg;
-            loopOutDeg = balanceModel.LoopOutAngleDeg(riderWeightApplied);
+            loopOutDeg = loopOutDetector.LoopOutAngleDeg(riderWeightApplied);
 
-            // ---- loop-out ----
+            // ---- loop-out (timed design rule, hard angle, or unrecoverable by the moment balance) ----
             bool loopOutNow = false;
-            if (!crashed && !loopOutRaised
-                && balanceModel.IsLoopOut(t.PitchDeg, t.PitchRateDegS, riderWeightApplied)
-                && (!requireRearGroundedForLoopOut || t.RearGrounded))
+            bool loopOutDecided = !crashed && !loopOutRaised && loopOutDetector.Step(t.PitchDeg, t.PitchRateDegS, riderWeightApplied, dt);
+            if (loopOutDecided && (!requireRearGroundedForLoopOut || t.RearGrounded))
             {
                 loopOutNow = true;
                 loopOutRaised = true;
@@ -336,15 +347,15 @@ namespace NoHesi
                 }
             }
 
-            // ---- assist torque (only with the front up and the rear down) ----
-            lastAssistTorque = 0f;
+            // ---- assist: input shaping for the controller's next step (only with the front up and the rear down) ----
+            lastAssist = new WheelieAssistModel.Output { RearBrake = 0f, ThrottleScale = 1f };
             if (assistEnabled && !crashed && !t.FrontGrounded && t.RearGrounded)
             {
-                lastAssistTorque = assistModel.TorqueNm(t.PitchDeg, t.PitchRateDegS, balanceDeg, input.Throttle, true, balanceModel.MghNm, spec.wheelieControlAuthority);
-                if (Mathf.Abs(lastAssistTorque) > 1e-3f) controller.AddPitchTorque(lastAssistTorque);
+                lastAssist = assistModel.Shape(t.PitchDeg, balanceDeg, true);
+                if (lastAssist.Active) controller.ApplyAssistInput(lastAssist.RearBrake, lastAssist.ThrottleScale);
             }
 
-            // ---- lift bias from spec.wheelieEase ----
+            // ---- lift bias from spec.wheelieEase (debug aid, off by default) ----
             lastLiftBias = 0f;
             if (applyLiftBias && !crashed && t.RearGrounded)
             {

@@ -23,6 +23,9 @@ namespace NoHesi.Environment
         [Header("Barriers")]
         [Tooltip("Height of the concrete barriers at both road edges.")] public float barrierHeight = 1.0f;
         [Tooltip("Thickness of the barriers.")] public float barrierThickness = 0.35f;
+        [Tooltip("Build a concrete barrier down the middle of the median on highway segments (design §9.2: highways are median-separated).")] public bool medianBarrier = true;
+        [Tooltip("Height of the median barrier.")] public float medianBarrierHeight = 0.8f;
+        [Tooltip("Thickness of the median barrier (clamped to the median width).")] public float medianBarrierThickness = 0.5f;
 
         [Header("Tunnels")]
         [Tooltip("Clear height of the tunnel above the road.")] public float tunnelHeight = 6f;

@@ -40,7 +40,7 @@ namespace NoHesi.Environment
             var plan = spline.PlanOf(seg);
             BuildSurface(p, plan, view.SurfaceMesh);
             BuildMarkings(spline, seg, p, plan, view.MarkingsMesh);
-            BuildBarriers(p, view.BarrierMesh);
+            BuildBarriers(p, plan, view.BarrierMesh);
             BuildTunnel(p, plan, view.TunnelMesh);
             BuildStructure(p, plan, view.StructureMesh);
         }
@@ -258,10 +258,24 @@ namespace NoHesi.Environment
             Commit(mesh, 3);
         }
 
-        void BuildBarriers(RoadProfileSettings p, Mesh mesh)
+        void BuildBarriers(RoadProfileSettings p, RoadSegmentPlan plan, Mesh mesh)
         {
             Begin();
             float inner = p.shoulderWidth, outer = p.shoulderWidth + p.barrierThickness, h = p.barrierHeight;
+            // Median barrier (Jersey wall) between the carriageways on highway archetypes (design §9.2).
+            if (p.medianBarrier && RoadArchetype.IsHighway(plan.Kind) && p.medianBarrierHeight > 0f)
+            {
+                float medianHalf = ringInner.Count > 0 ? ringInner[0] : 0f;
+                for (int i = 0; i < ringInner.Count; i++) medianHalf = Mathf.Min(medianHalf, ringInner[i]);
+                float half = Mathf.Min(p.medianBarrierThickness * 0.5f, medianHalf * 0.9f);
+                if (half > 0.02f)
+                {
+                    float mh = p.medianBarrierHeight;
+                    AddStrip(Edge.Const, half, mh, Edge.Const, half, 0f, 0, 0.2f);      // face toward the player's carriageway (+right)
+                    AddStrip(Edge.Const, half, mh, Edge.Const, -half, mh, 0, 0.2f);     // top
+                    AddStrip(Edge.Const, -half, 0f, Edge.Const, -half, mh, 0, 0.2f);    // face toward the oncoming carriageway
+                }
+            }
             // Right barrier.
             AddStrip(Edge.Outer, inner, 0f, Edge.Outer, inner, h, 0, 0.2f);
             AddStrip(Edge.Outer, inner, h, Edge.Outer, outer, h, 0, 0.2f);

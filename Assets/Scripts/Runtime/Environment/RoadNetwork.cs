@@ -337,6 +337,16 @@ namespace NoHesi.Environment
 
         public int OppositeLaneCount(float distanceAlong) => spline != null ? spline.LaneCountAt(distanceAlong, 1) : 1;
 
+        /// <summary>Segment kind at a distance (Straight beyond the planned road).</summary>
+        public RoadSegmentKind SegmentKindAt(float distanceAlong)
+        {
+            if (spline == null || !spline.SampleAt(distanceAlong, ref tmp)) return RoadSegmentKind.Straight;
+            return tmp.Kind;
+        }
+
+        /// <summary>Design §9.2: true where the road archetype carries oncoming traffic (city streets, boulevards); false on the median-separated highway. Bound by name from the Traffic area.</summary>
+        public bool HasOncomingTrafficAt(float distanceAlong) => RoadArchetype.HasOncomingTraffic(SegmentKindAt(distanceAlong));
+
         /// <summary>Centre of an oncoming lane (0 = nearest the median) at a distance.</summary>
         public Vector3 OppositeLaneCenter(float distanceAlong, int lane)
         {

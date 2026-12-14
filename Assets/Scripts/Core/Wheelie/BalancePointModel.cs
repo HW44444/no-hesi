@@ -44,13 +44,11 @@ namespace NoHesi.Core
             public float RecoverableMarginDeg;
             /// <summary>...and the nose-up pitch rate is below this (deg/s).</summary>
             public float RecoverableRateLimitDegS;
-            /// <summary>Loop-out when pitch exceeds balance + this (deg).</summary>
-            public float LoopOutOffsetDeg;
-            /// <summary>Loop-out also when pitch exceeds balance + this (deg) while the nose-up rate exceeds LoopOutRateDegS.</summary>
-            public float LoopOutRateMarginDeg;
-            public float LoopOutRateDegS;
-            /// <summary>Absolute pitch (deg) that is always a loop-out regardless of the balance point.</summary>
+            /// <summary>Absolute pitch (deg) that is always a loop-out regardless of the balance point (design: 75).</summary>
             public float LoopOutHardAngleDeg;
+            /// <summary>Call the loop-out as soon as the moment balance says the full rear brake can no longer reverse the
+            /// nose-up rotation (the bike physically loops whatever the rider does).</summary>
+            public bool LoopOutWhenBrakeCannotRecover;
             /// <summary>Lower clamp on the CoM distance ahead of the rear contact patch (m).</summary>
             public float MinCgFromRearM;
             /// <summary>Lower clamp on the CoM height above the contact patch (m).</summary>
@@ -68,10 +66,8 @@ namespace NoHesi.Core
                 RearBrakeAuthority = 1f,
                 RecoverableMarginDeg = 8f,
                 RecoverableRateLimitDegS = 60f,
-                LoopOutOffsetDeg = 18f,
-                LoopOutRateMarginDeg = 8f,
-                LoopOutRateDegS = 60f,
                 LoopOutHardAngleDeg = 75f,
+                LoopOutWhenBrakeCannotRecover = true,
                 MinCgFromRearM = 0.1f,
                 MinCgHeightM = 0.2f,
             };
@@ -235,25 +231,31 @@ namespace NoHesi.Core
 
         // ------------------------------------------------------------------ stability
 
-        public float LoopOutAngleDeg(float riderWeight)
-            => MathUtil.Min(BalanceAngleDeg(riderWeight) + cfg.LoopOutOffsetDeg, cfg.LoopOutHardAngleDeg);
-
-        /// <summary>True while the bike can still be brought back with the rear brake: pitch below balance + margin and
-        /// the nose-up rate below the limit.</summary>
+        /// <summary>True while the bike can still be brought back comfortably with the rear brake: pitch below balance + margin
+        /// and the nose-up rate below the limit (the HUD's amber zone; the detector's timed rule is wider).</summary>
         public bool IsRecoverable(float pitchDeg, float pitchRateDegS, float riderWeight)
         {
             float balance = BalanceAngleDeg(riderWeight);
             return pitchDeg < balance + cfg.RecoverableMarginDeg && pitchRateDegS < cfg.RecoverableRateLimitDegS;
         }
 
-        /// <summary>Loop-out: pitch past balance + LoopOutOffsetDeg, past the hard angle, or past balance + LoopOutRateMarginDeg
-        /// while still rotating nose-up faster than LoopOutRateDegS.</summary>
+        /// <summary>Net moment (Nm, + nose up) with the throttle closed and the rear brake at its grip-limited maximum: the
+        /// best the rider can do. Positive means even the full brake cannot stop the rotation accelerating nose-up.</summary>
+        public float NetMomentWithFullBrakeNm(float pitchDeg, float pitchRateDegS, float speedMs, float riderWeight)
+            => NetMomentNm(pitchDeg, pitchRateDegS, 0f, MaxRearBrakeForceN, speedMs, riderWeight);
+
+        /// <summary>True while the full rear brake still produces a nose-down net moment at this pitch (the wheelie is physically recoverable).</summary>
+        public bool CanRearBrakeRecover(float pitchDeg, float pitchRateDegS, float riderWeight, float speedMs = 0f)
+            => NetMomentWithFullBrakeNm(pitchDeg, pitchRateDegS, speedMs, riderWeight) <= 0f;
+
+        /// <summary>Instantaneous, unrecoverable loop-out: pitch past the hard angle, or (when enabled) the moment balance says
+        /// the full rear brake can no longer reverse a nose-up rotation. The timed design rule (balance + 12° with a nose-up
+        /// rate for 0.2 s) lives in LoopOutDetector.</summary>
         public bool IsLoopOut(float pitchDeg, float pitchRateDegS, float riderWeight)
         {
-            float balance = BalanceAngleDeg(riderWeight);
             if (pitchDeg > cfg.LoopOutHardAngleDeg) return true;
-            if (pitchDeg > balance + cfg.LoopOutOffsetDeg) return true;
-            return pitchDeg > balance + cfg.LoopOutRateMarginDeg && pitchRateDegS > cfg.LoopOutRateDegS;
+            if (!cfg.LoopOutWhenBrakeCannotRecover) return false;
+            return pitchRateDegS >= 0f && !CanRearBrakeRecover(pitchDeg, pitchRateDegS, riderWeight);
         }
 
         /// <summary>Nose-up moment (Nm) that makes a bike with wheelieEase above 1 lift more readily (and one below 1 less):

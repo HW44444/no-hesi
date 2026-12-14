@@ -149,6 +149,63 @@ namespace NoHesi.Tests.Environment
         }
 
         [Test]
+        public void TruckSprayCostsThirtyPercentVisibilityRightBehindTheTruck()
+        {
+            // Design §5.6: spray briefly reduces visibility behind trucks by 30 %.
+            var m = new RainModel { BaseRain = 0f, SpeedMs = 30f };
+            m.SetWetness(1f);
+            m.SprayOcclusion = 1f; m.Step(0.01f);
+            Assert.AreEqual(0.7f, m.Visibility, 1e-5f, "full occlusion on a dry-sky wet road: 1 − 0.3");
+            m.SprayOcclusion = 0.5f; m.Step(0.01f);
+            Assert.AreEqual(0.85f, m.Visibility, 1e-5f, "the term scales with the occlusion");
+            m.SprayOcclusion = 0f; m.Step(0.01f);
+            Assert.AreEqual(1f, m.Visibility, 1e-5f);
+            m.SprayOcclusion = 5f; m.IsNight = true; m.BaseRain = 1f; m.Step(0.01f);
+            Assert.AreEqual(0.2f, m.Visibility, 1e-5f, "clamped to the floor, occlusion clamped to 1");
+        }
+
+        [Test]
+        public void SprayOcclusionConeFollowsTheTruck()
+        {
+            var m = new RainModel();
+            float halfW = 1.275f;   // semi
+            Assert.AreEqual(1f, m.SprayOcclusionFor(0.5f, 0f, halfW, 25f, 1f), 0.05f, "right behind the bumper, on axis, wet, at speed");
+            Assert.AreEqual(0f, m.SprayOcclusionFor(m.SprayConeLengthM, 0f, halfW, 25f, 1f), 1e-6f, "the cone ends");
+            Assert.AreEqual(0f, m.SprayOcclusionFor(-3f, 0f, halfW, 25f, 1f), 1e-6f, "a truck behind the player throws no spray at them");
+            Assert.AreEqual(0f, m.SprayOcclusionFor(5f, 0f, halfW, 25f, 0f), 1e-6f, "dry road, no spray");
+            Assert.AreEqual(0f, m.SprayOcclusionFor(5f, 0f, halfW, 0f, 1f), 1e-6f, "a stopped truck throws no spray");
+            Assert.AreEqual(0f, m.SprayOcclusionFor(5f, halfW + 0.08f * 5f + 0.1f, halfW, 25f, 1f), 1e-6f, "outside the widening cone");
+            Assert.Greater(m.SprayOcclusionFor(20f, halfW + 1f, halfW, 25f, 1f), 0f, "the cone widens with distance");
+            float near = m.SprayOcclusionFor(5f, 0f, halfW, 25f, 1f), far = m.SprayOcclusionFor(20f, 0f, halfW, 25f, 1f);
+            Assert.Greater(near, far, "fades with distance");
+            Assert.Greater(m.SprayOcclusionFor(5f, 0f, halfW, 25f, 1f), m.SprayOcclusionFor(5f, 0f, halfW, 10f, 1f), "stronger at speed");
+            Assert.Greater(m.SprayOcclusionFor(5f, 0f, halfW, 25f, 1f), m.SprayOcclusionFor(5f, 0f, halfW, 25f, 0.4f), "stronger on a wetter road");
+            for (float b = -5f; b < 60f; b += 0.7f) for (float l = -6f; l < 6f; l += 0.9f) Assert.That(m.SprayOcclusionFor(b, l, halfW, 30f, 0.9f), Is.InRange(0f, 1f));
+        }
+
+        [Test]
+        public void StandingWaterCollectsAboveWetness0Point8()
+        {
+            // Design §5.6: standing water patches in the lane ruts when W > 0.8.
+            var m = new RainModel();
+            m.SetWetness(0f); Assert.AreEqual(0f, m.StandingWater01, 1e-6f);
+            m.SetWetness(0.8f); Assert.AreEqual(0f, m.StandingWater01, 1e-6f, "nothing at the threshold");
+            m.SetWetness(0.9f); Assert.AreEqual(0.5f, m.StandingWater01, 1e-5f);
+            m.SetWetness(1f); Assert.AreEqual(1f, m.StandingWater01, 1e-6f);
+            Assert.AreEqual(0.5f, m.StandingWaterFor(0.9f), 1e-5f);
+            var rain = new RainModel { BaseRain = 1f, SpeedMs = 20f };
+            rain.Reset();
+            float t = 0f;
+            while (rain.StandingWater01 <= 0f && t < 200f) { rain.Step(0.01f); t += 0.01f; }
+            Assert.AreEqual(-15f * (float)System.Math.Log(0.2), t, 0.5f, "water stands once wetness passes 0.8 (τ = 15 s)");
+            rain.BaseRain = 0f;
+            for (int i = 0; i < 3000; i++) rain.Step(0.01f);
+            Assert.AreEqual(0f, rain.StandingWater01, 1e-6f, "drains with the road");
+            rain.Reset();
+            Assert.AreEqual(0f, rain.StandingWater01);
+        }
+
+        [Test]
         public void StableOverLongRunsWithVaryingInputs()
         {
             var m = new RainModel();

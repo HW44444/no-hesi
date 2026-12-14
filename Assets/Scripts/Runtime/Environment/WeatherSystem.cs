@@ -40,6 +40,14 @@ namespace NoHesi.Environment
         [Tooltip("Visibility lost at full apparent rain intensity.")] [Range(0f, 1f)] public float visibilityRainLoss = 0.55f;
         [Tooltip("Visibility lost at night.")] [Range(0f, 1f)] public float visibilityNightLoss = 0.25f;
 
+        [Header("Truck spray (design §5.6)")]
+        [Tooltip("Following a truck on a wet road costs visibility: the strongest spray cone of the same-direction trucks ahead feeds the rain model.")] public bool truckSprayOcclusion = true;
+        [Tooltip("Visibility lost right behind a truck's spray (design: 30 %).")] [Range(0f, 1f)] public float sprayVisibilityLoss = 0.3f;
+        [Tooltip("Length of a truck's spray cone behind it (m).")] public float sprayConeLengthM = 30f;
+        [Tooltip("Half-width growth of the cone per metre behind the truck.")] public float sprayConeSpreadPerM = 0.08f;
+        [Tooltip("Truck speed at which its spray is at full strength (m/s).")] public float sprayRefSpeedMs = 25f;
+        [Tooltip("Wetness above which standing water collects in the lane ruts (design: W > 0.8). RainEffects places the patches.")] [Range(0.5f, 0.99f)] public float standingWaterThreshold = 0.8f;
+
         [Header("Lighting")]
         [Tooltip("Key light colour over the day (0 midnight, 0.5 noon).")] public Gradient sunColor;
         [Tooltip("Key light intensity factor versus sun elevation in degrees.")] public AnimationCurve sunIntensityByElevation = EnvironmentCurves.Linear((-5f, 0f), (5f, 0.45f), (15f, 0.85f), (75f, 1f));
@@ -115,6 +123,10 @@ namespace NoHesi.Environment
         public event Action<float> LightningStruck;
         /// <summary>0..1 streak factor for droplets (0 round drops, 1 horizontal streaks).</summary>
         public float DropletStreak => rain.SpeedFactor01;
+        /// <summary>0..1 share of the view filled by a truck's spray (the visibility term already includes it).</summary>
+        public float SprayOcclusion => rain.SprayOcclusion;
+        /// <summary>0..1 standing water in the lane ruts (0 until wetness passes standingWaterThreshold).</summary>
+        public float StandingWater01 => rain.StandingWater01;
         public Light SunLight => sun;
         public Light MoonLight => moon;
         public DayCycleModel Day => day;
@@ -167,6 +179,11 @@ namespace NoHesi.Environment
             rain.VisorSpeedRefMs = visorSpeedRefMs;
             rain.VisibilityRainLoss = visibilityRainLoss;
             rain.VisibilityNightLoss = visibilityNightLoss;
+            rain.SprayVisibilityLoss = sprayVisibilityLoss;
+            rain.SprayConeLengthM = sprayConeLengthM;
+            rain.SprayConeSpreadPerM = sprayConeSpreadPerM;
+            rain.SprayRefSpeedMs = sprayRefSpeedMs;
+            rain.StandingWaterThreshold = standingWaterThreshold;
             if (weather != null)
             {
                 weather.AutoChange = autoWeather;
@@ -256,6 +273,7 @@ namespace NoHesi.Environment
         {
             float speed = 0f;
             bool tunnel = false;
+            float occlusion = 0f;
             if (GameServices.TryGet<IPlayerMotorcycle>(out var player) && player.Transform != null)
             {
                 speed = player.Velocity.magnitude;
@@ -264,6 +282,7 @@ namespace NoHesi.Environment
                     var s = road.Sample(player.Transform.position);
                     if (s.Valid) tunnel = s.InTunnel;
                 }
+                if (truckSprayOcclusion && !tunnel) occlusion = TruckSprayOcclusion(player.Transform.position);
             }
             lastSpeed = speed;
             playerInTunnel = tunnel;
@@ -271,7 +290,30 @@ namespace NoHesi.Environment
             rain.SpeedMs = speed;
             rain.IsNight = day.IsNight();
             rain.InTunnel = tunnel;
+            rain.SprayOcclusion = occlusion;
             rain.Step(Time.fixedDeltaTime);
+        }
+
+        /// <summary>Strongest spray cone among the same-direction trucks ahead of the player (Traffic area's manager, read-only; 0 without one).</summary>
+        float TruckSprayOcclusion(Vector3 playerPos)
+        {
+            if (rain.Wetness <= 0.001f) return 0f;
+            var traffic = GameServices.Get<NoHesi.Traffic.TrafficManager>();
+            if (traffic == null) return 0f;
+            float best = 0f;
+            var vehicles = traffic.Active;
+            for (int i = 0; i < vehicles.Count; i++)
+            {
+                var v = vehicles[i];
+                if (!v.IsActive || v.IsOncoming || v.Archetype.Class != NoHesi.Core.Traffic.VehicleClass.Truck) continue;
+                Vector3 delta = playerPos - v.Body.position;
+                if (delta.sqrMagnitude > (rain.SprayConeLengthM + 20f) * (rain.SprayConeLengthM + 20f)) continue;
+                v.LocalOffsetOf(playerPos, out float lateral, out float longitudinal);
+                float behind = -longitudinal - v.Archetype.HalfLength;   // metres behind the rear bumper
+                float o = rain.SprayOcclusionFor(behind, lateral, v.Archetype.HalfWidth, v.SpeedMs, rain.Wetness);
+                if (o > best) best = o;
+            }
+            return best;
         }
 
         void Update()
