@@ -1,7 +1,7 @@
 {
     "name": "NoHesi.Tests.PlayMode",
     "rootNamespace": "NoHesi.Tests.PlayMode",
-    "references": [ "NoHesi.Core", "NoHesi.Runtime", "UnityEngine.TestRunner", "UnityEditor.TestRunner" ],
+    "references": [ "NoHesi.Core", "NoHesi.Runtime", "NoHesi.Scenes", "UnityEngine.TestRunner", "UnityEditor.TestRunner" ],
     "includePlatforms": [],
     "excludePlatforms": [],
     "allowUnsafeCode": false,

@@ -1,0 +1,204 @@
+# No Hesi
+
+A single-player, physically honest sports-motorcycle riding and reaction game for PC (Unity 6, URP). You ride a
+litre-class sports bike through dense highway traffic in a procedurally assembled coastal city; lane-splitting at
+250 km/h, countersteering through sweeping elevated curves, balancing a wheelie on the edge of a loop-out and staying
+ahead of a police pursuit whose minimum speed keeps climbing. Every run ends in a crash or in being caught, and every
+run pays out money that buys faster bikes, physical upgrades and rider gear.
+
+The bike is a `Rigidbody` with two `WheelCollider`s, a tyre model, a lean/countersteer model and a rider centre-of-mass
+model. Wheelies, loop-outs, low-sides and stoppies are simulated, not animated. Everything on screen and in the
+speakers (bikes, cars, buildings, road, engine, wind, sirens) is generated procedurally at runtime from primitives and
+synthesised clips; there are no external art or audio assets.
+
+`Docs/design.md` is the game design document; `Docs/architecture.md` is the engineering contract between the
+subsystems; `Docs/areas/*.md` describe each subsystem's design, tuning fields and limitations.
+
+## Controls
+
+Bindings live in `InputBindings` (a ScriptableObject under `Assets/Resources/InputBindings.asset` once generated; code
+defaults otherwise) and are read through the legacy Input Manager (`ProjectSettings/InputManager.asset`).
+
+| Action | Keyboard | Gamepad | Notes |
+|---|---|---|---|
+| Throttle | `W` / `Up` | Right trigger (`JoyThrottle`) | Keyboard ramps 0 to 1 in 0.25 s |
+| Front brake | `S` / `Down` | Left trigger (`JoyBrake`) | Strong; ABS modulated; can lift the rear |
+| Rear brake | `Space` / `Left Shift` | LB | The wheelie-control brake |
+| Steer / countersteer | `A` / `D` or `Left` / `Right` | Left stick X | Interpreted as countersteer pressure at speed |
+| Rider weight forward / back | `I` / `K` | Left stick Y (`RiderWeight`) | Back + throttle lifts the front |
+| Shift up / down | `E` / `Q` | RB / X | Automatic gearbox is on by default |
+| Clutch | `Left Ctrl` | - | Optional |
+| Camera toggle | `C` | Y | Chase / helmet cam, works mid-run |
+| Wheelie assist toggle | `T` | - | Pays 60 % of the wheelie bonus |
+| Look back | `X` (hold) | - | Helmet cam mirror view |
+| Pause | `Esc` | Start | Pause menu (resume, settings, restart, quit) |
+| Restart | `R` | Back | Reloads the gameplay scene |
+
+Physics test scene only: `Return` runs the highlighted scenario, `F5` runs all, `Backspace` aborts,
+`Page Up` / `Page Down` move the highlight, `F1` hides the panel.
+
+## Opening the project
+
+1. Install **Unity 6000.0 LTS** (the project was authored against `6000.0.58f1`, see `ProjectSettings/ProjectVersion.txt`)
+   with the Universal Render Pipeline package (`Packages/manifest.json` pins `com.unity.render-pipelines.universal 17.0.3`).
+2. Open the repository folder as a project. The first import generates the Library folder; every asset the game needs
+   is created at runtime from code, so no further setup is required.
+3. Optional but recommended: run **No Hesi > Generate Catalog Assets** (creates the bike `ScriptableObject`s under
+   `Assets/Data/Bikes`, the catalogue at `Assets/Resources/NoHesiCatalog.asset` and the default
+   `Assets/Resources/InputBindings.asset`). Without them the runtime uses the identical in-code catalogue and bindings.
+4. If a scene file fails to open (the `.unity` files were written by hand as minimal YAML), run
+   **No Hesi > Rebuild Scenes**: it recreates the five scenes with `EditorSceneManager` and registers them in the
+   build settings with the same bootstrap components.
+
+## Running the game
+
+Open `Assets/Scenes/Boot.unity` and press Play. The scene flow is
+
+```
+Boot (save + settings)  ->  MainMenu  ->  Gameplay  ->  run summary  ->  MainMenu / Shop
+```
+
+Each scene holds a single GameObject with a bootstrap component (`BootBootstrap`, `MainMenuBootstrap`,
+`GameplayBootstrap`, `ShopBootstrap`, `PhysicsTestBootstrap`) that builds everything else in code: road, city,
+weather, bike, rider, traffic, police, camera, audio and UI. Every subsystem has an Inspector toggle on the
+`GameplayBootstrap` so the scene can be debugged with parts switched off, and a `seed` field (0 = random) that fixes
+the road, traffic, weather and police for a reproducible run (the resolved seed is stored in the run summary).
+
+You can also press Play directly in `Gameplay.unity` or `PhysicsTest.unity`; the bootstraps create the save system
+and input source themselves when the Boot scene did not run.
+
+## Physics test scene
+
+`Assets/Scenes/PhysicsTest.unity` is the dedicated tuning scene from the design (section 16): a 3 km flat straight
+followed by a constant-radius loop and a tail straight, built by the `RoadNetwork` from an injected plan
+(`PhysicsTestTrack`), the stock selected bike with its wheelie and crash systems, the HUD and the rider camera, and a
+`ScenarioRunner` panel listing twelve repeatable scenarios:
+
+Acceleration 0-100 km/h, Braking 100-0, Low-speed balance, 100 km/h cornering, Countersteer step, Max lean, Wet traction,
+Wheelie initiation, Balance hold, Loop-out, Collision at 120 km/h, Low-side.
+
+Each scenario resets the bike to the start pose and speed, scripts the rider input every physics step
+(`ScenarioRunnerModel`, pure C#, unit-tested), measures the result (0-100 time, stopping distance, steady/max lean,
+lift time, time front-up, impact speed, lean at crash) and prints a PASS/FAIL headline to the on-screen console and
+`Debug.Log`. Wet scenarios swap a fully-wet weather state in for their duration; the collision scenario places a wall
+across the road. While no scenario runs the bike is handed back to the keyboard/gamepad so the track can be ridden by
+hand. Thresholds are Inspector fields on the runner (`ScenarioThresholds`).
+
+## Tests
+
+* **EditMode** (`Assets/Tests/EditMode`): NUnit tests of every Core model (physics models, wheelie balance point,
+  traffic brains, economy, save serialisation, scene bootstrap maths, scenario scripts). Run them in Unity's Test
+  Runner (Window > General > Test Runner > EditMode) or outside Unity with `Tools/CoreTests/test.sh` (below).
+* **PlayMode** (`Assets/Tests/PlayMode`): `[UnityTest]` coroutines that build a ground plane and the real bike and
+  run the Rigidbody physics for a fixed number of steps (the 16 named scenarios of the design plus per-area tests and
+  the gameplay bootstrap integration test). Run them from the Test Runner's PlayMode tab inside Unity.
+
+### Compile and test outside Unity
+
+Unity is not required for the inner loop. `Tools/CompileCheck` compiles the Core, Runtime and PlayMode test sources
+against real `UnityEngine` reference assemblies with the dotnet SDK, and `Tools/CoreTests` runs the EditMode tests
+under NUnit:
+
+```bash
+Tools/CompileCheck/compile.sh                 # Core + Runtime + PlayMode tests
+Tools/CompileCheck/compile.sh Physics Wheelie # Core + Runtime/Shared + the listed areas only
+Tools/CoreTests/test.sh                       # all EditMode tests
+Tools/CoreTests/test.sh --filter Name~Wheelie
+```
+
+Both scripts need the dotnet 8 SDK and serialise concurrent callers with a lock. `Tools/gen-meta.py` writes
+deterministic `.meta` files (GUID = md5 of the asset path) for every asset that does not have one, so scene and
+settings YAML can reference scripts by GUID before Unity ever opens the project.
+
+## Building
+
+From the menu: **No Hesi > Build > Windows (x64) / Linux (x64) / macOS / All desktop platforms**. From the command
+line:
+
+```bash
+Unity -batchmode -quit -projectPath . -executeMethod NoHesi.EditorTools.BuildScript.BuildWindows
+Unity -batchmode -quit -projectPath . -executeMethod NoHesi.EditorTools.BuildScript.BuildLinux
+Unity -batchmode -quit -projectPath . -executeMethod NoHesi.EditorTools.BuildScript.BuildMac
+```
+
+Output goes to `Builds/<Platform>/NoHesi(.exe|.x86_64|.app)`. The build always uses the five scenes in
+`AssetGenerator.Scenes` order (Boot first). Materials are created in code with `Shader.Find`, so the shaders they
+need (`Universal Render Pipeline/Lit`, `/Unlit`, `/Particles/Unlit`, `Standard`, `Sprites/Default`,
+`Unlit/Transparent`, `Skybox/Procedural`, ...) must be in Always Included Shaders of a player build: `BuildScript`
+calls **No Hesi > Register Always Included Shaders** before every build, and the menu item can be run on its own
+(it adds the entries of `AssetGenerator.RequiredShaders` that exist to `ProjectSettings/GraphicsSettings.asset`).
+
+### Quality tiers and motion blur
+
+`ProjectSettings/QualitySettings.asset` defines Low / Medium / High, each bound to a URP pipeline asset under
+`Assets/Settings` (`URP-Low`, `URP-Medium`, `URP-High`, sharing `URP-Renderer` in Forward+): 40 / 80 / 150 m shadow
+distance, 1 / 2 / 4 cascades, MSAA off / 2x / 4x, HDR off / on / on, render scale 0.85 / 1 / 1. The saved graphics
+tier selects the level at boot (`BootBootstrap` applies tier, v-sync and frame cap). **No Hesi > Regenerate URP Assets**
+rebuilds the same assets through the URP API in case the hand-written YAML drifts from the installed URP version.
+
+Motion blur is driven by the Camera area's `MotionBlurDriver.Current` (0..1 from speed, events and the saved
+setting). `MotionBlurVolumeBinder` (`Assets/Scripts/Runtime/Scenes`) creates a global `Volume` with a `MotionBlur`
+override in code and copies the driver value into it every frame. Its URP-dependent body is wrapped in
+`#if UNITY_RENDER_PIPELINE_UNIVERSAL`, a define the `NoHesi.Scenes` assembly definition sets through `versionDefines`
+when the URP package is installed; the dotnet compile check (which has no URP assemblies) sees an empty component.
+Without URP the driver's speed-line particles remain as the fallback.
+
+## Project structure
+
+```
+Assets/
+  Scenes/              Boot, MainMenu, Gameplay, Shop, PhysicsTest (one bootstrap GameObject each)
+  Settings/            URP pipeline assets per quality tier + renderer
+  Resources/           NoHesiCatalog / InputBindings once generated (probed by name at runtime)
+  Data/Bikes/          BikeSpecAsset per bike once generated
+  Scripts/
+    Core/<Area>/       NoHesi.Core: pure C# models, no UnityEngine (unit-tested under dotnet)
+    Runtime/<Area>/    NoHesi.Runtime: MonoBehaviours applying the models; Runtime/Scenes is its own
+                       assembly (NoHesi.Scenes) so it can reference URP when present
+    Editor/            NoHesi.Editor: AssetGenerator (catalog, scenes, URP assets), BuildScript
+  Tests/EditMode/      NoHesi.Tests.EditMode (NUnit, runs in Unity and under dotnet)
+  Tests/PlayMode/      NoHesi.Tests.PlayMode ([UnityTest] physics scenarios)
+Docs/                  design.md, architecture.md, areas/<Area>.md, areas/integration-gaps.md
+Tools/CompileCheck/    dotnet compile against UnityEngine reference assemblies
+Tools/CoreTests/       dotnet NUnit runner for the EditMode tests
+Tools/gen-meta.py      deterministic .meta generation
+ProjectSettings/       tags/layers, input axes, quality tiers, build scene list
+```
+
+Areas (one folder each under Core, Runtime and the test roots): Shared, Physics, Wheelie, Crash, Traffic, Environment,
+Police, Camera, UI, Audio, Progression, Scenes. The data flow per physics step, the service locator (`GameServices`),
+the event bus (`RunEvents`) and the layer/tag constants are described in `Docs/architecture.md`.
+
+## Limitations
+
+* **No Unity Editor was available during development.** Every script was compiled against the UnityEngine
+  reference assemblies with the dotnet SDK (`Tools/CompileCheck`) and every Core class was tested under dotnet
+  (`Tools/CoreTests`), but nothing has been run inside Unity. PlayMode tests, the scene files, the URP assets, the
+  Editor scripts, visuals and audio are unverified in-editor. Expect first-run tuning of the WheelCollider-dependent
+  values (lean gains, ABS thresholds, wheelie lift) - the Physics, Wheelie and Crash area docs name the first fields
+  to adjust.
+* The reference assemblies are Unity 2021.3 while the project targets 6000.0: the code avoids renamed APIs
+  (`Rigidbody.linearVelocity`, `PhysicsMaterial`, `Painter2D`) so it compiles against both; a few deprecation
+  warnings may appear in the editor.
+* The `.unity` scene files and `Assets/Settings/*.asset` are hand-written minimal YAML. If Unity rejects one, use
+  **No Hesi > Rebuild Scenes** / **Regenerate URP Assets**, which produce the same content through the editor API.
+  Scene and settings GUIDs are fixed (see `ProjectSettings/EditorBuildSettings.asset` and `QualitySettings.asset`).
+* Art is placeholder: bikes, cars and the rider are boxes, cylinders and capsules; buildings are cubes with emissive
+  windows; the road is a generated mesh. Audio is synthesised (`ProceduralAudio`): the engine is layered pitched
+  loops, not recordings. Swap points: `MotorcycleBuilder` / `VehicleBuilder` / `CityGenerator` for meshes and
+  prefabs, `PrimitiveFactory.Lit/Emissive` for materials, `ProceduralAudio.Override(name, clip)` for clips.
+* Input is the legacy Input Manager only (no Input System package, no rebinding UI; bindings are edited on the
+  `InputBindings` asset). No touch controls, PC only.
+* The Editor assembly (`AssetGenerator`, `BuildScript`) is not covered by the compile check; it was written against
+  the documented UnityEditor API and should be checked on first open.
+* The URP-dependent code (`MotionBlurVolumeBinder`, the URP part of `AssetGenerator`) compiles only inside Unity with
+  the package installed; the dotnet check skips it through the `UNITY_RENDER_PIPELINE_UNIVERSAL` define.
+* Known per-area gaps and limitations (traffic does not yield to police, no highside, chill mode not persisted,
+  minimap tapers as markers, and more) are collected in `Docs/areas/integration-gaps.md`.
+* Save files are plain JSON in `Application.persistentDataPath/nohesi_save.json` without checksum.
+
+## Credits
+
+Design, code, procedural art and audio: the No Hesi project. Built with Unity 6 and the Universal Render Pipeline,
+NUnit for tests, and the dotnet SDK for the out-of-editor compile and test harness. All assets are generated at
+runtime; no third-party art or audio is included.
