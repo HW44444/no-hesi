@@ -120,6 +120,8 @@ namespace NoHesi.Core
         public float RearSlip { get; set; }
         /// <summary>0..1 fraction of throttle removed by traction control this step.</summary>
         public float TractionControlCut => tractionCut;
+        /// <summary>Throttle above which launch control arms (the rider has to pin it).</summary>
+        public const float LaunchThrottleThreshold = 0.9f;
         /// <summary>True while launch control is holding the revs at the spec's launch rpm.</summary>
         public bool LaunchControlActive => launchActive;
 
@@ -249,10 +251,14 @@ namespace NoHesi.Core
             float tcTau = MathUtil.Max(0f, spec.tractionControlSmoothingS);
             tractionCut = tcTau <= dt ? tcTarget : tractionCut + (tcTarget - tractionCut) * (dt / tcTau);
             mappedThrottle *= 1f - tractionCut;
-            // Launch control: while the clutch is still slipping off the line in first gear the revs are held at
-            // the launch rpm through the same soft cut as the limiter; it lets go once the clutch has locked.
+            // Launch control: with the throttle pinned in first gear and the clutch still slipping off the line, the
+            // clutch bites higher (see below) so the engine launches from the launch rpm instead of just above idle,
+            // and the revs are capped there through the same soft cut as the limiter. It arms only below the launch
+            // speed and then holds until the clutch has hooked up (locked) or the throttle is eased, so the
+            // hand-over to the locked drive has no torque step.
             float groundSpeed = MathUtil.Abs(inWheelRadS) * MathUtil.Max(0.05f, spec.wheelRadiusM);
-            launchActive = spec.launchControlRpm > idle && gear == 1 && !clutchLocked && inRearGrounded && groundSpeed < spec.launchControlMaxSpeedMs;
+            bool launchCanHold = spec.launchControlRpm > idle && gear == 1 && !clutchLocked && inRearGrounded && inThrottle >= LaunchThrottleThreshold;
+            launchActive = launchCanHold && (launchActive || groundSpeed < spec.launchControlMaxSpeedMs);
             float limitRpm = launchActive ? MathUtil.Min(redline, spec.launchControlRpm) : redline;
 
             // ---- Rev limiter (soft band below redline, full cut above) ----
@@ -270,6 +276,13 @@ namespace NoHesi.Core
             float capacityFull = cfg.ClutchCapacityFactor * MathUtil.Max(1f, spec.peakTorqueNm);
             float biteRpm = idle * cfg.ClutchBiteIdleMultiple;
             float fullRpm = MathUtil.Max(biteRpm + 1f, idle * cfg.ClutchFullIdleMultiple);
+            if (launchActive && limitRpm - band > fullRpm)
+            {
+                // Shift the clutch's bite window up so it reaches full capacity where the launch cut begins.
+                float window = fullRpm - biteRpm;
+                fullRpm = limitRpm - band;
+                biteRpm = fullRpm - window;
+            }
             float launchRamp = MathUtil.Clamp01((rpm - biteRpm) / (fullRpm - biteRpm));
             float capacity = inGear ? pedal * capacityFull * launchRamp : 0f;
 

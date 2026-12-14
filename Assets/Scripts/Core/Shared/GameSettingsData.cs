@@ -48,6 +48,8 @@ namespace NoHesi.Core
         public bool abs = true;
         /// <summary>Stability assist (design §3.3): +25 % self-righting, lean limited to 50°.</summary>
         public bool stabilityAssist = false;
+        /// <summary>Traction control switch (design §12.4). Only acts on a bike whose ECU provides TC (tier 3).</summary>
+        public bool tractionControl = true;
         /// <summary>Environment bed (wind / rain / traffic) volume 0..1 (design §14 mix).</summary>
         public float environmentVolume = 1f;
         /// <summary>Effects (impacts, whooshes, thunder) volume 0..1.</summary>

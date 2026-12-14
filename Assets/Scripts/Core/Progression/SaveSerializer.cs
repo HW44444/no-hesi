@@ -86,6 +86,7 @@ namespace NoHesi.Core
             o.Set("autoGearbox", s.autoGearbox);
             o.Set("abs", s.abs);
             o.Set("stabilityAssist", s.stabilityAssist);
+            o.Set("tractionControl", s.tractionControl);
             o.Set("environmentVolume", s.environmentVolume);
             o.Set("effectsVolume", s.effectsVolume);
             o.Set("uiVolume", s.uiVolume);
@@ -257,6 +258,7 @@ namespace NoHesi.Core
             s.autoGearbox = o.GetAny("autoGearbox", "automaticGearbox")?.AsBool(s.autoGearbox) ?? s.autoGearbox;
             s.abs = o.GetBool("abs", s.abs);
             s.stabilityAssist = o.GetBool("stabilityAssist", s.stabilityAssist);
+            s.tractionControl = o.GetBool("tractionControl", s.tractionControl);
             s.environmentVolume = MathUtil.Clamp01(o.GetFloat("environmentVolume", s.environmentVolume));
             s.effectsVolume = MathUtil.Clamp01(o.GetFloat("effectsVolume", s.effectsVolume));
             s.uiVolume = MathUtil.Clamp01(o.GetFloat("uiVolume", s.uiVolume));

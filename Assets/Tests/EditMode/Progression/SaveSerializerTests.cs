@@ -131,7 +131,7 @@ namespace NoHesi.Tests.Progression
             string json = "{\"version\": \"1\", \"money\": \"12\", \"selectedBikeId\": 7, \"ownedBikeIds\": \"kestrel650\", \"upgrades\": 5, \"settings\": [], \"stats\": {\"runs\": \"many\", \"totalDistanceM\": true}}";
             var d = SaveSerializer.Deserialize(json);
             Assert.IsNotNull(d);
-            Assert.AreEqual(1, d.version);
+            Assert.AreEqual(SaveData.CurrentVersion, d.version, "a v1 file is migrated to the current version");
             Assert.AreEqual(12, d.money, "numeric strings are accepted");
             Assert.AreEqual(BikeCatalog.StarterBikeId, d.selectedBikeId);
             Assert.AreEqual(0, d.stats.runs);
@@ -161,11 +161,19 @@ namespace NoHesi.Tests.Progression
         public void Migrations_StepCountsAndIdempotence()
         {
             var v0 = new SaveData { version = 0 };
-            Assert.AreEqual(1, SaveMigrations.Upgrade(v0));
+            Assert.AreEqual(SaveData.CurrentVersion, SaveMigrations.Upgrade(v0), "one step per version");
             Assert.AreEqual(SaveData.CurrentVersion, v0.version);
             Assert.AreEqual(0, SaveMigrations.Upgrade(v0), "already current");
             var negative = new SaveData { version = -5 };
-            Assert.AreEqual(1, SaveMigrations.Upgrade(negative));
+            Assert.AreEqual(SaveData.CurrentVersion, SaveMigrations.Upgrade(negative));
+            var v1 = new SaveData { version = 1 };
+            v1.settings.bindings = null; v1.settings.gamepadBindings = null; v1.lastRun = null;
+            Assert.AreEqual(1, SaveMigrations.Upgrade(v1), "v1 → v2 is a single step");
+            Assert.AreEqual(2, v1.version);
+            Assert.IsNotNull(v1.settings.bindings);
+            Assert.IsNotNull(v1.settings.gamepadBindings);
+            Assert.IsNotNull(v1.lastRun);
+            Assert.IsFalse(v1.lastRun.HasRun);
             var future = new SaveData { version = SaveData.CurrentVersion + 3 };
             Assert.AreEqual(0, SaveMigrations.Upgrade(future));
             Assert.AreEqual(SaveData.CurrentVersion + 3, future.version, "a newer file keeps its version");
@@ -218,6 +226,76 @@ namespace NoHesi.Tests.Progression
             Assert.AreEqual(GraphicsTier.Medium, d.settings.graphicsTier);
             Assert.AreEqual(0.8f, d.settings.masterVolume, 0f);
             Assert.IsFalse(d.settings.wheelieAssist);
+            // §12.6 members added in v2: assists, chill, bindings, lastRun.
+            Assert.AreEqual(SaveData.CurrentVersion, d.version);
+            Assert.IsTrue(d.settings.autoGearbox);
+            Assert.IsTrue(d.settings.abs);
+            Assert.IsFalse(d.settings.stabilityAssist);
+            Assert.IsFalse(d.settings.chill);
+            Assert.AreEqual("w", GameSettingsData.GetBinding(d.settings.bindings, "Throttle"));
+            Assert.AreEqual("space", GameSettingsData.GetBinding(d.settings.bindings, "FrontBrake"));
+            Assert.AreEqual("axis:10", GameSettingsData.GetBinding(d.settings.gamepadBindings, "Throttle"));
+            Assert.IsNull(GameSettingsData.GetBinding(d.settings.gamepadBindings, "RearBrake"), "absent actions keep their defaults");
+            Assert.AreEqual(918273645, d.lastRun.seed);
+            Assert.AreEqual(12400f, d.lastRun.distanceM, 0.5f);
+            Assert.AreEqual(3995, d.lastRun.money);
+            Assert.AreEqual("crash", d.lastRun.cause);
+            Assert.IsTrue(d.lastRun.HasRun);
+        }
+
+        [Test]
+        public void Settings_V2Fields_RoundTrip_AndReadOppositeOfDefaults()
+        {
+            string json = "{\"version\":2,\"settings\":{\"autoGearbox\":false,\"abs\":false,\"stabilityAssist\":true,\"chill\":true,\"tractionControl\":false,"
+                + "\"qualityPreset\":\"ultra\",\"rainQuality\":\"Low\",\"environmentVolume\":0.3,\"effectsVolume\":0.4,\"uiVolume\":0.5,"
+                + "\"resolutionWidth\":2560,\"resolutionHeight\":1440,\"fullscreen\":false,"
+                + "\"bindings\":[{\"action\":\"Pause\",\"value\":\"P\"}],\"gamepadBindings\":{\"Steer\":\"axis:-JoyAxis3\",\"Bogus\":7}},"
+                + "\"lastRun\":{\"seed\":-12,\"distanceM\":800.5,\"money\":-40,\"cause\":\"Caught\"}}";
+            var d = SaveSerializer.Deserialize(json);
+            Assert.IsNotNull(d);
+            var s = d.settings;
+            Assert.IsFalse(s.autoGearbox); Assert.IsFalse(s.abs); Assert.IsTrue(s.stabilityAssist); Assert.IsTrue(s.chill); Assert.IsFalse(s.tractionControl);
+            Assert.AreEqual(GraphicsTier.Ultra, s.graphicsTier);
+            Assert.AreEqual(RainQuality.Low, s.rainQuality);
+            Assert.AreEqual(GraphicsTier.Low, s.EffectiveRainTier);
+            Assert.AreEqual(0.3f, s.environmentVolume, 1e-6f); Assert.AreEqual(0.4f, s.effectsVolume, 1e-6f); Assert.AreEqual(0.5f, s.uiVolume, 1e-6f);
+            Assert.AreEqual(2560, s.resolutionWidth); Assert.AreEqual(1440, s.resolutionHeight); Assert.IsFalse(s.fullscreen);
+            Assert.AreEqual("P", GameSettingsData.GetBinding(s.bindings, "Pause"), "the array-of-rows shape is accepted too");
+            Assert.AreEqual("axis:-JoyAxis3", GameSettingsData.GetBinding(s.gamepadBindings, "Steer"));
+            Assert.AreEqual(1, s.gamepadBindings.Count, "non-string values are dropped");
+            Assert.AreEqual(-12, d.lastRun.seed);
+            Assert.AreEqual(800.5f, d.lastRun.distanceM, 1e-3f);
+            Assert.AreEqual(0, d.lastRun.money, "negative payouts clamp to 0");
+            Assert.AreEqual("caught", d.lastRun.cause);
+
+            string again = SaveSerializer.Serialize(d);
+            var back = SaveSerializer.Deserialize(again);
+            Assert.AreEqual(SaveSerializerTestUtil.Fingerprint(d), SaveSerializerTestUtil.Fingerprint(back));
+            Assert.AreEqual(again, SaveSerializer.Serialize(back));
+
+            var half = SaveSerializer.Deserialize("{\"version\":2,\"settings\":{\"resolutionWidth\":1920,\"rainQuality\":\"soggy\"},\"lastRun\":{\"cause\":\"exploded\"}}");
+            Assert.AreEqual(0, half.settings.resolutionWidth, "a resolution needs both dimensions; otherwise native");
+            Assert.AreEqual(RainQuality.MatchPreset, half.settings.rainQuality, "unknown alias keeps the default");
+            Assert.AreEqual(half.settings.graphicsTier, half.settings.EffectiveRainTier);
+            Assert.IsFalse(half.lastRun.HasRun, "unknown causes are dropped");
+        }
+
+        [Test]
+        public void BindingOverrides_SetGetReplaceRemove()
+        {
+            var list = new System.Collections.Generic.List<BindingOverride>();
+            Assert.IsNull(GameSettingsData.GetBinding(list, "Throttle"));
+            GameSettingsData.SetBinding(list, "Throttle", "W");
+            GameSettingsData.SetBinding(list, "Pause", "P");
+            GameSettingsData.SetBinding(list, "Throttle", "UpArrow");
+            Assert.AreEqual(2, list.Count, "a second set replaces");
+            Assert.AreEqual("UpArrow", GameSettingsData.GetBinding(list, "Throttle"));
+            GameSettingsData.SetBinding(list, "Throttle", "");
+            Assert.AreEqual(1, list.Count, "an empty value removes the override");
+            Assert.IsNull(GameSettingsData.GetBinding(list, "Throttle"));
+            GameSettingsData.SetBinding(list, "", "X");
+            GameSettingsData.SetBinding(null, "A", "X");
+            Assert.AreEqual(1, list.Count);
         }
 
         [Test]
@@ -230,7 +308,9 @@ namespace NoHesi.Tests.Progression
             var e = SaveSerializer.Deserialize("{\"version\":1,\"settings\":{\"speedUnit\":\"furlongs\",\"cameraMode\":\"drone\",\"graphicsTier\":9}}");
             Assert.AreEqual(SpeedUnit.Kmh, e.settings.speedUnit, "unknown alias keeps the default");
             Assert.AreEqual(CameraMode.ThirdPerson, e.settings.cameraMode);
-            Assert.AreEqual(GraphicsTier.High, e.settings.graphicsTier, "numbers clamp");
+            Assert.AreEqual(GraphicsTier.Ultra, e.settings.graphicsTier, "numbers clamp to the highest preset");
+            var u = SaveSerializer.Deserialize("{\"version\":1,\"settings\":{\"qualityPreset\":\"Ultra\"}}");
+            Assert.AreEqual(GraphicsTier.Ultra, u.settings.graphicsTier, "the design's qualityPreset alias reads the Ultra preset");
         }
 
         [Test]

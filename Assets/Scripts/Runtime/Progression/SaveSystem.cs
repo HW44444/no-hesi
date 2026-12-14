@@ -49,6 +49,8 @@ namespace NoHesi.Progression
         public bool saveOnPause = true;
         [Tooltip("Keep this object alive across scene loads (singleton).")]
         public bool persistAcrossScenes = true;
+        [Tooltip("Add a RiderAssistApplier beside this component: it carries the saved assists (automatic gearbox, ABS, stability, traction control) into the player's bike in every scene.")]
+        public bool applyAssistSettings = true;
         [Tooltip("Raise a RunEvents.Notification toast when a corrupt save had to be replaced.")]
         public bool notifyOnRecovery = true;
         [Tooltip("Text of the recovery toast.")]
@@ -94,6 +96,7 @@ namespace NoHesi.Progression
             Data = Economy.NewGame();
             GameServices.Register<ISaveService>(this);
             if (persistAcrossScenes && transform.parent == null) DontDestroyOnLoad(gameObject);
+            if (applyAssistSettings && GetComponent<RiderAssistApplier>() == null) gameObject.AddComponent<RiderAssistApplier>();
             if (loadOnAwake) Load();
         }
 

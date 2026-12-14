@@ -39,7 +39,8 @@ namespace NoHesi.Environment
         [Header("Quality")]
         [Tooltip("Max rain particles on the Low tier.")] public int rainBudgetLow = 300;
         [Tooltip("Max rain particles on the Medium tier.")] public int rainBudgetMedium = 1200;
-        [Tooltip("Max rain particles on the High tier.")] public int rainBudgetHigh = 3000;
+        [Tooltip("Max rain particles on the High tier.")] public int rainBudgetHigh = 2200;
+        [Tooltip("Max rain particles on the Ultra tier (design §15: 300–3000).")] public int rainBudgetUltra = 3000;
 
         [Header("Vehicle spray pool")]
         [Tooltip("Pooled spray emitters available to traffic through RainEffects.VehicleSpray.")] public int vehicleSprayPoolSize = 24;
@@ -58,6 +59,7 @@ namespace NoHesi.Environment
         [Tooltip("Smoothness of the water material (reflective).")] [Range(0f, 1f)] public float waterSmoothness = 0.96f;
 
         ParticleSystem rainPs;
+        int appliedRainBudget;
         ParticleSystemRenderer rainRenderer;
         ParticleSystem sprayFront, sprayRear;
         WheelCollider frontWheel, rearWheel;
@@ -162,11 +164,13 @@ namespace NoHesi.Environment
         int RainBudget()
         {
             var tier = GraphicsTier.Medium;
-            if (GameServices.TryGet<ISaveService>(out var save) && save.Data != null && save.Data.settings != null) tier = save.Data.settings.graphicsTier;
+            // The rain-quality setting pins a tier of its own; "match preset" follows the quality preset (design §13.2 / §15).
+            if (GameServices.TryGet<ISaveService>(out var save) && save.Data != null && save.Data.settings != null) tier = save.Data.settings.EffectiveRainTier;
             switch (tier)
             {
                 case GraphicsTier.Low: return rainBudgetLow;
                 case GraphicsTier.High: return rainBudgetHigh;
+                case GraphicsTier.Ultra: return rainBudgetUltra;
                 default: return rainBudgetMedium;
             }
         }
@@ -186,7 +190,8 @@ namespace NoHesi.Environment
             main.startSize = new ParticleSystem.MinMaxCurve(dropSizeMin, dropSizeMax);
             main.startColor = dropColor;
             main.gravityModifier = dropGravity;
-            main.maxParticles = RainBudget();
+            appliedRainBudget = RainBudget();
+            main.maxParticles = appliedRainBudget;
             main.scalingMode = ParticleSystemScalingMode.Hierarchy;
             var shape = rainPs.shape;
             shape.enabled = true;
@@ -303,7 +308,15 @@ namespace NoHesi.Environment
             var v = rainPs.velocityOverLifetime;
             var back = -vel * velocityBackFactor;
             v.x = back.x; v.y = back.y; v.z = back.z;
-            RainRate = maxRainRate * intensity * (RainBudget() / (float)Mathf.Max(1, rainBudgetMedium));
+            int budget = RainBudget();
+            if (budget != appliedRainBudget)
+            {
+                // The preset / rain-quality setting changed (Settings menu): resize the particle cap live.
+                appliedRainBudget = budget;
+                var rainMain = rainPs.main;
+                rainMain.maxParticles = budget;
+            }
+            RainRate = maxRainRate * intensity * (budget / (float)Mathf.Max(1, rainBudgetMedium));
             var em = rainPs.emission;
             em.rateOverTime = RainRate;
 

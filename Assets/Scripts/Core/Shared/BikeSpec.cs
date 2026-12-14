@@ -55,7 +55,7 @@ namespace NoHesi.Core
         public float tractionControlSmoothingS = 0.04f;
         /// <summary>Launch control hold rpm while the clutch slips off the line in first gear. 0 = none; ECU tier 3 sets it near the torque peak.</summary>
         public float launchControlRpm = 0f;
-        /// <summary>Ground speed (m/s) above which launch control lets go.</summary>
+        /// <summary>Ground speed (m/s) below which launch control can arm (it then holds until the clutch has hooked up).</summary>
         public float launchControlMaxSpeedMs = 8f;
         /// <summary>Multiplier on the width of the soft rev-limiter band (1 = stock; >1 = softer limiter, ECU tier 3).</summary>
         public float limiterSoftBandScale = 1f;

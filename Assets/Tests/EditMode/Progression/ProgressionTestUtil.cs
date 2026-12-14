@@ -89,7 +89,24 @@ namespace NoHesi.Tests.Progression
                 showMinimap = false,
                 vsync = false,
                 targetFrameRate = 144,
+                chill = true,
+                autoGearbox = false,
+                abs = false,
+                stabilityAssist = true,
+                tractionControl = false,
+                environmentVolume = 0.321f,
+                effectsVolume = 0.654f,
+                uiVolume = 0.987f,
+                rainQuality = RainQuality.High,
+                resolutionWidth = 2560,
+                resolutionHeight = 1440,
+                fullscreen = false,
             };
+            GameSettingsData.SetBinding(d.settings.bindings, "Throttle", "UpArrow");
+            GameSettingsData.SetBinding(d.settings.bindings, "UnitsToggle", "M");
+            GameSettingsData.SetBinding(d.settings.gamepadBindings, "Throttle", "axis:JoyAxis10");
+            GameSettingsData.SetBinding(d.settings.gamepadBindings, "RearBrake", "button:4");
+            d.lastRun = new LastRunData { seed = 918273645, distanceM = 12400.5f, money = 3995, cause = "crash" };
             d.stats = new PlayerStats
             {
                 runs = 31,

@@ -61,17 +61,20 @@ You may extend `BikeSpec`, `MotorcycleTelemetry`, `RunSummary` and the info stru
 * `void SetInputSource(IRiderInputSource)` (defaults to `GameServices.Input`).
 * `void ResetTo(Vector3, Quaternion, float speedMs)`.
 * `void ApplyRiderOffset(Vector3 localOffset)` – wheelie/crash systems move the centre of mass through this.
-* `void AddPitchTorque(float nm)` – external pitch assistance (wheelie assist), applied next step.
+* `void AddPitchTorque(float nm)` – the single hook for an external pitch torque, applied next step (debug aids only; the wheelie assist does not use it).
+* `void ApplyAssistInput(float rearBrake01, float throttleScale01)` – one-shot input shaping for the next step: the wheelie assist's rear brake and throttle cut (design §7.8).
+* `void ApplyLanding(float jitterS, float speedLossFraction)` – steer jitter and speed loss of a Hard/Slam wheelie landing (design §7.6), requested by the crash system.
+* `void SetBodyMass(float kg)` – rigidbody mass together with the explicit inertia tensor (crash system dropping/restoring the rider, re-spec).
 * `event Action<MotorcycleTelemetry> TelemetryUpdated` (raised every FixedUpdate after integration).
 * `void SetCrashed(bool)` – disables control/driving forces when the crash system takes over.
 * `float CurrentGripMultiplier` – from `GameServices.Weather` (default 1).
 Core: `EngineModel` (rpm, torque, gears, limiter, shift logic), `LeanModel` (target lean, countersteer shaping, lean torque PD with speed-dependent gains, self-righting), `TireModel` (combined-slip friction curve → `WheelFrictionCurve` values and load sensitivity), `WeightTransferModel`.
 
 ### Wheelie (`Runtime/Wheelie`, `Core/Wheelie`)
-`WheelieSystem : MonoBehaviour` sits beside the controller: tracks front-wheel lift, computes the balance point from geometry + rider offset (`BalancePointModel`), applies rider weight → `ApplyRiderOffset`, optional assist torque, detects loop-out → `RunEvents.RaiseCrashed(LoopOut)`, scores wheelies (`WheelieScorer` in Core) → `RunEvents.RaiseWheelieEnded`. Publishes `BalanceMarginDeg`/`BalancePointDeg` back into telemetry through `MotorcycleController.SetWheelieInfo(balancePointDeg, marginDeg, active)`.
+`WheelieSystem : MonoBehaviour` sits beside the controller: tracks front-wheel lift, computes the balance point from geometry + rider offset (`BalancePointModel`), applies rider weight → `ApplyRiderOffset`, optional assist (rear brake + throttle cut as input shaping → `ApplyAssistInput`, no torque), detects loop-out (`LoopOutDetector`, design §7.5) → `RunEvents.RaiseCrashed(LoopOut)`, scores wheelies (`WheelieScorer` in Core) → `RunEvents.RaiseWheelieEnded`. Publishes `BalanceMarginDeg`/`BalancePointDeg` back into telemetry through `MotorcycleController.SetWheelieInfo(balancePointDeg, marginDeg, active)`.
 
 ### Crash (`Runtime/Crash`, `Core/Crash`)
-`RiderRagdoll` (procedural capsule ragdoll with `CharacterJoint`s, attached to `RiderAnchor` by a `ConfigurableJoint`/kinematic follow while riding), `CrashSystem` (collision impulse thresholds, extreme lean, loop-out and low-side detection; separates rider, applies impulse, raises `RunEvents.RaiseCrashed`, calls `SetCrashed(true)`), `CrashSeverity` (Core). Also `CrashCamera` hooks are consumed by Camera area.
+`RiderRagdoll` (procedural capsule ragdoll with `CharacterJoint`s, attached to `RiderAnchor` by a `ConfigurableJoint`/kinematic follow while riding), `CrashSystem` (collision impulse thresholds, the mounted rider's head/torso contact sensors, extreme lean, loop-out, low-side and wheelie-landing detection; separates rider, applies impulse, raises `RunEvents.RaiseCrashed`, calls `SetCrashed(true)`), `CrashSeverity`, `CrashDetector`, `LandingModel` (Core). Also `CrashCamera` hooks are consumed by Camera area.
 
 ### Traffic (`Runtime/Traffic`, `Core/Traffic`)
 `TrafficManager` (pool, spawning around the player by distance along `IRoadNetwork`, density from `IRunClock.Difficulty01`), `TrafficVehicle` (kinematic Rigidbody moving along lanes, `TrafficBrain` Core state machine: follow/lane-change/merge/mistake, turn-signal state exposed for visuals), `VehicleArchetype` data (Core `VehicleCatalog` with the nine types), `VehicleBuilder` (primitive visuals + box collider + signal lights), `NearMissDetector` and `LaneSplitDetector` (raise `RunEvents`). Vehicles have tag `Traffic`, layer `Traffic`; the player bike collides with them physically (non-kinematic bike vs kinematic traffic → bike loses).
