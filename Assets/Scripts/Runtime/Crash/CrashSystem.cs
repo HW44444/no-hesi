@@ -176,6 +176,7 @@ namespace NoHesi
             if (ragdoll == null)
             {
                 ragdoll = controller.GetComponentInChildren<RiderRagdoll>(true);
+                if (ragdoll == null) ragdoll = GameServices.Get<RiderRagdoll>();     // built by the bootstrap elsewhere
                 if (ragdoll == null && createRagdollIfMissing)
                 {
                     var go = new GameObject("RiderRagdoll");

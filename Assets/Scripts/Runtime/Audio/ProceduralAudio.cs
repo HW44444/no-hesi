@@ -165,7 +165,8 @@ namespace NoHesi.Audio
             src.minDistance = Mathf.Max(0.1f, minDistance);
             src.maxDistance = Mathf.Max(src.minDistance + 0.1f, maxDistance);
             src.spread = 0f;
-            src.volume = 0f;
+            // Loops start silent and are driven every frame; one-shot sources keep volume 1 because PlayOneShot scales by it.
+            src.volume = loop ? 0f : 1f;
             src.pitch = 1f;
             return src;
         }

@@ -169,6 +169,12 @@ namespace NoHesi
         {
             poseModel = new RiderPoseModel(pose.ToSettings());
             if (!built) Build();
+            GameServices.Register<RiderRagdoll>(this);
+        }
+
+        void OnDestroy()
+        {
+            if (ReferenceEquals(GameServices.Get<RiderRagdoll>(), this)) GameServices.Unregister<RiderRagdoll>();
         }
 
         void Start()
@@ -208,7 +214,16 @@ namespace NoHesi
 
         void LateUpdate()
         {
-            if (!mounted || released || controller == null || anchor == null) return;
+            if (released) return;
+            if (controller == null || anchor == null)
+            {
+                // Added before the bike existed: keep looking for the player and mount once it appears.
+                if (!autoMount) return;
+                ResolveController();
+                if (anchor == null) return;
+                Mount();
+            }
+            if (!mounted) return;
             UpdatePose(Time.deltaTime);
         }
 
