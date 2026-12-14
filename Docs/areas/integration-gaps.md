@@ -201,3 +201,24 @@ Limitations:
 - DifficultyApplier pushes nothing into other areas because TrafficManager, RoadNetwork and WeatherSystem build their policies once from their own Inspector tuning and read IRunClock.Difficulty01 directly; the ramp reaches them only through Difficulty01.
 - Pursuers spawn only where the road network has generated road behind the player (falls back to 60 m behind); strobes are real point Lights (two per car); PlayMode tests are compile-checked here but execute only inside Unity.
 - A player flagged crashed without a RunEvents.Crashed event is recorded with cause Collision.
+
+## UI
+
+Gaps / expectations of other areas:
+
+- Progression: a persisted 'minimalHud' (and rebindable key) setting would need new fields in GameSettingsData handled by SaveSerializer.
+- Police/Progression: RunSummary has no speed-at-end field for the design's 'Rear-ended a box truck at 236 km/h' text; a 'speedAtEndMs' and 'crashObjectTag' field filled by the RunDirector would let the summary quote it.
+- Scenes: no bootstrap exists yet; the gameplay bootstrap should add HudController, PauseMenuController and RunSummaryController, the menu scene MainMenuController, the shop scene ShopController (startVisible), and register a ShopService in GameServices if it wants to share one.
+- Camera: the design's HUD visor element is layered over the Camera area's world-space HelmetOverlay; the HUD hides its own droplets in first person when that overlay exists (no explicit handshake API).
+
+Limitations:
+
+- Painter2D is not in the Unity 2021.3 reference assemblies the compile check uses, so arcs/polylines/gauges are triangle meshes via MeshGenerationContext.Allocate (same API in Unity 6; slightly less anti-aliased than Painter2D strokes).
+- The uGUI package (UnityEngine.UI) is not available to the compile check, so the legacy EventSystem + StandaloneInputModule is created only by reflection when the package exists in the player; otherwise UI Toolkit's DefaultEventSystem handles input and UiNavigation polls the legacy Input Manager for focus movement.
+- 'Minimal HUD' is an Inspector/runtime toggle (HudController.minimalHud), not persisted: GameSettingsData is serialised field-by-field by Progression's SaveSerializer, so a new settings field would not round-trip without editing that area.
+- Key bindings are display-only in Settings (read from LegacyInputSource.bindings); there is no press-a-key capture because the save schema has no binding fields.
+- Money toasts and the money/distance counters allocate one short string per displayed change (at most 30/s during a tick-up); speed, rpm, gear, event distances and all gauges never allocate.
+- The visor droplet overlay is a square texture (HelmetOverlay.GenerateDroplets) stretched to the screen and fades with VisorDroplets; it does not animate drops running down the visor.
+- Minimap lane-drop tapers are shown as orange markers at the taper start, not drawn as tapers; traffic/police dots come only from TrafficManager.Active and PoliceSystem's pool.
+- RunSummary carries no speed-at-crash, so the failure description quotes top speed / max angle / distance rather than the exact impact speed.
+- PlayMode tests are compile-checked only (Unity not installed here); scene transitions assume scenes named MainMenu/Gameplay/Shop in the build settings and fall back to staying in place (shop opens as overlay) when they are missing.
