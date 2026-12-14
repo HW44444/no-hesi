@@ -164,7 +164,7 @@ namespace NoHesi.Core
             bool dropAllowed = lanes > 1 && !prev.IsLaneChange && (cumulativeLength - lastLaneDropEnd) >= s.MinLaneDropSpacingM;
             if (dropAllowed && Chance(MathUtil.Clamp01(dropDebt)))
             {
-                dropDebt = MathUtil.Max(0f, dropDebt - 1f);
+                dropDebt -= 1f;   // may go negative: the next drop has to be earned again
                 var side = Chance(0.5f) ? LaneSide.Left : LaneSide.Right;
                 return RoadSegmentPlan.LaneDrop(Range(s.LaneDropMinM, s.LaneDropMaxM), lanes, side, s.StraightSpeedHintMs * 0.85f);
             }

@@ -127,7 +127,7 @@ namespace NoHesi.Core
         public int AppendSegment(RoadSegmentPlan plan)
         {
             float step = settings.StepM;
-            int steps = Math.Max(2, (int)Math.Round(plan.LengthM / step));
+            int steps = Math.Max(2, (int)(plan.LengthM / step + 0.5f));
             plan.LanesStart = MathUtil.Clamp(plan.LanesStart < 1 ? 1 : plan.LanesStart, 1, 4);
             plan.LanesEnd = MathUtil.Clamp(plan.LanesEnd < 1 ? plan.LanesStart : plan.LanesEnd, 1, 4);
             var seg = new Segment

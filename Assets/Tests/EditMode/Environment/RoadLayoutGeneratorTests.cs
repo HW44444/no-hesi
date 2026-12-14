@@ -164,13 +164,15 @@ namespace NoHesi.Tests.Environment
             var g = new RoadLayoutGenerator(1);
             g.SetPlan(new[]
             {
-                new RoadSegmentPlan { Kind = RoadSegmentKind.Straight, LengthM = 5f, LanesStart = 9, LanesEnd = 0 },
-                new RoadSegmentPlan { Kind = RoadSegmentKind.LaneGain, LengthM = 200f, LanesStart = 4, LanesEnd = 5, LaneDropSide = LaneSide.Left },
+                new RoadSegmentPlan { Kind = RoadSegmentKind.Straight, LengthM = 5f, LanesStart = 0, LanesEnd = 0 },
+                new RoadSegmentPlan { Kind = RoadSegmentKind.LaneGain, LengthM = 200f, LanesStart = 3, LanesEnd = 4, LaneDropSide = LaneSide.Left },
+                new RoadSegmentPlan { Kind = RoadSegmentKind.Straight, LengthM = 100f, LanesStart = 9, LanesEnd = 9 },
             });
-            Assert.AreEqual(4, g.GetNext(0, 0f).LanesStart);
-            Assert.AreEqual(4, g.GetNext(0, 0f).LanesEnd);
+            Assert.AreEqual(3, g.GetNext(0, 0f).LanesStart, "missing lane count defaults to the start lanes");
+            Assert.AreEqual(3, g.GetNext(0, 0f).LanesEnd);
             Assert.GreaterOrEqual(g.GetNext(0, 0f).LengthM, 20f);
             Assert.AreEqual(LaneSide.Right, g.GetNext(1, 0f).LaneDropSide, "a Left gain with no closed lane becomes a Right gain");
+            Assert.AreEqual(4, g.GetNext(2, 0f).LanesStart, "clamped to four lanes");
         }
 
         [Test]

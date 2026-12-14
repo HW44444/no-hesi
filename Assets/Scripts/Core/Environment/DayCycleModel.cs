@@ -79,8 +79,7 @@ namespace NoHesi.Core
         /// <summary>0 in full day, 1 at night, linear in between: drives neon, street lamps and window lights.</summary>
         public float NeonFactor(float time01)
         {
-            float e = SunElevationDeg(time01);
-            return 1f - MathUtil.InverseLerp(NightElevationDeg, DayElevationDeg, e);
+            return 1f - SunStrength(time01);
         }
         public float NeonFactor() => NeonFactor(Time01);
 
