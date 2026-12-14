@@ -359,30 +359,23 @@ namespace NoHesi.Core.Audio
         }
 
         /// <summary>
-        /// Makes an arbitrary buffer loop seamlessly by cross-fading its last 'fadeSamples' into its first
-        /// 'fadeSamples' (equal-power). The result keeps the buffer length; the first and last samples join
-        /// continuously when played back to back. Intended for noise beds.
+        /// Builds a seamless loop from a longer source: 'output' receives source[0..n) with the overflow
+        /// source[n..n+F) cross-faded (equal power) into the head, where n = output.Length and
+        /// F = source.Length - n (≥ 1). The last output sample is source[n-1] and the first is source[n], so
+        /// played back to back the loop is sample-continuous. Intended for noise beds.
         /// </summary>
-        public static void MakeSeamless(float[] buffer, int fadeSamples)
+        public static void MakeSeamless(float[] source, float[] output)
         {
-            int n = buffer.Length;
-            fadeSamples = MathUtil.Clamp(fadeSamples, 1, n / 2);
-            int start = n - fadeSamples;
-            for (int i = 0; i < fadeSamples; i++)
+            int n = output.Length;
+            int fade = source.Length - n;
+            if (fade < 1) throw new ArgumentException("source must be longer than output by the fade length");
+            for (int i = fade; i < n; i++) output[i] = source[i];
+            for (int i = 0; i < fade; i++)
             {
-                float t = (i + 1f) / (fadeSamples + 1f);          // 0..1 across the tail
-                float wIn = MathUtil.Sin(t * MathUtil.Pi * 0.5f);   // head fades in
-                float wOut = MathUtil.Cos(t * MathUtil.Pi * 0.5f);  // tail fades out
-                buffer[start + i] = buffer[start + i] * wOut + buffer[i] * wIn;
-            }
-            // Remove the head that was mixed into the tail so the loop seam is sample-continuous:
-            // the last sample now approximates the first sample's neighbourhood.
-            float first = buffer[0], last = buffer[n - 1];
-            float corr = (first - last) * 0.5f;
-            for (int i = 0; i < fadeSamples; i++)
-            {
-                float t = (i + 1f) / (fadeSamples + 1f);
-                buffer[start + i] += corr * t;
+                float t = i / (float)fade;                           // 0 at the loop point .. 1 at the end of the fade
+                float wIn = MathUtil.Sin(t * MathUtil.Pi * 0.5f);    // head fades in
+                float wOut = MathUtil.Cos(t * MathUtil.Pi * 0.5f);   // overflow fades out
+                output[i] = source[i] * wIn + source[n + i] * wOut;
             }
         }
 

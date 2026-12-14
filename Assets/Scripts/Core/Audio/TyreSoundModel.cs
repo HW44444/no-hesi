@@ -134,6 +134,8 @@ namespace NoHesi.Core.Audio
             float wet = WetMix(input.Wetness);
             squealGain = Approach(squealGain, total * (1f - wet), dt);
             hissGain = Approach(hissGain, total * wet, dt);
+            // The two share one "slip energy" budget: never let the crossfade sum above 1 while one is still releasing.
+            if (squealGain + hissGain > 1f) hissGain = 1f - squealGain;
             float slipMax = MathUtil.Max(MathUtil.Abs(input.FrontSlip), MathUtil.Abs(input.RearSlip));
             float slipT = MathUtil.InverseLerp(cfg.SquealSlipThreshold, cfg.SquealSlipFull, slipMax);
             squealPitch = MathUtil.Lerp(cfg.SquealPitchMin, cfg.SquealPitchMax, slipT);

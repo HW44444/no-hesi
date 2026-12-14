@@ -238,8 +238,8 @@ namespace NoHesi.Tests.Audio
             m.BodyVelocity(1, 0f, -8f, 0f);
             Assert.IsFalse(m.BodyVelocity(1, 0f, 0f, 0f).Fired);
             m.Step(false, 0f, m.Config.ThudGlobalCooldownS + 0.01f);
-            m.BodyVelocity(1, 0f, -8f, 0f);
-            Assert.IsTrue(m.BodyVelocity(1, 0f, 0f, 0f).Fired);
+            Assert.IsFalse(m.BodyVelocity(1, 0f, 0f, 0f).Fired, "no velocity change");
+            Assert.IsTrue(m.BodyVelocity(1, 0f, -8f, 0f).Fired, "global cooldown elapsed, body 1 never fired");
             Assert.IsFalse(m.BodyVelocity(7, 0f, 0f, 0f).Fired, "out of range body index is ignored");
         }
 

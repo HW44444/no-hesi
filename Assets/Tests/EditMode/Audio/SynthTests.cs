@@ -227,13 +227,21 @@ namespace NoHesi.Tests.Audio
         [Test]
         public void MakeSeamless_JoinsNoiseLoopContinuously()
         {
-            var b = new float[Sr];
-            Synth.WhiteNoise(b, 5);
+            int fade = Sr / 20;
+            var src = new float[Sr + fade];
+            Synth.WhiteNoise(src, 5);
             var lp = Biquad.Create(BiquadType.LowPass, 300f, 0.7f, Sr);
-            lp.Process(b);
-            Synth.MakeSeamless(b, Sr / 20);
+            lp.Process(src);
+            var b = new float[Sr];
+            Synth.MakeSeamless(src, b);
             float seam = MathUtil.Abs(b[0] - b[b.Length - 1]);
-            Assert.LessOrEqual(seam, Synth.MaxAdjacentStep(b) * 1.5f + 1e-4f);
+            Assert.LessOrEqual(seam, Synth.MaxAdjacentStep(b) * 1.05f + 1e-4f);
+            // The loop point is the original continuation: last = source[n-1], first = source[n].
+            Assert.AreEqual(src[Sr - 1], b[Sr - 1], 1e-6f);
+            Assert.AreEqual(src[Sr], b[0], 1e-6f);
+            // Outside the fade the samples are untouched.
+            Assert.AreEqual(src[fade + 10], b[fade + 10], 1e-6f);
+            Assert.Throws<System.ArgumentException>(() => Synth.MakeSeamless(new float[10], new float[10]));
         }
 
         [Test]

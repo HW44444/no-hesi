@@ -47,11 +47,26 @@ namespace NoHesi.Tests.Audio
         public void Pitch_AtReferenceFundamentalIsOne()
         {
             var m = Make();
-            float rpm = SynthClips.EngineRefHz * 60f / 2f;   // fundamental = 100 Hz
+            float rpm = m.Config.ReferenceHz * 60f / 2f;   // fundamental = reference
             m.Step(In(rpm, 0.5f), Dt);
             Assert.AreEqual(1f, m.LayerPitch(EngineSoundModel.LayerLow), 1e-4f);
             Assert.AreEqual(1f, m.LayerPitch(EngineSoundModel.LayerRumble), 1e-4f);
             Assert.AreEqual(SynthClips.EngineRefHz, m.FundamentalHz, 1e-3f);
+            Assert.AreEqual(SynthClips.EngineRefHz, m.Config.ReferenceHz);
+        }
+
+        [TestCase(EngineCharacter.InlineFour, 1300f, 14500f)]
+        [TestCase(EngineCharacter.V4, 1300f, 14000f)]
+        [TestCase(EngineCharacter.Triple, 1200f, 12500f)]
+        [TestCase(EngineCharacter.Twin, 1100f, 11000f)]
+        public void Pitch_StaysInsideUnityRange_FromIdleToRedline(EngineCharacter c, float idle, float redline)
+        {
+            var m = new EngineSoundModel(idle, redline, EngineSoundModel.Settings.For(c));
+            m.Step(In(idle, 0f), Dt);
+            Assert.GreaterOrEqual(m.LayerPitch(EngineSoundModel.LayerLow), 0.08f);
+            m.Step(In(redline, 1f), Dt);
+            Assert.LessOrEqual(m.LayerPitch(EngineSoundModel.LayerLow), 3f);
+            Assert.LessOrEqual(m.LayerPitch(EngineSoundModel.LayerIntake), 3f);
         }
 
         [TestCase(0f, 0f)]

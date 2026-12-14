@@ -60,36 +60,41 @@ namespace NoHesi.Tests.Audio
             ("UiBlip", SynthClips.UiBlip, 0.06f),
         };
 
-        [Test]
-        public void EveryLoop_IsBoundedAudibleAndSeamless()
+        static string[] LoopNames() { var n = new string[Loops.Length]; for (int i = 0; i < n.Length; i++) n[i] = Loops[i].name; return n; }
+        static string[] OneShotNames() { var n = new string[OneShots.Length]; for (int i = 0; i < n.Length; i++) n[i] = OneShots[i].name; return n; }
+
+        [TestCaseSource(nameof(LoopNames))]
+        public void Loop_IsBoundedAudibleAndSeamless(string name)
         {
-            foreach (var (name, gen, seconds) in Loops)
+            foreach (var (n, gen, seconds) in Loops)
             {
+                if (n != name) continue;
                 var b = Buf(seconds);
                 gen(b, Sr);
-                try { AssertBoundedAndAudible(b); AssertSeamless(b); }
-                catch (AssertionException e) { throw new AssertionException($"{name}: {e.Message}"); }
+                AssertBoundedAndAudible(b);
+                AssertSeamless(b);
+                return;
             }
+            Assert.Fail("unknown loop " + name);
         }
 
-        [Test]
-        public void EveryOneShot_IsBoundedAudibleAndEndsSilent()
+        [TestCaseSource(nameof(OneShotNames))]
+        public void OneShot_IsBoundedAudibleAndEndsSilent(string name)
         {
-            foreach (var (name, gen, seconds) in OneShots)
+            foreach (var (n, gen, seconds) in OneShots)
             {
+                if (n != name) continue;
                 var b = Buf(seconds);
                 gen(b, Sr);
-                try
-                {
-                    AssertBoundedAndAudible(b);
-                    Assert.Less(MathUtil.Abs(b[b.Length - 1]), 0.02f, "last sample not silent");
-                    // Energy should be front-loaded: the first half louder than the last tenth.
-                    var head = new float[b.Length / 2]; Array.Copy(b, head, head.Length);
-                    var tail = new float[b.Length / 10]; Array.Copy(b, b.Length - tail.Length, tail, 0, tail.Length);
-                    Assert.Greater(Synth.Rms(head), Synth.Rms(tail));
-                }
-                catch (AssertionException e) { throw new AssertionException($"{name}: {e.Message}"); }
+                AssertBoundedAndAudible(b);
+                Assert.Less(MathUtil.Abs(b[b.Length - 1]), 0.02f, "last sample not silent");
+                // Energy should be front-loaded: the first half louder than the last tenth.
+                var head = new float[b.Length / 2]; Array.Copy(b, head, head.Length);
+                var tail = new float[b.Length / 10]; Array.Copy(b, b.Length - tail.Length, tail, 0, tail.Length);
+                Assert.Greater(Synth.Rms(head), Synth.Rms(tail));
+                return;
             }
+            Assert.Fail("unknown one-shot " + name);
         }
 
         [Test]

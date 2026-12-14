@@ -24,6 +24,8 @@ namespace NoHesi.Core.Audio
         {
             /// <summary>Combustion events per crank revolution (4-stroke: cylinders / 2).</summary>
             public float FiringsPerRev;
+            /// <summary>Fundamental (Hz) the engine clips are rendered at; layer pitch = fundamental / ReferenceHz. Keep idle..redline inside pitch 0.1..3.</summary>
+            public float ReferenceHz;
             /// <summary>Gains interpolate: at idle the rumble dominates, at redline the mid layer.</summary>
             public float LowGainIdle, LowGainRedline;
             public float MidGainIdle, MidGainRedline;
@@ -57,6 +59,7 @@ namespace NoHesi.Core.Audio
             public static Settings Default => new Settings
             {
                 FiringsPerRev = 2f,
+                ReferenceHz = SynthClips.EngineRefHz,
                 LowGainIdle = 0.55f, LowGainRedline = 0.75f,
                 MidGainIdle = 0.08f, MidGainRedline = 0.55f,
                 RumbleGainIdle = 0.8f, RumbleGainRedline = 0.25f,
@@ -82,10 +85,10 @@ namespace NoHesi.Core.Audio
                 switch (character)
                 {
                     case EngineCharacter.Twin:
-                        s.FiringsPerRev = 1f; s.RumbleGainIdle = 0.95f; s.RumbleGainRedline = 0.45f; s.MidGainRedline = 0.4f; s.LowpassOpenHz = 6500f;
+                        s.FiringsPerRev = 1f; s.ReferenceHz = 120f; s.RumbleGainIdle = 0.95f; s.RumbleGainRedline = 0.45f; s.MidGainRedline = 0.4f; s.LowpassOpenHz = 6500f;
                         break;
                     case EngineCharacter.Triple:
-                        s.FiringsPerRev = 1.5f; s.MidGainRedline = 0.6f; s.ThrottleBrightness = 0.4f; s.LowpassOpenHz = 8000f;
+                        s.FiringsPerRev = 1.5f; s.ReferenceHz = 180f; s.MidGainRedline = 0.6f; s.ThrottleBrightness = 0.4f; s.LowpassOpenHz = 8000f;
                         break;
                     case EngineCharacter.V4:
                         s.FiringsPerRev = 2f; s.RumbleGainIdle = 0.9f; s.MidGainRedline = 0.65f; s.ThrottleBrightness = 0.45f; s.LowpassOpenHz = 10000f;
@@ -143,6 +146,7 @@ namespace NoHesi.Core.Audio
             this.redlineRpm = MathUtil.Max(this.idleRpm + 100f, redlineRpm);
             cfg = settings;
             if (cfg.PitchScale <= 0f) cfg.PitchScale = 1f;
+            if (cfg.ReferenceHz <= 0f) cfg.ReferenceHz = SynthClips.EngineRefHz;
             rng = new NoiseRng(seed);
             Reset();
         }
@@ -197,7 +201,7 @@ namespace NoHesi.Core.Audio
 
             // ---- pitch: fundamental relative to the rendered reference
             fundamentalHz = Fundamental(rpm);
-            float refHz = SynthClips.EngineRefHz;
+            float refHz = cfg.ReferenceHz;
             float basePitch = MathUtil.Max(0.05f, fundamentalHz / refHz) * cfg.PitchScale;
             pitch[LayerLow] = basePitch;
             pitch[LayerMid] = basePitch;
