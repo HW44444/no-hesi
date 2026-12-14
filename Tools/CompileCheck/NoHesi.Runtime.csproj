@@ -4,14 +4,11 @@
     <RootNamespace>NoHesi</RootNamespace>
     <DefineConstants>UNITY_5_3_OR_NEWER;UNITY_2021_3_OR_NEWER;UNITY_6000_0_OR_NEWER;UNITY_STANDALONE</DefineConstants>
   </PropertyGroup>
-  <!-- Full build: every runtime source. Area build (-p:AreaGlobs="<glob>|<glob>"): Shared + the listed folders only. -->
-  <ItemGroup Condition="'$(AreaGlobs)' == ''">
+  <!-- Full build: every runtime source. Area build: compile.sh writes areas.generated.props listing Shared + the requested area folders. -->
+  <ItemGroup Condition="'$(AreaBuild)' != 'true'">
     <Compile Include="$(RepoRoot)Assets/Scripts/Runtime/**/*.cs" />
   </ItemGroup>
-  <ItemGroup Condition="'$(AreaGlobs)' != ''">
-    <Compile Include="$(RepoRoot)Assets/Scripts/Runtime/Shared/**/*.cs" />
-    <Compile Include="$(AreaGlobs.Replace('|', ';'))" />
-  </ItemGroup>
+  <Import Project="areas.generated.props" Condition="'$(AreaBuild)' == 'true' And Exists('areas.generated.props')" />
   <ItemGroup>
     <ProjectReference Include="NoHesi.Core.csproj" />
     <Reference Include="$(UnityRefs)UnityEngine.dll" />

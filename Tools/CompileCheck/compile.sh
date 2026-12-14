@@ -22,9 +22,15 @@ build() {
 }
 build NoHesi.Core
 if [ -n "$AREAS" ]; then
-  globs=""
-  for a in $AREAS; do globs="$globs|$HERE/../../Assets/Scripts/Runtime/$a/**/*.cs"; done
-  build NoHesi.Runtime -p:AreaGlobs="${globs#|}"
+  props="$HERE/areas.generated.props"
+  {
+    echo '<Project><ItemGroup>'
+    echo "  <Compile Include=\"$HERE/../../Assets/Scripts/Runtime/Shared/**/*.cs\" />"
+    for a in $AREAS; do echo "  <Compile Include=\"$HERE/../../Assets/Scripts/Runtime/$a/**/*.cs\" />"; done
+    echo '</ItemGroup></Project>'
+  } > "$props"
+  build NoHesi.Runtime -p:AreaBuild=true
+  rm -f "$props"
 else
   build NoHesi.Runtime
   build NoHesi.PlayModeTests

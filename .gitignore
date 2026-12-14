@@ -50,3 +50,4 @@ Tools/CompileCheck/refs/
 Tools/**/bin/
 Tools/**/obj/
 TestResults/
+areas.generated.props
