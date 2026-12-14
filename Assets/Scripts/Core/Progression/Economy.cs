@@ -1,0 +1,505 @@
+using System;
+using System.Collections.Generic;
+
+namespace NoHesi.Core
+{
+    /// <summary>Outcome of a shop action on a <see cref="SaveData"/>.</summary>
+    public enum PurchaseResult
+    {
+        Success,
+        InvalidId,
+        AlreadyOwned,
+        NotOwned,
+        InsufficientFunds,
+        MaxLevel,
+        WrongSlot,
+    }
+
+    /// <summary>Money formulas of design.md §12.1, §7.9, §9.5 and §9.6. Defaults are the design values.</summary>
+    [Serializable]
+    public sealed class EconomySettings
+    {
+        // Distance
+        public float DistanceMoneyPerKm = 100f;
+        public float SpeedBonusMax = 0.5f;
+        public float SpeedBonusStartKmh = 120f;
+        public float SpeedBonusRangeKmh = 120f;
+
+        // Milestones (cumulative; parallel arrays)
+        public float[] MilestoneKm = { 5f, 10f, 20f, 40f };
+        public long[] MilestoneMoney = { 200, 500, 1000, 2500 };
+
+        // Wheelies
+        public float WheelieMoneyPerMeter = 2f;
+        public float WheelieAngleFactorMax = 2f;
+        public float WheelieAngleStartDeg = 15f;
+        public float WheelieSpeedFactorMax = 1.5f;
+        public float WheelieSpeedStartKmh = 60f;
+        public float WheelieSpeedRangeKmh = 140f;
+        public float WheelieDurationBlockS = 5f;
+        public long WheelieDurationBonusPerBlock = 50;
+        public long WheelieDurationBonusMax = 400;
+        /// <summary>Landing quality at or below which the landing counts as a slam and the wheelie pays half.</summary>
+        public float WheelieSlamLandingQuality = 0.25f;
+        public float WheelieSlamPayoutScale = 0.5f;
+        /// <summary>Balance point assumed when the result does not carry one.</summary>
+        public float WheelieDefaultBalancePointDeg = 47f;
+        /// <summary>Average angle assumed as a fraction of the max angle when the result carries no average.</summary>
+        public float WheelieAverageFromMaxFraction = 0.75f;
+
+        // Near misses
+        public float NearMissBase = 25f;
+        public float NearMissSpeedStartKmh = 40f;
+        public float NearMissSpeedPerKmh = 1f / 100f;
+        public float NearMissOuterGapM = 0.6f;
+        public float NearMissInnerGapM = 0.15f;
+        public float NearMissProximityMax = 2f;
+        public long NearMissWheelieBonus = 40;
+
+        // Lane splits
+        public float LaneSplitBase = 10f;
+        public float LaneSplitTightBonus = 15f;
+        public float LaneSplitMaxClearanceM = 1.4f;
+        /// <summary>Bike width subtracted from the reported vehicle gap to get the clearance.</summary>
+        public float LaneSplitBikeWidthM = 0.8f;
+    }
+
+    /// <summary>
+    /// Money, rewards, run summaries and shop transactions. Pure logic: every method either returns a
+    /// number or mutates the <see cref="SaveData"/> it is handed and reports a <see cref="PurchaseResult"/>.
+    /// Runtime owners (RunDirector, SaveSystem, ShopService) hold the state and call in.
+    /// </summary>
+    public sealed class Economy
+    {
+        public static readonly Economy Default = new Economy(new EconomySettings());
+
+        readonly EconomySettings s;
+        readonly List<GearItem> slotScratch = new List<GearItem>(8);
+
+        public Economy(EconomySettings settings) { s = settings ?? new EconomySettings(); }
+
+        public EconomySettings Settings => s;
+
+        // ------------------------------------------------------------------ distance & milestones
+
+        /// <summary>speedBonus = 1 + max · clamp((avg − start) / range, 0, 1).</summary>
+        public float SpeedBonus(float averageSpeedMs)
+        {
+            float kmh = Units.MsToKmh(averageSpeedMs);
+            return 1f + s.SpeedBonusMax * MathUtil.Clamp01((kmh - s.SpeedBonusStartKmh) / MathUtil.Max(1f, s.SpeedBonusRangeKmh));
+        }
+
+        /// <summary>distanceMoney = 100 · km · speedBonus, rounded to whole units.</summary>
+        public long DistanceMoney(float distanceM, float averageSpeedMs)
+        {
+            double raw = s.DistanceMoneyPerKm * (double)Units.MetersToKm(MathUtil.Max(0f, distanceM)) * SpeedBonus(averageSpeedMs);
+            return RoundMoney(raw);
+        }
+
+        /// <summary>Cumulative milestone money earned by <paramref name="distanceM"/>.</summary>
+        public long MilestoneMoney(float distanceM)
+        {
+            float km = Units.MetersToKm(distanceM);
+            long sum = 0;
+            int n = Math.Min(s.MilestoneKm.Length, s.MilestoneMoney.Length);
+            for (int i = 0; i < n; i++) if (km >= s.MilestoneKm[i]) sum += s.MilestoneMoney[i];
+            return sum;
+        }
+
+        /// <summary>Next milestone not yet reached; false when all are done.</summary>
+        public bool NextMilestone(float distanceM, out float atKm, out long reward)
+        {
+            float km = Units.MetersToKm(distanceM);
+            int n = Math.Min(s.MilestoneKm.Length, s.MilestoneMoney.Length);
+            for (int i = 0; i < n; i++)
+            {
+                if (km < s.MilestoneKm[i]) { atKm = s.MilestoneKm[i]; reward = s.MilestoneMoney[i]; return true; }
+            }
+            atKm = 0f; reward = 0; return false;
+        }
+
+        // ------------------------------------------------------------------ wheelies
+
+        public float WheelieAngleFactor(float averageAngleDeg, float balancePointDeg)
+        {
+            float span = MathUtil.Max(1f, balancePointDeg - s.WheelieAngleStartDeg);
+            return MathUtil.Lerp(1f, s.WheelieAngleFactorMax, (averageAngleDeg - s.WheelieAngleStartDeg) / span);
+        }
+
+        public float WheelieSpeedFactor(float averageSpeedMs)
+        {
+            float kmh = Units.MsToKmh(averageSpeedMs);
+            return MathUtil.Lerp(1f, s.WheelieSpeedFactorMax, (kmh - s.WheelieSpeedStartKmh) / MathUtil.Max(1f, s.WheelieSpeedRangeKmh));
+        }
+
+        public long WheelieDurationBonus(float durationS)
+        {
+            if (s.WheelieDurationBlockS <= 0f) return 0;
+            long blocks = (long)MathUtil.Floor(MathUtil.Max(0f, durationS) / s.WheelieDurationBlockS);
+            return Math.Min(s.WheelieDurationBonusMax, blocks * s.WheelieDurationBonusPerBlock);
+        }
+
+        /// <summary>
+        /// wheelieMoney = distance · 2 · angleFactor · speedFactor + durationBonus. A loop-out forfeits it,
+        /// a slam landing halves it. Missing averages fall back to the max angle and a neutral speed factor.
+        /// </summary>
+        public long Reward(in WheelieResult w)
+        {
+            if (w.LoopedOut) return 0;
+            float avgAngle = w.AverageAngleDeg > 0f ? w.AverageAngleDeg : w.MaxAngleDeg * s.WheelieAverageFromMaxFraction;
+            float balance = w.BalancePointDeg > 0f ? w.BalancePointDeg : s.WheelieDefaultBalancePointDeg;
+            float speedFactor = w.AverageSpeedMs > 0f ? WheelieSpeedFactor(w.AverageSpeedMs) : 1f;
+            double raw = MathUtil.Max(0f, w.DistanceM) * (double)s.WheelieMoneyPerMeter * WheelieAngleFactor(avgAngle, balance) * speedFactor;
+            raw += WheelieDurationBonus(w.DurationS);
+            if (w.LandingQuality <= s.WheelieSlamLandingQuality) raw *= s.WheelieSlamPayoutScale;
+            return RoundMoney(raw);
+        }
+
+        // ------------------------------------------------------------------ near misses & lane splits
+
+        /// <summary>1.0 at the outer gap rising to the max at the inner gap.</summary>
+        public float NearMissProximityFactor(float gapM)
+        {
+            float t = MathUtil.InverseLerp(s.NearMissOuterGapM, s.NearMissInnerGapM, gapM);
+            return MathUtil.Lerp(1f, s.NearMissProximityMax, t);
+        }
+
+        /// <summary>25 · (1 + (relSpeed − 40) / 100) · proximity · combo (+ $40 if during a wheelie).</summary>
+        public long Reward(in NearMissInfo n, float comboMultiplier = 1f, bool duringWheelie = false)
+        {
+            float relKmh = Units.MsToKmh(MathUtil.Abs(n.ClosingSpeedMs));
+            float speedTerm = 1f + MathUtil.Max(0f, relKmh - s.NearMissSpeedStartKmh) * s.NearMissSpeedPerKmh;
+            double raw = s.NearMissBase * (double)speedTerm * NearMissProximityFactor(n.GapM) * MathUtil.Max(1f, comboMultiplier);
+            if (duringWheelie) raw += s.NearMissWheelieBonus;
+            return RoundMoney(raw);
+        }
+
+        /// <summary>Clearance between the vehicles and the bike (gap − bike width), clamped to the scoring range.</summary>
+        public float LaneSplitClearance(float vehicleGapM)
+            => MathUtil.Clamp(vehicleGapM - s.LaneSplitBikeWidthM, 0f, s.LaneSplitMaxClearanceM);
+
+        /// <summary>10 + 15 · (1 − clearance / 1.4), times the combo multiplier.</summary>
+        public long Reward(in LaneSplitInfo l, float comboMultiplier = 1f)
+        {
+            float clearance = LaneSplitClearance(l.GapM);
+            double raw = (s.LaneSplitBase + s.LaneSplitTightBonus * (1f - clearance / MathUtil.Max(0.01f, s.LaneSplitMaxClearanceM))) * MathUtil.Max(1f, comboMultiplier);
+            return RoundMoney(raw);
+        }
+
+        // ------------------------------------------------------------------ run accumulation
+
+        /// <summary>Credits a finished wheelie to the stats and returns the money it paid.</summary>
+        public long RecordWheelie(RunStats stats, in WheelieResult w)
+        {
+            long reward = Reward(w);
+            stats.WheelieCount++;
+            if (w.LoopedOut) stats.LoopOuts++;
+            stats.TotalWheelieM += MathUtil.Max(0f, w.DistanceM);
+            if (w.DistanceM > stats.LongestWheelieM) stats.LongestWheelieM = w.DistanceM;
+            if (w.DurationS > stats.LongestWheelieS) stats.LongestWheelieS = w.DurationS;
+            if (w.MaxAngleDeg > stats.MaxWheelieAngleDeg) stats.MaxWheelieAngleDeg = w.MaxAngleDeg;
+            stats.WheelieMoney += reward;
+            return reward;
+        }
+
+        /// <summary>Credits a near miss at run time <paramref name="nowS"/> (advances the shared combo) and returns the money.</summary>
+        public long RecordNearMiss(RunStats stats, in NearMissInfo n, float nowS, bool duringWheelie = false)
+        {
+            float combo = stats.Combo.Register(nowS);
+            long reward = Reward(n, combo, duringWheelie);
+            stats.NearMisses++;
+            stats.NearMissMoney += reward;
+            return reward;
+        }
+
+        /// <summary>Credits a lane split at run time <paramref name="nowS"/> (advances the shared combo) and returns the money.</summary>
+        public long RecordLaneSplit(RunStats stats, in LaneSplitInfo l, float nowS)
+        {
+            float combo = stats.Combo.Register(nowS);
+            long reward = Reward(l, combo);
+            stats.LaneSplits++;
+            stats.LaneSplitMoney += reward;
+            return reward;
+        }
+
+        /// <summary>Money the run has earned so far (distance + milestones + tricks), for the HUD.</summary>
+        public long LiveMoney(RunStats stats)
+            => DistanceMoney(stats.DistanceM, stats.AverageSpeedMs) + MilestoneMoney(stats.DistanceM) + stats.WheelieMoney + stats.NearMissMoney + stats.LaneSplitMoney;
+
+        /// <summary>Fills <paramref name="target"/> from the stats, including the money breakdown. Returns the target.</summary>
+        public RunSummary BuildSummary(RunStats stats, RunSummary target)
+        {
+            if (target == null) target = new RunSummary();
+            target.endReason = stats.EndReason;
+            target.crashCause = stats.CrashCause;
+            target.distanceM = stats.DistanceM;
+            target.durationS = stats.DurationS;
+            target.topSpeedMs = stats.TopSpeedMs;
+            target.averageSpeedMs = stats.AverageSpeedMs;
+            target.nearMisses = stats.NearMisses;
+            target.laneSplits = stats.LaneSplits;
+            target.wheelieCount = stats.WheelieCount;
+            target.loopOuts = stats.LoopOuts;
+            target.longestWheelieM = stats.LongestWheelieM;
+            target.longestWheelieS = stats.LongestWheelieS;
+            target.totalWheelieM = stats.TotalWheelieM;
+            target.maxWheelieAngleDeg = stats.MaxWheelieAngleDeg;
+            target.maxLeanDeg = stats.MaxLeanDeg;
+            target.policeThreatAtEnd = stats.PoliceThreatAtEnd;
+            target.bikeId = stats.BikeId ?? "";
+            target.moneyDistance = DistanceMoney(stats.DistanceM, stats.AverageSpeedMs);
+            target.moneyWheelies = stats.WheelieMoney;
+            target.moneyNearMisses = stats.NearMissMoney;
+            target.moneyLaneSplits = stats.LaneSplitMoney;
+            target.moneyLongRunBonus = MilestoneMoney(stats.DistanceM);
+            target.moneyTotal = target.moneyDistance + target.moneyWheelies + target.moneyNearMisses + target.moneyLaneSplits + target.moneyLongRunBonus;
+            target.IsNewBestDistance = false;
+            return target;
+        }
+
+        public RunSummary BuildSummary(RunStats stats) => BuildSummary(stats, new RunSummary());
+
+        /// <summary>Credits a finished run: wallet, lifetime stats and personal bests. Sets summary.IsNewBestDistance.</summary>
+        public void ApplyRunToSave(SaveData save, RunSummary summary)
+        {
+            if (save == null || summary == null) return;
+            var st = save.stats ?? (save.stats = new PlayerStats());
+            save.money += Math.Max(0, summary.moneyTotal);
+            st.runs++;
+            st.totalDistanceM += MathUtil.Max(0f, summary.distanceM);
+            summary.IsNewBestDistance = summary.distanceM > st.bestDistanceM;
+            if (summary.IsNewBestDistance) st.bestDistanceM = summary.distanceM;
+            if (summary.longestWheelieM > st.bestWheelieM) st.bestWheelieM = summary.longestWheelieM;
+            if (summary.longestWheelieS > st.bestWheelieS) st.bestWheelieS = summary.longestWheelieS;
+            if (summary.topSpeedMs > st.topSpeedMs) st.topSpeedMs = summary.topSpeedMs;
+            st.totalNearMisses += Math.Max(0, summary.nearMisses);
+            st.totalLaneSplits += Math.Max(0, summary.laneSplits);
+            st.totalLoopOuts += Math.Max(0, summary.loopOuts);
+            if (summary.endReason == RunEndReason.Crashed) st.totalCrashes++;
+            st.totalEarned += Math.Max(0, summary.moneyTotal);
+        }
+
+        // ------------------------------------------------------------------ save seeding
+
+        /// <summary>A fresh save: $0, the starter bike owned and selected, the default outfit owned and equipped.</summary>
+        public static SaveData NewGame()
+        {
+            var d = new SaveData();
+            EnsureValid(d);
+            return d;
+        }
+
+        /// <summary>Repairs a loaded save so the game can always run: starter bike, default gear, equipped slots, upgrade rows.</summary>
+        public static void EnsureValid(SaveData d)
+        {
+            if (d == null) return;
+            if (d.ownedBikeIds == null) d.ownedBikeIds = new List<string>();
+            if (d.upgrades == null) d.upgrades = new List<BikeUpgradeState>();
+            if (d.ownedGearIds == null) d.ownedGearIds = new List<string>();
+            if (d.equippedGearIds == null) d.equippedGearIds = new List<string>();
+            if (d.settings == null) d.settings = new GameSettingsData();
+            if (d.stats == null) d.stats = new PlayerStats();
+            if (d.money < 0) d.money = 0;
+
+            if (!d.ownedBikeIds.Contains(BikeCatalog.StarterBikeId)) d.ownedBikeIds.Insert(0, BikeCatalog.StarterBikeId);
+            for (int i = d.ownedBikeIds.Count - 1; i >= 0; i--) if (!BikeCatalog.Contains(d.ownedBikeIds[i])) d.ownedBikeIds.RemoveAt(i);
+            if (!BikeCatalog.Contains(d.selectedBikeId) || !d.OwnsBike(d.selectedBikeId)) d.selectedBikeId = BikeCatalog.StarterBikeId;
+
+            for (int i = d.upgrades.Count - 1; i >= 0; i--)
+            {
+                var u = d.upgrades[i];
+                if (u == null || !BikeCatalog.Contains(u.bikeId)) { d.upgrades.RemoveAt(i); continue; }
+                for (int c = 0; c < UpgradeCatalog.CategoryCount; c++)
+                {
+                    var cat = (UpgradeCategory)c;
+                    u.SetLevel(cat, MathUtil.Clamp(u.GetLevel(cat), 0, UpgradeCatalog.MaxLevel));
+                }
+            }
+
+            for (int i = d.ownedGearIds.Count - 1; i >= 0; i--) if (!GearCatalog.Contains(d.ownedGearIds[i])) d.ownedGearIds.RemoveAt(i);
+            for (int slot = 0; slot < GearCatalog.WearableSlotCount; slot++)
+            {
+                string def = GearCatalog.DefaultFor((GearSlot)slot);
+                if (!d.ownedGearIds.Contains(def)) d.ownedGearIds.Add(def);
+                string eq = d.GetEquipped((GearSlot)slot);
+                var item = GearCatalog.Get(eq);
+                if (item == null || item.slot != (GearSlot)slot || !d.OwnsGear(eq)) d.SetEquipped((GearSlot)slot, def);
+            }
+            while (d.equippedGearIds.Count > GearCatalog.WearableSlotCount) d.equippedGearIds.RemoveAt(d.equippedGearIds.Count - 1);
+            if (d.version < SaveData.CurrentVersion) d.version = SaveData.CurrentVersion;
+        }
+
+        // ------------------------------------------------------------------ shop
+
+        public bool CanAfford(SaveData d, long price) => d != null && price >= 0 && d.money >= price;
+
+        public PurchaseResult BuyBike(SaveData d, string bikeId)
+        {
+            if (d == null || !BikeCatalog.Contains(bikeId)) return PurchaseResult.InvalidId;
+            if (d.OwnsBike(bikeId)) return PurchaseResult.AlreadyOwned;
+            long price = BikeCatalog.PriceOf(bikeId);
+            if (!CanAfford(d, price)) return PurchaseResult.InsufficientFunds;
+            d.money -= price;
+            d.ownedBikeIds.Add(bikeId);
+            d.selectedBikeId = bikeId;
+            d.GetUpgrades(bikeId);
+            return PurchaseResult.Success;
+        }
+
+        public PurchaseResult SelectBike(SaveData d, string bikeId)
+        {
+            if (d == null || !BikeCatalog.Contains(bikeId)) return PurchaseResult.InvalidId;
+            if (!d.OwnsBike(bikeId)) return PurchaseResult.NotOwned;
+            d.selectedBikeId = bikeId;
+            return PurchaseResult.Success;
+        }
+
+        /// <summary>Price of the next tier of a category for a bike in this save (0 when maxed or invalid).</summary>
+        public long NextUpgradePrice(SaveData d, string bikeId, UpgradeCategory category)
+        {
+            if (d == null || !BikeCatalog.Contains(bikeId)) return 0;
+            int level = d.GetUpgrades(bikeId).GetLevel(category);
+            return level >= UpgradeCatalog.MaxLevel ? 0 : UpgradeCatalog.Price(BikeCatalog.PriceOf(bikeId), category, level + 1);
+        }
+
+        public PurchaseResult BuyUpgrade(SaveData d, string bikeId, UpgradeCategory category)
+        {
+            if (d == null || !BikeCatalog.Contains(bikeId)) return PurchaseResult.InvalidId;
+            if (!d.OwnsBike(bikeId)) return PurchaseResult.NotOwned;
+            var up = d.GetUpgrades(bikeId);
+            int level = up.GetLevel(category);
+            if (level >= UpgradeCatalog.MaxLevel) return PurchaseResult.MaxLevel;
+            long price = UpgradeCatalog.Price(BikeCatalog.PriceOf(bikeId), category, level + 1);
+            if (!CanAfford(d, price)) return PurchaseResult.InsufficientFunds;
+            d.money -= price;
+            up.SetLevel(category, level + 1);
+            return PurchaseResult.Success;
+        }
+
+        /// <summary>Buys a gear item; outfits unlock their pieces and equip them. Bought pieces are equipped immediately.</summary>
+        public PurchaseResult BuyGear(SaveData d, string gearId)
+        {
+            var item = GearCatalog.Get(gearId);
+            if (d == null || item == null) return PurchaseResult.InvalidId;
+            if (d.OwnsGear(gearId)) return PurchaseResult.AlreadyOwned;
+            if (!CanAfford(d, item.price)) return PurchaseResult.InsufficientFunds;
+            d.money -= item.price;
+            d.ownedGearIds.Add(gearId);
+            if (item.IsOutfit)
+            {
+                for (int i = 0; i < item.pieceIds.Count; i++)
+                {
+                    string piece = item.pieceIds[i];
+                    var pieceItem = GearCatalog.Get(piece);
+                    if (pieceItem == null) continue;
+                    if (!d.OwnsGear(piece)) d.ownedGearIds.Add(piece);
+                    d.SetEquipped(pieceItem.slot, piece);
+                }
+            }
+            else d.SetEquipped(item.slot, gearId);
+            return PurchaseResult.Success;
+        }
+
+        /// <summary>Equips an owned item in its slot; an owned outfit equips all of its pieces.</summary>
+        public PurchaseResult EquipGear(SaveData d, string gearId)
+        {
+            var item = GearCatalog.Get(gearId);
+            if (d == null || item == null) return PurchaseResult.InvalidId;
+            if (!d.OwnsGear(gearId)) return PurchaseResult.NotOwned;
+            if (item.IsOutfit)
+            {
+                for (int i = 0; i < item.pieceIds.Count; i++)
+                {
+                    var pieceItem = GearCatalog.Get(item.pieceIds[i]);
+                    if (pieceItem == null) continue;
+                    if (!d.OwnsGear(pieceItem.id)) d.ownedGearIds.Add(pieceItem.id);
+                    d.SetEquipped(pieceItem.slot, pieceItem.id);
+                }
+                return PurchaseResult.Success;
+            }
+            if (!GearCatalog.IsWearable(item.slot)) return PurchaseResult.WrongSlot;
+            d.SetEquipped(item.slot, gearId);
+            return PurchaseResult.Success;
+        }
+
+        /// <summary>True when every piece of the outfit is currently equipped.</summary>
+        public bool IsOutfitEquipped(SaveData d, string outfitId)
+        {
+            var item = GearCatalog.Get(outfitId);
+            if (d == null || item == null || !item.IsOutfit) return false;
+            for (int i = 0; i < item.pieceIds.Count; i++)
+            {
+                var piece = GearCatalog.Get(item.pieceIds[i]);
+                if (piece == null || d.GetEquipped(piece.slot) != piece.id) return false;
+            }
+            return true;
+        }
+
+        // ------------------------------------------------------------------ gear effects
+
+        /// <summary>Weighted protection 0..1 of the equipped gear (helmet 40 %, jacket 25 %, pants 15 %, gloves/boots 10 % each). Crash severity scales down with it.</summary>
+        public static float GetProtection(SaveData d)
+        {
+            if (d == null) return 0f;
+            float sum = 0f;
+            for (int slot = 0; slot < GearCatalog.WearableSlotCount; slot++)
+            {
+                var item = GearCatalog.Get(d.GetEquipped((GearSlot)slot));
+                if (item != null) sum += GearCatalog.ProtectionWeights[slot] * item.protectionRating;
+            }
+            return MathUtil.Clamp01(sum);
+        }
+
+        /// <summary>Multiplier for the bike's CdA from the equipped gear (1 + Σ dragBonus, clamped to ±15 %).</summary>
+        public static float GetDragMultiplier(SaveData d)
+        {
+            if (d == null) return 1f;
+            float sum = 0f;
+            for (int slot = 0; slot < GearCatalog.WearableSlotCount; slot++)
+            {
+                var item = GearCatalog.Get(d.GetEquipped((GearSlot)slot));
+                if (item != null) sum += item.dragBonus;
+            }
+            return 1f + MathUtil.Clamp(sum, -0.15f, 0.15f);
+        }
+
+        /// <summary>Visor aperture of the equipped helmet (1 when none).</summary>
+        public static float GetVisorAperture(SaveData d)
+        {
+            var helmet = d == null ? null : GearCatalog.Get(d.GetEquipped(GearSlot.Helmet));
+            return helmet == null ? 1f : helmet.visorAperture;
+        }
+
+        /// <summary>The selected bike with its upgrades and gear drag applied (catalog defaults; null when the save has no valid bike).</summary>
+        public static BikeSpec ResolveSelectedSpec(SaveData d)
+        {
+            if (d == null) return null;
+            return ResolveSpec(BikeCatalog.Get(d.selectedBikeId), d);
+        }
+
+        /// <summary>Applies the save's upgrades for <paramref name="stock"/>.id and the equipped gear's drag bonus to a copy of the stock spec.</summary>
+        public static BikeSpec ResolveSpec(BikeSpec stock, SaveData d)
+        {
+            if (stock == null) return null;
+            BikeUpgradeState state = null;
+            if (d != null)
+            {
+                foreach (var u in d.upgrades) if (u != null && u.bikeId == stock.id) { state = u; break; }
+            }
+            var spec = UpgradeCatalog.Apply(stock, state);
+            float drag = GetDragMultiplier(d);
+            spec.dragCdA *= drag;
+            spec.dragCdAUpright *= drag;
+            return spec;
+        }
+
+        /// <summary>Items of a slot (scratch list reused; copy if you keep it).</summary>
+        public IReadOnlyList<GearItem> ItemsOfSlot(GearSlot slot)
+        {
+            GearCatalog.GetBySlot(slot, slotScratch);
+            return slotScratch;
+        }
+
+        static long RoundMoney(double raw) => raw <= 0 ? 0 : (long)Math.Round(raw, MidpointRounding.AwayFromZero);
+    }
+}
