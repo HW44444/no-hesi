@@ -10,7 +10,11 @@ namespace NoHesi
     /// and gear colours from the save. While riding the bones are kinematic, parented under the bike's RiderAnchor and
     /// posed every frame from the RiderPoseModel (torso over the tank or tucked with the rider weight input, hang-off
     /// into the lean, head level and looking ahead) with the hands on the bars and the feet on the pegs through the
-    /// analytic TwoBoneIk. Release() detaches the hierarchy, makes everything dynamic and launches it.
+    /// analytic TwoBoneIk. While mounted the head and torso colliders stay live as trigger sensors: touching a solid
+    /// object (design §8.2, e.g. the helmet clips a truck's mirror) raises MountedContact for the CrashSystem.
+    /// Release() detaches the hierarchy, makes everything dynamic and launches it; joints whose mounted pose lies
+    /// outside their anatomical twist limits (the tucked spine and neck) start with limits that contain the pose and
+    /// are closed down to the anatomical range at a bounded rate, so the release never snaps the torso upright.
     /// Camera and audio find the bodies by layer; the head bone is named "Head".
     /// </summary>
     [DisallowMultipleComponent]
@@ -64,6 +68,8 @@ namespace NoHesi
         [Tooltip("Fraction of the damper left at looseness 1 (a limp body after a severe crash).")] public float looseDamperFraction = 0.15f;
         [Tooltip("Projection distance (m) that pulls drifting joints back together.")] public float projectionDistance = 0.05f;
         [Tooltip("Projection angle (deg).")] public float projectionAngle = 20f;
+        [Tooltip("At release a joint whose mounted pose is outside its twist limits (the tucked spine, the neck looking up the road) starts with limits widened to contain the pose; they then close to the anatomical values at this rate (deg/s) instead of snapping the body in one frame.")] public float limitSettleRateDegS = 120f;
+        [Tooltip("Margin (deg) added around the released pose when the twist limits are widened.")] public float limitSettleMarginDeg = 3f;
         [Tooltip("Neck twist limit ± (deg).")] public float neckTwistDeg = 30f;
         [Tooltip("Neck swing limits (deg).")] public float neckSwing1Deg = 35f, neckSwing2Deg = 30f;
         [Tooltip("Spine twist limits: low (lean back) and high (bend forward), deg.")] public float spineTwistLowDeg = -20f, spineTwistHighDeg = 35f;
@@ -91,6 +97,11 @@ namespace NoHesi
         [Tooltip("Knee pole: metres outward from the hip.")] public float kneePoleOutward = 0.15f;
         [Tooltip("Mount on the player's bike automatically in Start when no CrashSystem binds this ragdoll.")] public bool autoMount = true;
 
+        [Header("Mounted contact sensors (design §8.2)")]
+        [Tooltip("Keep the head and torso colliders live as triggers while mounted and raise MountedContact when they touch a solid object, so clipping something with the rider's body is a crash even when the bike's frame misses it.")] public bool mountedContactSensors = true;
+        [Tooltip("Layers that count as solid objects for the mounted sensors (the road is left to the lean/fall rules).")] public LayerMask mountedContactLayers = (1 << Layers.Traffic) | (1 << Layers.Police) | (1 << Layers.Environment);
+        [Tooltip("Seconds after mounting during which sensor contacts are ignored (spawning next to something).")] public float mountedContactGraceS = 0.25f;
+
         [Header("Release")]
         [Tooltip("Let the released body parts collide with the bike (off: the rider passes through the bike, avoiding a violent push-out from the overlapping mounted pose).")] public bool collideWithBike = false;
         [Tooltip("Looseness 0..1 of the joint limit dampers at the next release (the CrashSystem sets it from the severity).")] [Range(0f, 1f)] public float jointLooseness = 0.5f;
@@ -109,6 +120,10 @@ namespace NoHesi
         readonly Rigidbody[] bodies = new Rigidbody[PartCount];
         readonly Collider[] colliders = new Collider[PartCount];
         readonly CharacterJoint[] joints = new CharacterJoint[PartCount];     // null for the pelvis
+        readonly int[] jointParent = new int[PartCount];
+        readonly Quaternion[] restLocalRotation = new Quaternion[PartCount];  // child relative to its joint parent in the rest pose
+        readonly float[] twistLow = new float[PartCount], twistHigh = new float[PartCount];          // anatomical limits
+        readonly float[] currentTwistLow = new float[PartCount], currentTwistHigh = new float[PartCount];
         readonly Renderer[] helmetRenderers = new Renderer[1];
         readonly Renderer[] jacketRenderers = new Renderer[5];
         readonly Renderer[] pantsRenderers = new Renderer[5];
@@ -131,9 +146,14 @@ namespace NoHesi
         RiderPoseModel poseModel;
         float lastImpact, maxImpact;
         int impactCount;
+        float mountedAtFixedTime;
+        int mountedContactCount;
+        bool limitsSettling;
 
         /// <summary>Impulse per kilogram (m/s) of any released body part hitting something; for the crash audio.</summary>
         public event Action<float> Impact;
+        /// <summary>The mounted rider's head or torso sensor touched a solid object (the collider touched, the body part).</summary>
+        public event Action<Collider, Part> MountedContact;
 
         public bool IsReleased => released;
         public bool IsMounted => mounted && !released;
@@ -144,6 +164,15 @@ namespace NoHesi
         public float LastImpactPerKg => lastImpact;
         public float MaxImpactPerKg => maxImpact;
         public int ImpactCount => impactCount;
+        /// <summary>Sensor contacts reported since the last Mount.</summary>
+        public int MountedContactCount => mountedContactCount;
+        /// <summary>True while released joints are still closing their widened twist limits down to the anatomical ones.</summary>
+        public bool LimitsSettling => limitsSettling;
+        /// <summary>Twist limits (deg) currently set on a part's joint (equal to the anatomical ones once settled).</summary>
+        public float CurrentTwistLowDeg(Part p) => currentTwistLow[(int)p];
+        public float CurrentTwistHighDeg(Part p) => currentTwistHigh[(int)p];
+        /// <summary>True for the parts that act as contact sensors while mounted.</summary>
+        public static bool IsSensorPart(Part p) => p == Part.Head || p == Part.Torso;
         public float TotalMassKg { get; private set; }
 
         public Transform GetBone(Part p) => bones[(int)p];
@@ -311,6 +340,7 @@ namespace NoHesi
                 var part = bones[i].gameObject.AddComponent<RagdollPart>();
                 part.Owner = this;
                 part.Body = rb;
+                part.Kind = (Part)i;
                 colliders[i].enabled = false;
                 var mat = colliders[i].material;
                 if (mat != null)
@@ -384,7 +414,79 @@ namespace NoHesi
             j.enablePreprocessing = false;
             j.enableCollision = false;
             joints[(int)child] = j;
+            jointParent[(int)child] = (int)parent;
+            restLocalRotation[(int)child] = Quaternion.Inverse(bones[(int)parent].rotation) * bones[(int)child].rotation;
+            this.twistLow[(int)child] = currentTwistLow[(int)child] = Mathf.Min(twistLow, twistHigh);
+            this.twistHigh[(int)child] = currentTwistHigh[(int)child] = Mathf.Max(twistLow, twistHigh);
             SetJointDamping(j, limitDamper);
+        }
+
+        /// <summary>Twist (deg, −180..180) of a jointed part about its joint axis (the bone's local X) relative to the rest pose.</summary>
+        public float JointTwistDeg(Part p)
+        {
+            int i = (int)p;
+            if (joints[i] == null) return 0f;
+            Quaternion local = Quaternion.Inverse(bones[jointParent[i]].rotation) * bones[i].rotation;
+            Quaternion q = Quaternion.Inverse(restLocalRotation[i]) * local;
+            // Swing-twist decomposition: the twist about X is the (x, w) part of the quaternion.
+            float angle = 2f * Mathf.Atan2(q.x, q.w) * Mathf.Rad2Deg;
+            return Mathf.DeltaAngle(0f, angle);
+        }
+
+        void ApplyTwistLimits(int i)
+        {
+            var j = joints[i];
+            var lo = j.lowTwistLimit; lo.limit = currentTwistLow[i]; j.lowTwistLimit = lo;
+            var hi = j.highTwistLimit; hi.limit = currentTwistHigh[i]; j.highTwistLimit = hi;
+        }
+
+        /// <summary>Opens every joint's twist limits just far enough to contain the pose it is released in. The widening is
+        /// symmetric (±|twist|) so it holds whichever way the physics engine signs the joint's twist angle.</summary>
+        void WidenTwistLimitsToPose()
+        {
+            limitsSettling = false;
+            float margin = Mathf.Max(0f, limitSettleMarginDeg);
+            for (int i = 0; i < PartCount; i++)
+            {
+                if (joints[i] == null) continue;
+                float reach = Mathf.Min(177f, Mathf.Abs(JointTwistDeg((Part)i)) + margin);
+                currentTwistLow[i] = Mathf.Min(twistLow[i], -reach);
+                currentTwistHigh[i] = Mathf.Max(twistHigh[i], reach);
+                if (currentTwistLow[i] < twistLow[i] || currentTwistHigh[i] > twistHigh[i]) limitsSettling = true;
+                ApplyTwistLimits(i);
+            }
+        }
+
+        void RestoreTwistLimits()
+        {
+            limitsSettling = false;
+            for (int i = 0; i < PartCount; i++)
+            {
+                if (joints[i] == null) continue;
+                if (currentTwistLow[i] == twistLow[i] && currentTwistHigh[i] == twistHigh[i]) continue;
+                currentTwistLow[i] = twistLow[i];
+                currentTwistHigh[i] = twistHigh[i];
+                ApplyTwistLimits(i);
+            }
+        }
+
+        void FixedUpdate()
+        {
+            if (!released || !limitsSettling) return;
+            float step = Mathf.Max(1f, limitSettleRateDegS) * Time.fixedDeltaTime;
+            bool any = false;
+            for (int i = 0; i < PartCount; i++)
+            {
+                if (joints[i] == null) continue;
+                float lo = Mathf.MoveTowards(currentTwistLow[i], twistLow[i], step);
+                float hi = Mathf.MoveTowards(currentTwistHigh[i], twistHigh[i], step);
+                if (lo == currentTwistLow[i] && hi == currentTwistHigh[i]) continue;
+                currentTwistLow[i] = lo;
+                currentTwistHigh[i] = hi;
+                ApplyTwistLimits(i);
+                any = true;
+            }
+            limitsSettling = any;
         }
 
         static SoftJointLimit Limit(float deg) => new SoftJointLimit { limit = deg, bounciness = 0f, contactDistance = 0f };
@@ -465,14 +567,24 @@ namespace NoHesi
             transform.localPosition = Vector3.zero;
             transform.localRotation = Quaternion.identity;
             transform.localScale = Vector3.one;
+            RestoreTwistLimits();
             for (int i = 0; i < PartCount; i++)
             {
                 var rb = bodies[i];
                 rb.collisionDetectionMode = CollisionDetectionMode.Discrete;
                 rb.isKinematic = true;
-                colliders[i].enabled = false;
+                // Head and torso stay live as triggers (kinematic bodies still report trigger overlaps); the limbs are off.
+                bool sensor = mountedContactSensors && IsSensorPart((Part)i);
+                colliders[i].enabled = false;             // also clears earlier IgnoreCollision pairs
+                colliders[i].isTrigger = sensor;
+                colliders[i].enabled = sensor;
+                if (sensor)
+                    for (int b = 0; b < bikeColliders.Length; b++)
+                        if (bikeColliders[b] != null) Physics.IgnoreCollision(colliders[i], bikeColliders[b], true);
             }
             lastImpact = 0f; maxImpact = 0f; impactCount = 0;
+            mountedContactCount = 0;
+            mountedAtFixedTime = Time.fixedTime;
             if (controller != null) UpdatePose(0f);
         }
 
@@ -559,7 +671,16 @@ namespace NoHesi
             float damper = limitDamper * Mathf.Lerp(1f, Mathf.Clamp01(looseDamperFraction), Mathf.Clamp01(jointLooseness));
             for (int i = 0; i < PartCount; i++) if (joints[i] != null) SetJointDamping(joints[i], damper);
 
-            for (int i = 0; i < PartCount; i++) colliders[i].enabled = true;
+            // The mounted pose (tucked spine, neck looking up the road) can lie outside the anatomical twist limits the
+            // joints were created with; start from limits that contain it and close them over the next moments.
+            WidenTwistLimitsToPose();
+
+            for (int i = 0; i < PartCount; i++)
+            {
+                colliders[i].enabled = false;             // sensors off first so the trigger flag and ignore pairs reset cleanly
+                colliders[i].isTrigger = false;
+                colliders[i].enabled = true;
+            }
             // IgnoreCollision state is cleared whenever a collider is disabled, so it is re-applied on every release.
             for (int i = 0; i < PartCount; i++)
             {
@@ -582,6 +703,15 @@ namespace NoHesi
             }
         }
 
+        internal void ReportMountedContact(Part part, Collider other)
+        {
+            if (released || !mounted || !mountedContactSensors || other == null || other.isTrigger) return;
+            if ((mountedContactLayers.value & (1 << other.gameObject.layer)) == 0) return;
+            if (Time.fixedTime - mountedAtFixedTime < mountedContactGraceS) return;
+            mountedContactCount++;
+            MountedContact?.Invoke(other, part);
+        }
+
         internal void ReportImpact(float impulsePerKg)
         {
             lastImpact = impulsePerKg;
@@ -591,11 +721,24 @@ namespace NoHesi
         }
     }
 
-    /// <summary>Collision relay on each ragdoll body part (raises RiderRagdoll.Impact once released).</summary>
+    /// <summary>Collision relay on each ragdoll body part: RiderRagdoll.Impact once released, and the head/torso trigger
+    /// sensors' contacts (RiderRagdoll.MountedContact) while mounted.</summary>
     public sealed class RagdollPart : MonoBehaviour
     {
         public RiderRagdoll Owner;
         public Rigidbody Body;
+        public RiderRagdoll.Part Kind;
+
+        void OnTriggerEnter(Collider other)
+        {
+            if (Owner != null) Owner.ReportMountedContact(Kind, other);
+        }
+
+        // A contact that began inside the post-mount grace period still counts once the grace is over.
+        void OnTriggerStay(Collider other)
+        {
+            if (Owner != null) Owner.ReportMountedContact(Kind, other);
+        }
 
         void OnCollisionEnter(Collision collision)
         {

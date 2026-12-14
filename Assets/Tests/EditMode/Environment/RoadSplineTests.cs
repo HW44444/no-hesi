@@ -73,7 +73,9 @@ namespace NoHesi.Tests.Environment
             var a = new RoadSplineSample();
             var b = new RoadSplineSample();
             float step = 0.37f;
-            float maxCurv = RoadLayoutGenerator.MaxSafeCurvature(60f, 50f);
+            // The tightest generated curvature is the street / ramp cap (lean limit at the street design speed).
+            float maxCurv = new RoadLayoutGenerator(3).CurvatureCap(RoadSegmentKind.CityStreet);
+            Assert.Greater(maxCurv, RoadLayoutGenerator.MaxSafeCurvature(60f, 50f));
             for (float d = s.StartDistance; d + step <= s.EndDistance; d += step)
             {
                 Assert.IsTrue(s.SampleAt(d, ref a));
@@ -111,6 +113,45 @@ namespace NoHesi.Tests.Environment
             l.SampleAt(400f, ref smp);
             Assert.AreEqual(-0.75f * k * len, smp.HeadingRad, 1e-3f);
             Assert.Less(smp.X, 0f);
+        }
+
+        [Test]
+        public void StreetsTurnLikeCurvesAndRampsSpiralWithAnElevationChange()
+        {
+            // A turning city street / boulevard is a single eased turn, exactly like a highway curve of the same curvature.
+            float k = 0.0036f, len = 300f;
+            var smp = new RoadSplineSample();
+            foreach (var kind in new[] { RoadSegmentKind.CityStreet, RoadSegmentKind.Boulevard })
+            {
+                var s = Build(RoadSegmentPlan.Straight(150f, 2), RoadSegmentPlan.Street(kind, len, -k, 2, 110f), RoadSegmentPlan.Straight(100f, 2));
+                s.SampleAt(150f, ref smp);
+                Assert.AreEqual(kind, smp.Kind);
+                Assert.AreEqual(-k, smp.Curvature, 1e-6f, "plateau");
+                Assert.AreEqual(0f, smp.GradeRad, 1e-6f, "streets are level");
+                s.SampleAt(300f, ref smp);
+                Assert.AreEqual(-0.75f * k * len, smp.HeadingRad, 1e-3f);
+                Assert.Less(smp.X, 0f, "left turn");
+                Assert.AreEqual(0f, smp.Elevation, 1e-5f);
+                Assert.AreEqual(2, smp.LaneCount);
+            }
+            var straight = Build(RoadSegmentPlan.Straight(150f, 1), RoadSegmentPlan.Street(RoadSegmentKind.CityStreet, len, 0f, 1, 110f));
+            straight.SampleAt(300f, ref smp);
+            Assert.AreEqual(0f, smp.HeadingRad, 1e-6f, "a street without curvature is straight");
+            Assert.AreEqual(1, smp.LaneCount);
+
+            // The ramp: the same eased turn plus a smooth grade bump whose net height is the generator's ElevationChange.
+            var ramp = RoadSegmentPlan.Ramp(220f, k, -4f, 2);
+            var r = Build(RoadSegmentPlan.Straight(150f, 2), ramp, RoadSegmentPlan.Straight(100f, 2));
+            r.SampleAt(110f, ref smp);
+            Assert.AreEqual(RoadSegmentKind.Ramp, smp.Kind);
+            Assert.AreEqual(k, smp.Curvature, 1e-6f);
+            Assert.AreEqual(-4f * MathUtil.Deg2Rad, smp.GradeRad, 1e-4f, "peak grade mid ramp");
+            r.SampleAt(220f, ref smp);
+            Assert.AreEqual(0.75f * k * 220f, smp.HeadingRad, 1e-3f);
+            Assert.AreEqual(0f, smp.GradeRad, 1e-5f, "level again at the end");
+            Assert.AreEqual(RoadLayoutGenerator.ElevationChange(ramp), smp.Elevation, 0.3f);
+            Assert.Less(smp.Elevation, -5f, "a descending ramp loses height");
+            Assert.AreEqual(0f, smp.DeckHeight, 1e-5f, "a ramp follows the ground");
         }
 
         [Test]

@@ -59,6 +59,7 @@ namespace NoHesi
         [Header("Landing effects (applied by the crash system from design §7.6)")]
         [Tooltip("Peak steer jitter (deg) of a Hard/Slam landing; decays over the duration the crash system requests.")] public float landingJitterAmplitudeDeg = 4f;
         [Tooltip("Frequency (Hz) of the landing steer jitter.")] public float landingJitterHz = 9f;
+        [Tooltip("Seconds over which a landing's speed loss is taken out of the bike (a short, hard deceleration as the fork bottoms rather than an instant velocity step).")] public float landingSpeedLossS = 0.25f;
 
         [Header("Rider weight (fallback when no WheelieSystem drives ApplyRiderOffset)")]
         [Tooltip("Seconds for the rider to move across the full fore/aft range.")] public float riderShiftTimeS = 0.35f;
@@ -112,6 +113,7 @@ namespace NoHesi
         bool assistInputPending;
         int spinUpStepsLeft;
         float landingJitterTimer, landingJitterDuration, landingJitterPhase;
+        float landingSpeedToShedMs, landingShedTimeLeftS;
         float windBlend, windNoiseTime, windMs;
         Vector3 windDirection;
         float lastSurfaceTypeGrip = 1f;
@@ -152,6 +154,8 @@ namespace NoHesi
         public int SpinUpStepsLeft => spinUpStepsLeft;
         /// <summary>Seconds of landing steer jitter left.</summary>
         public float LandingJitterLeftS => landingJitterTimer;
+        /// <summary>Forward speed (m/s) a landing still has to take out of the bike.</summary>
+        public float LandingSpeedToShedMs => landingSpeedToShedMs;
 
         // ------------------------------------------------------------------ lifecycle
 
@@ -255,6 +259,7 @@ namespace NoHesi
             pitchTorqueBuffer = 0f;
             assistRearBrake = 0f; assistThrottleScale = 1f; assistInputPending = false;
             landingJitterTimer = landingJitterDuration = landingJitterPhase = 0f;
+            landingSpeedToShedMs = landingShedTimeLeftS = 0f;
             crashed = false;
             prevVelocity = velocity;
             hasPrevVelocity = true;
@@ -283,7 +288,7 @@ namespace NoHesi
         }
 
         /// <summary>A Hard or Slam wheelie landing (design §7.6): the bars shake for 'jitterS' seconds and the bike loses
-        /// 'speedLossFraction' of its speed at once (the suspension bottoming absorbs it).</summary>
+        /// 'speedLossFraction' of its forward speed over landingSpeedLossS (the suspension bottoming absorbs it).</summary>
         public void ApplyLanding(float jitterS, float speedLossFraction)
         {
             if (body == null || crashed) return;
@@ -296,10 +301,20 @@ namespace NoHesi
             float loss = Mathf.Clamp01(speedLossFraction);
             if (loss > 0f)
             {
-                Vector3 fwd = cachedTransform.forward;
-                float along = Vector3.Dot(Velocity, fwd);
-                body.AddForce(-fwd * (along * loss), ForceMode.VelocityChange);
+                landingSpeedToShedMs += Vector3.Dot(Velocity, cachedTransform.forward) * loss;
+                landingShedTimeLeftS = Mathf.Max(Time.fixedDeltaTime, landingSpeedLossS);
             }
+        }
+
+        /// <summary>Takes this step's share of a landing's speed loss out of the bike (a real deceleration, so the telemetry
+        /// and the weight transfer see it as one).</summary>
+        void ShedLandingSpeed(Vector3 forward, float dt)
+        {
+            if (landingShedTimeLeftS <= 0f) { landingSpeedToShedMs = 0f; return; }
+            float share = landingSpeedToShedMs * Mathf.Clamp01(dt / landingShedTimeLeftS);
+            body.AddForce(-forward * share, ForceMode.VelocityChange);
+            landingSpeedToShedMs -= share;
+            landingShedTimeLeftS -= dt;
         }
 
         /// <summary>Moves the combined centre of mass by a local offset (x right, y up, z forward, metres).
@@ -519,6 +534,9 @@ namespace NoHesi
                 float rr = spec.rollingResistance * spec.TotalMassKg * MathUtil.Gravity * fade * groundedFraction;
                 body.AddForce(-forward * (Mathf.Sign(speed) * rr), ForceMode.Force);
             }
+
+            if (!crashed && landingShedTimeLeftS > 0f) ShedLandingSpeed(forward, dt);
+            else if (crashed) landingSpeedToShedMs = landingShedTimeLeftS = 0f;
 
             // ---- 11. External pitch torque (the single hook for outside systems; no artificial pitch damping here) ----
             float pitchNm = pitchTorqueBuffer;

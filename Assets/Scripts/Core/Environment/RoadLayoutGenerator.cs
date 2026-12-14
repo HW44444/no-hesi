@@ -42,6 +42,40 @@ namespace NoHesi.Core
         public float MaxGroundElevationM = 120f;
         public float StraightSpeedHintMs = 50f;
         public float ComfortLeanDeg = 35f;
+
+        // ---- Street districts (design §5.3): ramp → city street / coastal boulevard segments → ramp ----
+        /// <summary>Street districts started per km of highway (0 = highway only). A district is wanted once this has accumulated to 1.</summary>
+        public float StreetDistrictsPerKm = 0.12f;
+        /// <summary>Head start of the first district as a fraction of the distance to it (0.6 = the first one is wanted after 40 % of the usual gap).</summary>
+        public float StreetDebtAtStart = 0.6f;
+        /// <summary>Street segments per district (between the two ramps).</summary>
+        public int StreetDistrictMinSegments = 2, StreetDistrictMaxSegments = 4;
+        /// <summary>Chance that a district entered with 2 lanes is a coastal boulevard instead of a city street.</summary>
+        public float BoulevardChance = 0.45f;
+        public float CityStreetMinM = 260f, CityStreetMaxM = 420f;
+        public float BoulevardMinM = 320f, BoulevardMaxM = 520f;
+        public float RampMinM = 180f, RampMaxM = 260f;
+        /// <summary>Peak grade of an interchange ramp, degrees.</summary>
+        public float RampGradeMinDeg = 3f, RampGradeMaxDeg = 5f;
+        /// <summary>
+        /// Speed of the lean-angle curvature cap on streets and ramps. The default is the highest police minimum
+        /// speed (200 km/h), so the tightest street turn needs exactly MaxLeanDeg there and is still tighter than
+        /// any highway curve (capped at DesignSpeedMs).
+        /// </summary>
+        public float StreetDesignSpeedMs = 200f / 3.6f;
+        /// <summary>Chance that a street or boulevard segment turns.</summary>
+        public float StreetCurveChance = 0.6f;
+        /// <summary>City-street turns use this fraction range of the street curvature cap (the tightest turns of the world).</summary>
+        public float CityTurnFractionMin = 0.8f, CityTurnFractionMax = 1f;
+        /// <summary>Boulevard curves use this fraction range of the street curvature cap (wide curves).</summary>
+        public float BoulevardTurnFractionMin = 0.3f, BoulevardTurnFractionMax = 0.55f;
+        /// <summary>Largest heading change of one street segment, degrees.</summary>
+        public float MaxStreetTurnDeg = 90f;
+        /// <summary>Spacing of the 90° intersections on a city street, metres.</summary>
+        public float CityIntersectionSpacingM = 110f;
+        /// <summary>Spacing of the junctions / pedestrian crossings on a boulevard, metres.</summary>
+        public float BoulevardIntersectionSpacingM = 170f;
+        public float CityStreetSpeedHintMs = 25f, BoulevardSpeedHintMs = 33f, RampSpeedHintMs = 30f;
     }
 
     /// <summary>
@@ -61,6 +95,9 @@ namespace NoHesi.Core
         int targetLanes;
         int leftInset;   // closed lanes between the median and the inner edge (grows with Left drops)
         float groundElevation;   // net height of the road above the start level after the last segment
+        float streetDebt;        // accumulated demand for a street district (one is wanted at ≥ 1)
+        int districtRemaining;   // street segments still to emit in the current district
+        RoadSegmentKind districtKind = RoadSegmentKind.CityStreet;
 
         public RoadLayoutSettings Settings { get; }
         public int Seed => seed;
@@ -86,15 +123,18 @@ namespace NoHesi.Core
             targetLanes = Settings.StartLanes;
             leftInset = 0;
             groundElevation = 0f;
+            streetDebt = MathUtil.Clamp01(Settings.StreetDebtAtStart);
+            districtRemaining = 0;
+            districtKind = RoadSegmentKind.CityStreet;
         }
 
         /// <summary>Net ground elevation at the end of the plan (hills add, dips subtract).</summary>
         public float GroundElevationAtEnd => groundElevation;
 
-        /// <summary>Net elevation change of a hill or dip: length × tan(peak grade) × 0.5 (mean of the smooth bump).</summary>
+        /// <summary>Net elevation change of a hill, dip or ramp: length × tan(peak grade) × 0.5 (mean of the smooth bump).</summary>
         public static float ElevationChange(RoadSegmentPlan p)
         {
-            if (p.Kind != RoadSegmentKind.Hill && p.Kind != RoadSegmentKind.Dip) return 0f;
+            if (p.Kind != RoadSegmentKind.Hill && p.Kind != RoadSegmentKind.Dip && p.Kind != RoadSegmentKind.Ramp) return 0f;
             return p.LengthM * MathUtil.Tan(p.GradeChangeDeg * MathUtil.Deg2Rad) * 0.5f;
         }
 
@@ -115,6 +155,19 @@ namespace NoHesi.Core
             float v = MathUtil.Max(1f, speedMs);
             return MathUtil.Gravity * MathUtil.Tan(maxLeanDeg * MathUtil.Deg2Rad) / (v * v);
         }
+
+        /// <summary>
+        /// Curvature cap of a segment kind: the lean limit at the highway design speed, or at the street design speed
+        /// for city streets, boulevards and ramps (design §5.3: the streets have the tightest turns).
+        /// </summary>
+        public float CurvatureCap(RoadSegmentKind kind)
+        {
+            bool street = RoadArchetype.IsStreet(kind) || kind == RoadSegmentKind.Ramp;
+            return MaxSafeCurvature(street ? MathUtil.Min(Settings.StreetDesignSpeedMs, Settings.DesignSpeedMs) : Settings.DesignSpeedMs, Settings.MaxLeanDeg);
+        }
+
+        /// <summary>True while the generator is inside a street district (between its entry and exit ramps).</summary>
+        public bool InStreetDistrict => plans.Count > 0 && (RoadArchetype.IsStreet(plans[plans.Count - 1].Kind) || (plans[plans.Count - 1].Kind == RoadSegmentKind.Ramp && districtRemaining > 0));
 
         /// <summary>Start distance of a generated segment relative to the first segment's start.</summary>
         public float StartOf(int index) => starts[index];
@@ -152,6 +205,14 @@ namespace NoHesi.Core
             if (p.Kind == RoadSegmentKind.LaneDrop && p.LaneDropSide == LaneSide.None) p.LaneDropSide = LaneSide.Right;
             if (p.Kind == RoadSegmentKind.LaneGain && (p.LaneDropSide == LaneSide.None || (p.LaneDropSide == LaneSide.Left && leftInset < p.LanesEnd - p.LanesStart)))
                 p.LaneDropSide = LaneSide.Right;
+            if (RoadArchetype.IsStreet(p.Kind) || p.Kind == RoadSegmentKind.Ramp)
+            {
+                // Streets, boulevards and ramps keep their lane count and stay inside the archetype's range (design §5.3).
+                p.LanesStart = MathUtil.Clamp(p.LanesStart, RoadArchetype.MinLanes(p.Kind), RoadArchetype.MaxLanes(p.Kind));
+                p.LanesEnd = p.LanesStart;
+                p.LaneDropSide = LaneSide.None;
+                if (p.IntersectionSpacingM < 0f || !RoadArchetype.IsStreet(p.Kind)) p.IntersectionSpacingM = 0f;
+            }
             return p;
         }
 
@@ -171,14 +232,51 @@ namespace NoHesi.Core
             float dropsPerKm = MathUtil.Lerp(s.LaneDropsPerKmAtMinDifficulty, s.LaneDropsPerKmAtMaxDifficulty, d);
             dropDebt += dropsPerKm * prevLen * 0.001f;
 
+            // Inside a street district (design §5.3): street segments at a constant lane count, then the exit ramp.
+            bool inDistrict = RoadArchetype.IsStreet(prev.Kind) || (prev.Kind == RoadSegmentKind.Ramp && districtRemaining > 0);
+            if (inDistrict)
+            {
+                if (districtRemaining > 0 && lanes <= RoadArchetype.MaxLanes(RoadSegmentKind.CityStreet))
+                {
+                    districtRemaining--;
+                    return GenerateStreet(lanes);
+                }
+                districtRemaining = 0;
+                return GenerateRamp(lanes, true);
+            }
+
+            // Street-district pressure. A district needs a road of at most 2 lanes, so a wider highway is first narrowed
+            // through ordinary lane-reduction segments (design §5.2: no jump from a 4-lane highway to a street).
+            streetDebt += MathUtil.Max(0f, s.StreetDistrictsPerKm) * prevLen * 0.001f;
+            bool wantStreet = s.StreetDistrictsPerKm > 0f && streetDebt >= 1f;
+            int streetLanes = RoadArchetype.MaxLanes(RoadSegmentKind.CityStreet);
+
             // Re-roll the desired lane count occasionally so the road alternates between wide and narrow stretches.
-            if (prev.IsLaneChange || Chance(0.15f))
+            if (wantStreet) targetLanes = Math.Min(targetLanes, streetLanes);
+            else if (prev.IsLaneChange || Chance(0.15f))
             {
                 float lowP = MathUtil.Lerp(s.LowLaneProbabilityAtMin, s.LowLaneProbabilityAtMax, d);
                 targetLanes = Chance(lowP) ? (Chance(0.35f) ? 1 : 2) : (Chance(0.5f) ? 3 : 4);
             }
 
             bool dropAllowed = lanes > 1 && !prev.IsLaneChange && (cumulativeLength - lastLaneDropEnd) >= s.MinLaneDropSpacingM;
+            if (wantStreet)
+            {
+                if (lanes <= streetLanes)
+                {
+                    streetDebt -= 1f;
+                    int minSeg = Math.Max(1, s.StreetDistrictMinSegments), maxSeg = Math.Max(minSeg, s.StreetDistrictMaxSegments);
+                    districtRemaining = minSeg + rng.Next(maxSeg - minSeg + 1);
+                    districtKind = RoadArchetype.FitsLanes(RoadSegmentKind.Boulevard, lanes) && Chance(s.BoulevardChance) ? RoadSegmentKind.Boulevard : RoadSegmentKind.CityStreet;
+                    return GenerateRamp(lanes, false);
+                }
+                if (dropAllowed)
+                {
+                    dropDebt -= 1f;   // the reduction that leads to the district counts against the ordinary drop budget
+                    var side = Chance(0.5f) ? LaneSide.Left : LaneSide.Right;
+                    return RoadSegmentPlan.LaneDrop(Range(s.LaneDropMinM, s.LaneDropMaxM), lanes, side, s.StraightSpeedHintMs * 0.85f);
+                }
+            }
             if (dropAllowed && Chance(MathUtil.Clamp01(dropDebt)))
             {
                 dropDebt -= 1f;   // may go negative: the next drop has to be earned again
@@ -260,6 +358,55 @@ namespace NoHesi.Core
                 default:
                     return RoadSegmentPlan.Straight(Range(s.StraightMinM, s.StraightMaxM), lanes, s.StraightSpeedHintMs);
             }
+        }
+
+        bool ElevationFits(float change)
+            => groundElevation + change >= Settings.MinGroundElevationM - 1e-3f && groundElevation + change <= Settings.MaxGroundElevationM + 1e-3f;
+
+        /// <summary>One city street or boulevard segment of the current district: straight or a single turn, with intersections.</summary>
+        RoadSegmentPlan GenerateStreet(int lanes)
+        {
+            var s = Settings;
+            var kind = districtKind == RoadSegmentKind.Boulevard && RoadArchetype.FitsLanes(RoadSegmentKind.Boulevard, lanes) ? RoadSegmentKind.Boulevard : RoadSegmentKind.CityStreet;
+            bool boulevard = kind == RoadSegmentKind.Boulevard;
+            float len = boulevard ? Range(s.BoulevardMinM, s.BoulevardMaxM) : Range(s.CityStreetMinM, s.CityStreetMaxM);
+            float curvature = 0f;
+            if (Chance(s.StreetCurveChance))
+            {
+                // City streets take the tightest turns of the world at any difficulty; boulevards sweep.
+                float cap = CurvatureCap(kind);
+                float mag = cap * (boulevard ? Range(s.BoulevardTurnFractionMin, s.BoulevardTurnFractionMax) : Range(s.CityTurnFractionMin, s.CityTurnFractionMax));
+                mag = MathUtil.Clamp(mag, 0f, cap);
+                if (mag > 1e-6f)
+                {
+                    float maxLen = (s.MaxStreetTurnDeg * MathUtil.Deg2Rad) / (mag * 0.75f);
+                    if (len > maxLen) len = maxLen;
+                    curvature = Chance(0.5f) ? mag : -mag;
+                }
+            }
+            float hint = boulevard ? s.BoulevardSpeedHintMs : s.CityStreetSpeedHintMs;
+            return RoadSegmentPlan.Street(kind, len, curvature, lanes, boulevard ? s.BoulevardIntersectionSpacingM : s.CityIntersectionSpacingM, hint);
+        }
+
+        /// <summary>
+        /// The interchange ramp into (exit = false) or out of (exit = true) a street district: a tight spiral at the
+        /// street curvature cap that descends into the city when there is height to lose and climbs back out of it;
+        /// the grade flips, or the ramp stays level, when the ground-elevation bounds do not allow it.
+        /// </summary>
+        RoadSegmentPlan GenerateRamp(int lanes, bool exit)
+        {
+            var s = Settings;
+            float len = Range(s.RampMinM, s.RampMaxM);
+            float cap = CurvatureCap(RoadSegmentKind.Ramp);
+            float curvature = (Chance(0.5f) ? 1f : -1f) * cap * Range(0.85f, 1f);
+            float grade = Range(s.RampGradeMinDeg, s.RampGradeMaxDeg);
+            var ramp = RoadSegmentPlan.Ramp(len, curvature, exit ? grade : -grade, lanes, s.RampSpeedHintMs);
+            if (!ElevationFits(ElevationChange(ramp)))
+            {
+                ramp.GradeChangeDeg = -ramp.GradeChangeDeg;
+                if (!ElevationFits(ElevationChange(ramp))) ramp.GradeChangeDeg = 0f;
+            }
+            return ramp;
         }
 
         float CurveSpeedHint(float curvature)
