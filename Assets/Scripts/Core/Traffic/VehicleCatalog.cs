@@ -73,15 +73,15 @@ namespace NoHesi.Core.Traffic
 
         static readonly VehicleArchetype[] all =
         {
-            Make(VehicleArchetypeId.Motorcycle, "Motorcycle", VehicleClass.Bike, 2.1f, 0.8f, 1.2f, 220f, 100f, 160f, 4.0f, 3.0f, 8.0f, 0.75f, 1.8f, LanePreference.None, 2, 1.6f, 1.3f, 150f, 0.31f, 0.3f, 0.7f, Bike),
-            Make(VehicleArchetypeId.SmartCar, "Smart car", VehicleClass.Car, 2.7f, 1.7f, 1.6f, 950f, 80f, 115f, 2.0f, 2.5f, 7.0f, 0.2f, 2.5f, LanePreference.None, 2, 2.0f, 1.4f, 150f, 0.28f, 0.6f, 0.8f, Pastel),
-            Make(VehicleArchetypeId.CompactCar, "Compact", VehicleClass.Car, 4.1f, 1.8f, 1.5f, 1250f, 90f, 130f, 2.5f, 2.5f, 7.5f, 0.4f, 2.5f, LanePreference.None, 2, 2.0f, 1.0f, 150f, 0.31f, 0.8f, 2.2f, Neutral),
-            Make(VehicleArchetypeId.Sedan, "Sedan", VehicleClass.Car, 4.8f, 1.85f, 1.45f, 1550f, 95f, 135f, 2.6f, 2.5f, 7.5f, 0.4f, 2.5f, LanePreference.None, 2, 2.0f, 1.0f, 150f, 0.32f, 0.9f, 2.6f, Neutral),
-            Make(VehicleArchetypeId.SportsCar, "Sports car", VehicleClass.Car, 4.5f, 1.9f, 1.3f, 1450f, 110f, 170f, 4.5f, 3.0f, 8.5f, 0.8f, 2.0f, LanePreference.Left, 2, 1.4f, 1.2f, 150f, 0.33f, 0.8f, 0.6f, Sporty),
-            Make(VehicleArchetypeId.SUV, "SUV", VehicleClass.Car, 4.9f, 2.0f, 1.8f, 2200f, 90f, 125f, 2.2f, 2.3f, 6.5f, 0.4f, 2.8f, LanePreference.None, 2, 2.0f, 0.9f, 150f, 0.36f, 1.1f, 1.8f, Neutral),
-            Make(VehicleArchetypeId.Pickup, "Pickup", VehicleClass.Car, 5.6f, 2.0f, 1.9f, 2400f, 85f, 120f, 2.0f, 2.2f, 6.0f, 0.3f, 3.0f, LanePreference.Right, 2, 2.2f, 0.9f, 180f, 0.38f, 1.2f, 1.0f, Utility),
-            Make(VehicleArchetypeId.BoxTruck, "Box truck", VehicleClass.Truck, 7.5f, 2.4f, 3.3f, 5500f, 80f, 100f, 1.2f, 1.8f, 5.0f, 0.15f, 3.5f, LanePreference.Right, 3, 2.6f, 0.6f, 250f, 0.45f, 1.8f, 0.7f, Utility),
-            Make(VehicleArchetypeId.SemiTruck, "Semi", VehicleClass.Truck, 18.0f, 2.55f, 4.0f, 18000f, 80f, 95f, 0.8f, 1.5f, 4.0f, 0.05f, 3.5f, LanePreference.Right, 3, 2.6f, 0.4f, 300f, 0.5f, 2.5f, 0.4f, Utility),
+            Make(VehicleArchetypeId.Motorcycle, "Motorcycle", VehicleClass.Bike, 2.1f, 0.8f, 1.2f, 220f, 100f, 160f, 4.0f, 3.0f, 8.0f, 0.75f, 1.8f, LanePreference.None, 2, 1.6f, 1.3f, 180f, 0.31f, 0.3f, 0.7f, Bike),
+            Make(VehicleArchetypeId.SmartCar, "Smart car", VehicleClass.Car, 2.7f, 1.7f, 1.6f, 950f, 80f, 115f, 2.0f, 2.5f, 7.0f, 0.2f, 2.5f, LanePreference.None, 2, 2.0f, 1.4f, 200f, 0.28f, 0.6f, 0.8f, Pastel),
+            Make(VehicleArchetypeId.CompactCar, "Compact", VehicleClass.Car, 4.1f, 1.8f, 1.5f, 1250f, 90f, 130f, 2.5f, 2.5f, 7.5f, 0.4f, 2.5f, LanePreference.None, 2, 2.0f, 1.0f, 220f, 0.31f, 0.8f, 2.2f, Neutral),
+            Make(VehicleArchetypeId.Sedan, "Sedan", VehicleClass.Car, 4.8f, 1.85f, 1.45f, 1550f, 95f, 135f, 2.6f, 2.5f, 7.5f, 0.4f, 2.5f, LanePreference.None, 2, 2.0f, 1.0f, 220f, 0.32f, 0.9f, 2.6f, Neutral),
+            Make(VehicleArchetypeId.SportsCar, "Sports car", VehicleClass.Car, 4.5f, 1.9f, 1.3f, 1450f, 110f, 170f, 4.5f, 3.0f, 8.5f, 0.8f, 2.0f, LanePreference.Left, 2, 1.4f, 1.2f, 180f, 0.33f, 0.8f, 0.6f, Sporty),
+            Make(VehicleArchetypeId.SUV, "SUV", VehicleClass.Car, 4.9f, 2.0f, 1.8f, 2200f, 90f, 125f, 2.2f, 2.3f, 6.5f, 0.4f, 2.8f, LanePreference.None, 2, 2.0f, 0.9f, 230f, 0.36f, 1.1f, 1.8f, Neutral),
+            Make(VehicleArchetypeId.Pickup, "Pickup", VehicleClass.Car, 5.6f, 2.0f, 1.9f, 2400f, 85f, 120f, 2.0f, 2.2f, 6.0f, 0.3f, 3.0f, LanePreference.Right, 2, 2.2f, 0.9f, 250f, 0.38f, 1.2f, 1.0f, Utility),
+            Make(VehicleArchetypeId.BoxTruck, "Box truck", VehicleClass.Truck, 7.5f, 2.4f, 3.3f, 5500f, 80f, 100f, 1.2f, 1.8f, 5.0f, 0.15f, 3.5f, LanePreference.Right, 3, 2.6f, 0.6f, 300f, 0.45f, 1.8f, 0.7f, Utility),
+            Make(VehicleArchetypeId.SemiTruck, "Semi", VehicleClass.Truck, 18.0f, 2.55f, 4.0f, 18000f, 80f, 95f, 0.8f, 1.5f, 4.0f, 0.05f, 3.5f, LanePreference.Right, 3, 2.6f, 0.4f, 350f, 0.5f, 2.5f, 0.4f, Utility),
         };
 
         static VehicleArchetype Make(VehicleArchetypeId id, string name, VehicleClass cls, float l, float w, float h, float mass, float minKmh, float maxKmh,

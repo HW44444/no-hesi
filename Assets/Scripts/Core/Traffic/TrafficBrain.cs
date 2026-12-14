@@ -65,6 +65,10 @@ namespace NoHesi.Core.Traffic
         public bool IsMovingLaterally;
         /// <summary>True while signalling before a lane change / merge.</summary>
         public bool IsSignalling;
+        /// <summary>True while a merger signals: the vehicle behind in the target lane treats it as its leader (zip courtesy).</summary>
+        public bool ClaimsTargetLane;
+        /// <summary>−1 / +1 while a Drift mistake moves the vehicle toward the left / right neighbour lane (it occupies that lane too); 0 otherwise.</summary>
+        public int DriftDirection;
     }
 
     /// <summary>Tunables of the brain. Plain fields; the Runtime mirrors them in the Inspector.</summary>
@@ -102,6 +106,10 @@ namespace NoHesi.Core.Traffic
         public float MergeSlowdownFactor = 0.5f;
         /// <summary>Within this distance of the taper the merge is forced (the lane is physically ending).</summary>
         public float MergeForceDistanceM = 15f;
+        /// <summary>A lane drop whose taper start is further behind than this has been passed and is ignored.</summary>
+        public float LaneDropPassedM = 35f;
+        /// <summary>While waiting to merge, match the target lane's leader when it is within this distance.</summary>
+        public float MergeMatchLeaderWithinM = 80f;
         /// <summary>Hazard lights when a waiting merger has slowed below this speed.</summary>
         public float HazardSpeedMs = 3f;
         /// <summary>Desired speed factor when a neighbour signals into the lane ahead (design: ease off 10 %).</summary>
@@ -115,6 +123,8 @@ namespace NoHesi.Core.Traffic
         /// <summary>Drift mistake: ramp in, hold, ramp out (seconds) at DriftLaneFraction of a lane width.</summary>
         public float DriftRampS = 0.5f, DriftHoldS = 1.0f;
         public float DriftLaneFraction = 0.5f;
+        /// <summary>A drift only goes toward a neighbouring lane whose nearest vehicles are at least this far away (bumper to bumper).</summary>
+        public float DriftClearGapM = 8f;
         public float SuddenSlowS = 3.0f;
         public float SuddenSlowFactor = 0.7f;
         public float LateSignalTimeS = 0.3f;
@@ -151,7 +161,6 @@ namespace NoHesi.Core.Traffic
         MistakeKind mistake;
         float mistakeTimer, mistakeDuration, mistakeCooldown;
         float driftSign;
-        TrafficState stateBeforeMistake;
         int mistakeCount;
         bool mistakeStartedThisStep;
 
@@ -177,7 +186,6 @@ namespace NoHesi.Core.Traffic
             evalTimer = rng.Range(0f, s.OvertakeEvalIntervalS);   // stagger evaluations across vehicles
             signalShown = true;
             mistake = MistakeKind.None; mistakeTimer = 0f; mistakeDuration = 0f; mistakeCooldown = 0f; driftSign = 1f;
-            stateBeforeMistake = TrafficState.Cruise;
             mistakeCount = 0; mistakeStartedThisStep = false;
             last = default;
             last.Lane = this.lane; last.TargetLane = targetLane;
@@ -246,13 +254,13 @@ namespace NoHesi.Core.Traffic
 
             // ---- lane drop awareness
             float lookahead = MathUtil.Max(archetype.MergeLookaheadM, s.MergeForceDistanceM + 1f);
-            bool dropKnown = !float.IsInfinity(inp.LaneDropDistanceM) && inp.LaneDropDistanceM < lookahead && laneCount > 1;
+            bool dropKnown = !float.IsInfinity(inp.LaneDropDistanceM) && inp.LaneDropDistanceM < lookahead && inp.LaneDropDistanceM > -s.LaneDropPassedM && laneCount > 1;
             int endingLane = inp.LaneDropsOnLeft ? 0 : laneCount - 1;
             bool myLaneEnds = dropKnown && lane == endingLane && !(IsMovingLaterally && targetLane != endingLane);
             float urgency = dropKnown ? MathUtil.Clamp01(1f - inp.LaneDropDistanceM / lookahead) : 0f;
 
             // ---- mistakes
-            TickMistake(dt, in inp, v, headway, d);
+            TickMistake(dt, in inp, v, dropKnown ? endingLane : -1, d);
 
             // ---- desired speed
             float desired = cruiseSpeed;
@@ -280,6 +288,8 @@ namespace NoHesi.Core.Traffic
                         else
                         {
                             bool force = inp.LaneDropDistanceM <= s.MergeForceDistanceM;
+                            // Match the surviving lane's flow so the relative speed stays small, and slow down progressively when nobody lets us in.
+                            if (!float.IsInfinity(target.GapAhead) && target.GapAhead < s.MergeMatchLeaderWithinM) desired = MathUtil.Min(desired, MathUtil.Max(1f, target.AheadSpeed));
                             if (!acceptable) desired = MathUtil.Min(desired, cruiseSpeed * MathUtil.Lerp(1f, s.MergeSlowdownFactor, urgency));
                             if (signalTimer >= signalRequired && (acceptable || force)) { phase = Phase.Moving; blend = 0f; }
                         }
@@ -359,7 +369,9 @@ namespace NoHesi.Core.Traffic
                 State = mistake != MistakeKind.None ? TrafficState.Mistake : (IsChangingLane ? state : FollowOrCruise(in inp, v, headway)),
                 Mistake = mistake,
                 IsMovingLaterally = IsMovingLaterally,
-                IsSignalling = phase == Phase.Signalling
+                IsSignalling = phase == Phase.Signalling,
+                ClaimsTargetLane = state == TrafficState.Merging && phase == Phase.Signalling,
+                DriftDirection = mistake == MistakeKind.Drift ? (driftSign < 0f ? -1 : 1) : 0
             };
             if (!IsChangingLane && mistake == MistakeKind.None) state = last.State;
             return last;
@@ -463,7 +475,7 @@ namespace NoHesi.Core.Traffic
 
         float MistakeRatePerMinute(float d) => MathUtil.Lerp(s.MistakeRateAtMin, s.MistakeRateAtMax, d * d) * archetype.MistakeProbabilityScale;
 
-        void TickMistake(float dt, in BrainInputs inp, float v, float headway, float d)
+        void TickMistake(float dt, in BrainInputs inp, float v, int endingLane, float d)
         {
             if (mistake != MistakeKind.None)
             {
@@ -472,17 +484,16 @@ namespace NoHesi.Core.Traffic
                 {
                     mistake = MistakeKind.None;
                     mistakeCooldown = s.MistakeCooldownS;
-                    if (!IsChangingLane) state = stateBeforeMistake;
                 }
                 return;
             }
             if (mistakeCooldown > 0f) { mistakeCooldown -= dt; return; }
             float p = MistakeRatePerMinute(d) / 60f * dt;
             if (!rng.Chance(p)) return;
-            StartMistake(in inp, v, headway);
+            StartMistake(in inp, v, endingLane);
         }
 
-        void StartMistake(in BrainInputs inp, float v, float headway)
+        void StartMistake(in BrainInputs inp, float v, int endingLane)
         {
             float roll = rng.NextFloat();
             MistakeKind kind;
@@ -494,14 +505,22 @@ namespace NoHesi.Core.Traffic
 
             bool hasLeader = !float.IsInfinity(inp.GapAhead) && inp.GapAhead < 80f;
             if (kind == MistakeKind.BrakeCheck && !hasLeader && v < 3f) kind = MistakeKind.SuddenSlow;
-            if (kind == MistakeKind.Drift && IsChangingLane) kind = hasLeader ? MistakeKind.BrakeCheck : MistakeKind.SuddenSlow;
+            if (kind == MistakeKind.Drift)
+            {
+                // Drift toward a neighbouring lane that exists and is clear beside us; otherwise make a different mistake.
+                bool leftClear = lane > 0 && inp.Left.Exists && inp.Left.GapAhead > s.DriftClearGapM && inp.Left.GapBehind > s.DriftClearGapM;
+                bool rightClear = lane < laneCount - 1 && inp.Right.Exists && inp.Right.GapAhead > s.DriftClearGapM && inp.Right.GapBehind > s.DriftClearGapM;
+                if (IsChangingLane || (!leftClear && !rightClear)) kind = hasLeader ? MistakeKind.BrakeCheck : MistakeKind.SuddenSlow;
+                else if (leftClear && rightClear) driftSign = rng.NextFloat() < 0.5f ? -1f : 1f;
+                else driftSign = leftClear ? -1f : 1f;
+            }
             if (kind == MistakeKind.LateSignal || kind == MistakeKind.Unsignalled)
             {
                 int to = -1;
-                if (!IsChangingLane && laneCount >= 2)
+                if (!IsChangingLane && laneCount >= 2 && laneCount >= archetype.MinLanesForVoluntaryChange)
                 {
-                    bool leftOk = lane > 0 && inp.Left.Exists && inp.Left.GapAhead > s.JamDistanceM && inp.Left.GapBehind > s.JamDistanceM;
-                    bool rightOk = lane < laneCount - 1 && inp.Right.Exists && inp.Right.GapAhead > s.JamDistanceM && inp.Right.GapBehind > s.JamDistanceM;
+                    bool leftOk = lane > 0 && lane - 1 != endingLane && inp.Left.Exists && inp.Left.GapAhead > s.JamDistanceM && inp.Left.GapBehind > s.JamDistanceM;
+                    bool rightOk = lane < laneCount - 1 && lane + 1 != endingLane && inp.Right.Exists && inp.Right.GapAhead > s.JamDistanceM && inp.Right.GapBehind > s.JamDistanceM;
                     if (leftOk && rightOk) to = rng.NextFloat() < 0.5f ? lane - 1 : lane + 1;
                     else if (leftOk) to = lane - 1;
                     else if (rightOk) to = lane + 1;
@@ -510,7 +529,6 @@ namespace NoHesi.Core.Traffic
                 else BeginChange(to, TrafficState.ChangingLane, kind == MistakeKind.LateSignal ? s.LateSignalTimeS : 0f, kind == MistakeKind.LateSignal);
             }
 
-            stateBeforeMistake = state;
             mistake = kind;
             mistakeTimer = 0f;
             mistakeCount++;
@@ -518,13 +536,7 @@ namespace NoHesi.Core.Traffic
             switch (kind)
             {
                 case MistakeKind.BrakeCheck: mistakeDuration = s.BrakeCheckS; break;
-                case MistakeKind.Drift:
-                    mistakeDuration = s.DriftRampS * 2f + s.DriftHoldS;
-                    // Drift toward a neighbouring lane that exists; on a single lane drift right (shoulder side).
-                    if (lane <= 0) driftSign = 1f;
-                    else if (lane >= laneCount - 1) driftSign = -1f;
-                    else driftSign = rng.NextFloat() < 0.5f ? -1f : 1f;
-                    break;
+                case MistakeKind.Drift: mistakeDuration = s.DriftRampS * 2f + s.DriftHoldS; break;
                 case MistakeKind.SuddenSlow: mistakeDuration = s.SuddenSlowS; break;
                 case MistakeKind.LateSignal: mistakeDuration = s.LateSignalTimeS + archetype.LaneChangeDurationS; break;
                 default: mistakeDuration = archetype.LaneChangeDurationS; break;

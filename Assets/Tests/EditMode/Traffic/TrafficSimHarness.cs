@@ -61,7 +61,7 @@ namespace NoHesi.Tests.Traffic
                 Registry.Add(new LaneEntry
                 {
                     Id = v.Id, Lane = v.Brain.Lane, TargetLane = v.Brain.TargetLane, MovingLaterally = v.Brain.IsMovingLaterally,
-                    Signalling = v.Brain.IsSignalling, Distance = v.Distance, Speed = v.Speed, Length = v.Archetype.LengthM
+                    Signalling = v.Brain.IsSignalling, ClaimsTargetLane = v.Out.ClaimsTargetLane, DriftDirection = v.Out.DriftDirection, Distance = v.Distance, Speed = v.Speed, Length = v.Archetype.LengthM
                 });
             }
             Registry.Build();
@@ -69,7 +69,6 @@ namespace NoHesi.Tests.Traffic
             {
                 var v = Vehicles[i];
                 int laneCount = LaneCountAt(v.Distance);
-                if (laneCount != v.Brain.LaneCount) v.Brain.ShiftLanes(DropOnLeft && laneCount < v.Brain.LaneCount ? -1 : 0, laneCount);
                 var own = Registry.QueryOwnLane(i);
                 var inp = new BrainInputs
                 {
@@ -80,7 +79,7 @@ namespace NoHesi.Tests.Traffic
                     Right = v.Brain.Lane < laneCount - 1 ? Registry.Query(i, v.Brain.Lane + 1) : LaneGaps.Missing,
                     LaneCount = laneCount,
                     LaneWidthM = LaneWidth,
-                    LaneDropDistanceM = v.Distance < DropTaperStart + 60f ? DropTaperStart - v.Distance : float.PositiveInfinity,
+                    LaneDropDistanceM = v.Distance < DropMidpoint ? DropTaperStart - v.Distance : float.PositiveInfinity,
                     LaneDropsOnLeft = DropOnLeft,
                     NeighbourSignallingIn = Registry.SignallingInto(i, v.Brain.Lane, 10f, 60f),
                     Difficulty01 = Difficulty
@@ -93,12 +92,20 @@ namespace NoHesi.Tests.Traffic
                 float a = v.HoldSpeed ? v.ScriptedAccel : v.Out.Acceleration;
                 v.Speed = MathUtil.Max(0f, v.Speed + a * dt);
                 v.Distance += v.Speed * dt;
+                // The road's integer lane count switches at the taper midpoint: shift indices as the runtime does.
+                int lanesNow = LaneCountAt(v.Distance);
+                if (lanesNow != v.Brain.LaneCount) v.Brain.ShiftLanes(DropOnLeft && lanesNow < v.Brain.LaneCount ? -1 : 0, lanesNow);
             }
             Time += dt;
         }
 
-        /// <summary>Lateral position in lane widths (0 = centre of lane 0), including blend and drift.</summary>
-        public float LateralLanes(Vehicle v) => MathUtil.Lerp(v.Brain.Lane, v.Brain.TargetLane, v.Out.LateralBlend) + v.Out.LateralDriftM / LaneWidth;
+        /// <summary>Physical lateral position in lane widths of the pre-drop frame (0 = centre of lane 0), including blend and drift.</summary>
+        public float LateralLanes(Vehicle v)
+        {
+            float l = MathUtil.Lerp(v.Brain.Lane, v.Brain.TargetLane, v.Out.LateralBlend) + v.Out.LateralDriftM / LaneWidth;
+            if (DropOnLeft && v.Distance >= DropMidpoint) l += LanesBefore - LanesAfter;   // indices shifted down after a left drop
+            return l;
+        }
 
         /// <summary>Smallest bumper-to-bumper gap between any two vehicles whose lateral separation is under one lane width.</summary>
         public float MinSameLaneGap(out int idA, out int idB)

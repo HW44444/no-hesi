@@ -1,0 +1,281 @@
+namespace NoHesi.Core
+{
+    /// <summary>
+    /// Describes (never produces) the wheelie: where the combined centre of mass sits relative to the rear
+    /// contact patch for a given rider position, the pitch angle at which it is vertically above the patch
+    /// (the balance point), and the moments that act about the patch at any pitch. The HUD indicator,
+    /// the assist, the loop-out detector and the scoring all reason with this model; the Rigidbody does
+    /// the real work.
+    ///
+    /// Frame: pivot P = rear contact patch. In the bike's own frame the CoM is 'a' metres ahead of P and
+    /// 'h' metres above it. With the bike rotated nose-up by theta about P:
+    ///   x(theta) = a·cos(theta) − h·sin(theta) = d·sin(theta_b − theta)   (forward distance of the CoM from P)
+    ///   y(theta) = a·sin(theta) + h·cos(theta) = d·cos(theta_b − theta)   (height of the CoM above P)
+    /// with d = sqrt(a² + h²) and the balance angle tan(theta_b) = a / h.
+    /// Moments (positive nose-up):
+    ///   gravity    −m·g·x(theta)                     restoring below theta_b, tipping beyond it
+    ///   drive      +F_drive·y(theta)                  the rear tyre pushes the pivot forward, below the CoM
+    ///   rear brake −F_rb·y(theta)                     the tyre pulls the pivot back; F_rb capped by brake and grip
+    ///   aero       +D·c_aero·cos(theta)               drag acting c_aero above the CoM
+    ///   damping    −c·thetaDot                        the Rigidbody's angular drag
+    /// All units SI; angles in the public API are degrees.
+    /// </summary>
+    public sealed class BalancePointModel
+    {
+        public struct Settings
+        {
+            /// <summary>Multiplier on the rider's fore/aft and height range (on top of spec.wheelieEase).</summary>
+            public float RiderRangeScale;
+            /// <summary>Extra nose-up moment at full throttle per unit of (wheelieEase − 1), as a fraction of m·g·a0. Fades out with pitch so it only helps (or hinders) the initial lift.</summary>
+            public float LiftBiasFraction;
+            /// <summary>Pitch (deg) at which the lift bias has faded to zero.</summary>
+            public float LiftBiasFadeAngleDeg;
+            /// <summary>Pitch inertia about the CoM for a 275 kg bike+rider (kg·m²), scaled by the spec's total mass. Matches the builder's rigidbody inertia.</summary>
+            public float PitchInertiaPer275Kg;
+            /// <summary>Pitch damping moment per rad/s (Nm·s). The Rigidbody's angular drag is 0.05/s × inertia.</summary>
+            public float PitchDampingNmPerRadS;
+            /// <summary>Air density (kg/m³) for the aerodynamic moment.</summary>
+            public float AirDensity;
+            /// <summary>Height of the aerodynamic centre above the CoM along the bike's up axis (m).</summary>
+            public float AeroCentreAboveComM;
+            /// <summary>Gameplay scale on the described rear-brake moment (1 = physical).</summary>
+            public float RearBrakeAuthority;
+            /// <summary>A wheelie is still recoverable while pitch is below balance + this (deg)...</summary>
+            public float RecoverableMarginDeg;
+            /// <summary>...and the nose-up pitch rate is below this (deg/s).</summary>
+            public float RecoverableRateLimitDegS;
+            /// <summary>Loop-out when pitch exceeds balance + this (deg).</summary>
+            public float LoopOutOffsetDeg;
+            /// <summary>Loop-out also when pitch exceeds balance + this (deg) while the nose-up rate exceeds LoopOutRateDegS.</summary>
+            public float LoopOutRateMarginDeg;
+            public float LoopOutRateDegS;
+            /// <summary>Absolute pitch (deg) that is always a loop-out regardless of the balance point.</summary>
+            public float LoopOutHardAngleDeg;
+            /// <summary>Lower clamp on the CoM distance ahead of the rear contact patch (m).</summary>
+            public float MinCgFromRearM;
+            /// <summary>Lower clamp on the CoM height above the contact patch (m).</summary>
+            public float MinCgHeightM;
+
+            public static Settings Default => new Settings
+            {
+                RiderRangeScale = 1f,
+                LiftBiasFraction = 0.35f,
+                LiftBiasFadeAngleDeg = 10f,
+                PitchInertiaPer275Kg = 60f,
+                PitchDampingNmPerRadS = 3f,
+                AirDensity = 1.2f,
+                AeroCentreAboveComM = 0.1f,
+                RearBrakeAuthority = 1f,
+                RecoverableMarginDeg = 8f,
+                RecoverableRateLimitDegS = 60f,
+                LoopOutOffsetDeg = 18f,
+                LoopOutRateMarginDeg = 8f,
+                LoopOutRateDegS = 60f,
+                LoopOutHardAngleDeg = 75f,
+                MinCgFromRearM = 0.1f,
+                MinCgHeightM = 0.2f,
+            };
+        }
+
+        readonly BikeSpec spec;
+        Settings cfg;
+
+        public BalancePointModel(BikeSpec spec) : this(spec, Settings.Default) { }
+        public BalancePointModel(BikeSpec spec, Settings settings)
+        {
+            this.spec = spec ?? new BikeSpec();
+            cfg = settings;
+        }
+
+        public Settings Config { get => cfg; set => cfg = value; }
+        public BikeSpec Spec => spec;
+
+        // ------------------------------------------------------------------ geometry
+
+        public float MassKg => MathUtil.Max(1f, spec.TotalMassKg);
+        public float WeightN => MassKg * MathUtil.Gravity;
+        /// <summary>spec.wheelieEase, floored so a zero in data cannot remove the rider's range.</summary>
+        public float Ease => MathUtil.Max(0.1f, spec.wheelieEase);
+        /// <summary>Neutral CoM distance ahead of the rear contact patch (m).</summary>
+        public float NeutralCgFromRearM => MathUtil.Clamp01(spec.cgRearFraction) * MathUtil.Max(0.5f, spec.wheelbaseM);
+        /// <summary>Neutral CoM height above the ground (m).</summary>
+        public float NeutralCgHeightM => MathUtil.Max(cfg.MinCgHeightM, spec.cgHeightM);
+        /// <summary>m·g·h for the neutral geometry: the natural unit for pitch moments.</summary>
+        public float MghNm => WeightN * NeutralCgHeightM;
+        /// <summary>Full fore/aft rider travel from neutral (m), after the ease and range scaling.</summary>
+        public float RiderShiftRangeM => MathUtil.Max(0f, spec.riderWeightShiftM) * Ease * MathUtil.Max(0f, cfg.RiderRangeScale);
+        /// <summary>How far the rider can lower the CoM when fully back (m), after the ease and range scaling.</summary>
+        public float RiderShiftHeightRangeM => MathUtil.Max(0f, spec.riderWeightShiftHeightM) * Ease * MathUtil.Max(0f, cfg.RiderRangeScale);
+
+        /// <summary>CoM displacement commanded by a rider-weight input (−1 back .. +1 forward): forward (+z) and
+        /// down (−y, only when leaning back and tucking). This is the offset handed to MotorcycleController.ApplyRiderOffset.</summary>
+        public void RiderOffset(float riderWeight, out float offsetY, out float offsetZ)
+        {
+            riderWeight = MathUtil.Clamp(riderWeight, -1f, 1f);
+            offsetZ = RiderShiftRangeM * riderWeight;
+            offsetY = -RiderShiftHeightRangeM * MathUtil.Clamp01(-riderWeight);
+        }
+
+        /// <summary>CoM distance ahead of the rear contact patch for a rider position (m), clamped to the wheelbase.</summary>
+        public float CgFromRearM(float riderWeight)
+        {
+            RiderOffset(riderWeight, out _, out float z);
+            float wb = MathUtil.Max(0.5f, spec.wheelbaseM);
+            return MathUtil.Clamp(NeutralCgFromRearM + z, MathUtil.Max(0.01f, cfg.MinCgFromRearM), 0.95f * wb);
+        }
+
+        /// <summary>CoM height above the contact patch for a rider position (m).</summary>
+        public float CgHeightM(float riderWeight)
+        {
+            RiderOffset(riderWeight, out float y, out _);
+            return MathUtil.Max(cfg.MinCgHeightM, spec.cgHeightM + y);
+        }
+
+        /// <summary>Straight-line distance from the contact patch to the CoM (m).</summary>
+        public float ComDistanceM(float riderWeight)
+        {
+            float a = CgFromRearM(riderWeight), h = CgHeightM(riderWeight);
+            return MathUtil.Sqrt(a * a + h * h);
+        }
+
+        /// <summary>The pitch at which the CoM is vertically above the rear contact patch: atan2(a, h).</summary>
+        public static float BalanceAngleFromGeometryDeg(float cgFromRearM, float cgHeightM)
+            => MathUtil.Atan2(MathUtil.Max(0f, cgFromRearM), MathUtil.Max(1e-3f, cgHeightM)) * MathUtil.Rad2Deg;
+
+        public float BalanceAngleRad(float riderWeight) => MathUtil.Atan2(CgFromRearM(riderWeight), CgHeightM(riderWeight));
+        public float BalanceAngleDeg(float riderWeight) => BalanceAngleRad(riderWeight) * MathUtil.Rad2Deg;
+
+        /// <summary>Balance angle minus pitch; negative once the CoM is behind the contact patch.</summary>
+        public float MarginDeg(float pitchDeg, float riderWeight) => BalanceAngleDeg(riderWeight) - pitchDeg;
+
+        /// <summary>Forward distance of the CoM from the pivot at a pitch (m): d·sin(theta_b − theta).</summary>
+        public float HorizontalOffsetM(float pitchDeg, float riderWeight)
+        {
+            float t = pitchDeg * MathUtil.Deg2Rad;
+            return CgFromRearM(riderWeight) * MathUtil.Cos(t) - CgHeightM(riderWeight) * MathUtil.Sin(t);
+        }
+
+        /// <summary>Height of the CoM above the pivot at a pitch (m): d·cos(theta_b − theta).</summary>
+        public float HeightAbovePivotM(float pitchDeg, float riderWeight)
+        {
+            float t = pitchDeg * MathUtil.Deg2Rad;
+            return CgFromRearM(riderWeight) * MathUtil.Sin(t) + CgHeightM(riderWeight) * MathUtil.Cos(t);
+        }
+
+        /// <summary>Forward acceleration (m/s²) at which the front wheel unloads completely: g·a/h.</summary>
+        public float LiftAccelMs2(float riderWeight) => MathUtil.Gravity * CgFromRearM(riderWeight) / CgHeightM(riderWeight);
+        public float LiftAccelG(float riderWeight) => CgFromRearM(riderWeight) / CgHeightM(riderWeight);
+        /// <summary>Rear-tyre force (N) needed to unload the front wheel: m·g·a/h.</summary>
+        public float LiftForceN(float riderWeight) => MassKg * LiftAccelMs2(riderWeight);
+
+        /// <summary>Pitch inertia about the contact patch: I_cm + m·d² (kg·m²).</summary>
+        public float PitchInertiaAboutPivot(float riderWeight)
+        {
+            float d = ComDistanceM(riderWeight);
+            float icm = MathUtil.Max(1f, cfg.PitchInertiaPer275Kg) * MassKg / 275f;
+            return icm + MassKg * d * d;
+        }
+
+        /// <summary>The most longitudinal force the rear tyre can transmit with the whole weight on it (N).</summary>
+        public float MaxTractionForceN => MathUtil.Max(0.1f, spec.tireGripDry) * WeightN;
+        /// <summary>Rear-brake force at the contact patch (N) that the brake can produce, limited by grip.</summary>
+        public float MaxRearBrakeForceN => MathUtil.Min(MathUtil.Max(0f, spec.rearBrakeTorqueNm) / MathUtil.Max(0.05f, spec.wheelRadiusM), MaxTractionForceN);
+        /// <summary>Largest nose-down brake moment at a pitch (Nm, positive magnitude).</summary>
+        public float MaxRearBrakeMomentNm(float pitchDeg, float riderWeight)
+            => MaxRearBrakeForceN * MathUtil.Max(0f, HeightAbovePivotM(pitchDeg, riderWeight)) * MathUtil.Max(0f, cfg.RearBrakeAuthority);
+
+        // ------------------------------------------------------------------ moments (positive nose-up)
+
+        public float GravityMomentNm(float pitchDeg, float riderWeight) => -WeightN * HorizontalOffsetM(pitchDeg, riderWeight);
+
+        public float DriveMomentNm(float pitchDeg, float driveForceN, float riderWeight)
+            => MathUtil.Max(0f, driveForceN) * HeightAbovePivotM(pitchDeg, riderWeight);
+
+        public float RearBrakeMomentNm(float pitchDeg, float rearBrakeForceN, float riderWeight)
+        {
+            float f = MathUtil.Clamp(rearBrakeForceN, 0f, MaxRearBrakeForceN);
+            return -f * MathUtil.Max(0f, HeightAbovePivotM(pitchDeg, riderWeight)) * MathUtil.Max(0f, cfg.RearBrakeAuthority);
+        }
+
+        public float DragForceN(float speedMs, float riderWeight)
+        {
+            float cda = MathUtil.Lerp(spec.dragCdAUpright, spec.dragCdA, MathUtil.Clamp01(-riderWeight));
+            return 0.5f * MathUtil.Max(0f, cfg.AirDensity) * MathUtil.Max(0f, cda) * speedMs * speedMs;
+        }
+
+        /// <summary>Drag acting above the CoM lifts the nose; the lever shortens as the bike pitches up.</summary>
+        public float AeroMomentNm(float pitchDeg, float speedMs, float riderWeight)
+            => DragForceN(speedMs, riderWeight) * cfg.AeroCentreAboveComM * MathUtil.Cos(pitchDeg * MathUtil.Deg2Rad);
+
+        public float DampingMomentNm(float pitchRateDegS) => -MathUtil.Max(0f, cfg.PitchDampingNmPerRadS) * pitchRateDegS * MathUtil.Deg2Rad;
+
+        /// <summary>Sum of every moment about the rear contact patch (Nm, positive nose-up).</summary>
+        public float NetMomentNm(float pitchDeg, float pitchRateDegS, float driveForceN, float rearBrakeForceN, float speedMs, float riderWeight)
+            => GravityMomentNm(pitchDeg, riderWeight)
+             + DriveMomentNm(pitchDeg, driveForceN, riderWeight)
+             + RearBrakeMomentNm(pitchDeg, rearBrakeForceN, riderWeight)
+             + AeroMomentNm(pitchDeg, speedMs, riderWeight)
+             + DampingMomentNm(pitchRateDegS);
+
+        /// <summary>Pitch acceleration (deg/s²) from the net moment and the inertia about the pivot.</summary>
+        public float PitchAccelDegS2(float pitchDeg, float pitchRateDegS, float driveForceN, float rearBrakeForceN, float speedMs, float riderWeight)
+            => NetMomentNm(pitchDeg, pitchRateDegS, driveForceN, rearBrakeForceN, speedMs, riderWeight) / PitchInertiaAboutPivot(riderWeight) * MathUtil.Rad2Deg;
+
+        /// <summary>Rear-tyre force (N) that holds the bike steady at a pitch: (m·g·x − M_aero)/y. Negative when gravity
+        /// alone tips the nose up (past the balance point), i.e. the rider needs brake, not throttle.</summary>
+        public float RequiredDriveForceToHold(float pitchDeg, float riderWeight, float speedMs = 0f)
+        {
+            float y = MathUtil.Max(0.05f, HeightAbovePivotM(pitchDeg, riderWeight));
+            return (WeightN * HorizontalOffsetM(pitchDeg, riderWeight) - AeroMomentNm(pitchDeg, speedMs, riderWeight)) / y;
+        }
+
+        /// <summary>Required drive force as a fraction of what the rear tyre can transmit (1 = at the grip limit).</summary>
+        public float RequiredDriveFractionOfTraction(float pitchDeg, float riderWeight, float speedMs = 0f)
+            => RequiredDriveForceToHold(pitchDeg, riderWeight, speedMs) / MaxTractionForceN;
+
+        // ------------------------------------------------------------------ stability
+
+        public float LoopOutAngleDeg(float riderWeight)
+            => MathUtil.Min(BalanceAngleDeg(riderWeight) + cfg.LoopOutOffsetDeg, cfg.LoopOutHardAngleDeg);
+
+        /// <summary>True while the bike can still be brought back with the rear brake: pitch below balance + margin and
+        /// the nose-up rate below the limit.</summary>
+        public bool IsRecoverable(float pitchDeg, float pitchRateDegS, float riderWeight)
+        {
+            float balance = BalanceAngleDeg(riderWeight);
+            return pitchDeg < balance + cfg.RecoverableMarginDeg && pitchRateDegS < cfg.RecoverableRateLimitDegS;
+        }
+
+        /// <summary>Loop-out: pitch past balance + LoopOutOffsetDeg, past the hard angle, or past balance + LoopOutRateMarginDeg
+        /// while still rotating nose-up faster than LoopOutRateDegS.</summary>
+        public bool IsLoopOut(float pitchDeg, float pitchRateDegS, float riderWeight)
+        {
+            float balance = BalanceAngleDeg(riderWeight);
+            if (pitchDeg > cfg.LoopOutHardAngleDeg) return true;
+            if (pitchDeg > balance + cfg.LoopOutOffsetDeg) return true;
+            return pitchDeg > balance + cfg.LoopOutRateMarginDeg && pitchRateDegS > cfg.LoopOutRateDegS;
+        }
+
+        /// <summary>Nose-up moment (Nm) that makes a bike with wheelieEase above 1 lift more readily (and one below 1 less):
+        /// (ease − 1)·LiftBiasFraction·m·g·a0·throttle, fading to zero by LiftBiasFadeAngleDeg so it can never hold a wheelie.</summary>
+        public float LiftBiasMomentNm(float throttle, float pitchDeg)
+        {
+            float bias = Ease - 1f;
+            if (MathUtil.Abs(bias) < 1e-4f) return 0f;
+            float fade = 1f - MathUtil.Clamp01(pitchDeg / MathUtil.Max(0.5f, cfg.LiftBiasFadeAngleDeg));
+            return bias * MathUtil.Max(0f, cfg.LiftBiasFraction) * WeightN * NeutralCgFromRearM * MathUtil.Clamp01(throttle) * fade;
+        }
+
+        // ------------------------------------------------------------------ integration (tests, estimates)
+
+        /// <summary>Advances the single-degree-of-freedom moment equation one step (semi-implicit Euler). Used by the
+        /// EditMode tests to check the directions of every term and by estimators; the game uses the Rigidbody.</summary>
+        public void Step(ref float pitchDeg, ref float pitchRateDegS, float driveForceN, float rearBrakeForceN, float speedMs, float riderWeight, float dt)
+        {
+            if (dt <= 0f) return;
+            float accel = PitchAccelDegS2(pitchDeg, pitchRateDegS, driveForceN, rearBrakeForceN, speedMs, riderWeight);
+            pitchRateDegS += accel * dt;
+            pitchDeg += pitchRateDegS * dt;
+        }
+    }
+}

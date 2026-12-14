@@ -12,6 +12,10 @@ namespace NoHesi.Core.Traffic
         public bool MovingLaterally;
         /// <summary>True while signalling an intended change into TargetLane.</summary>
         public bool Signalling;
+        /// <summary>True while a merger signals: it is listed in TargetLane too so the vehicle behind keeps a headway (zip courtesy).</summary>
+        public bool ClaimsTargetLane;
+        /// <summary>−1 / +1 while drifting toward the left / right neighbour lane (listed there as well); 0 otherwise.</summary>
+        public int DriftDirection;
         /// <summary>Position along the lane direction (metres, increasing in the direction of travel).</summary>
         public float Distance;
         public float Speed;
@@ -76,10 +80,15 @@ namespace NoHesi.Core.Traffic
                 ref var e = ref entries[i];
                 int a = MathUtil.Clamp(e.Lane, 0, laneCount - 1);
                 lanes[a].Add(i);
-                if (e.MovingLaterally)
+                if (e.MovingLaterally || e.ClaimsTargetLane)
                 {
                     int b = MathUtil.Clamp(e.TargetLane, 0, laneCount - 1);
                     if (b != a) lanes[b].Add(i);
+                }
+                if (e.DriftDirection != 0)
+                {
+                    int c = a + (e.DriftDirection < 0 ? -1 : 1);
+                    if (c >= 0 && c < laneCount) lanes[c].Add(i);
                 }
             }
             for (int l = 0; l < laneCount; l++) InsertionSort(lanes[l]);
