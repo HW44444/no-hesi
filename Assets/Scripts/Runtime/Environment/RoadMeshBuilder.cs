@@ -7,9 +7,12 @@ namespace NoHesi.Environment
     /// <summary>
     /// Builds the meshes of one road segment from the Core spline into reusable buffers. All lists
     /// are kept between builds so a segment rebuild allocates nothing except what Mesh itself needs.
+    /// City streets and boulevards (design §5.3) get their intersections here: the side barriers open at every
+    /// cross street and wrap around its stub (so the world stays closed), the stub is paved, and zebra crossings
+    /// and stop lines are painted. Rings are inserted exactly at the cross-street edges.
     /// Submesh layout:
-    ///   Surface  : 0 carriageways, 1 median/shoulders/closed lanes, 2 verge
-    ///   Markings : 0 white lines, 1 amber chevrons, 2 tunnel light strips
+    ///   Surface  : 0 carriageways and cross-street stubs, 1 median/shoulders/closed lanes, 2 verge
+    ///   Markings : 0 white lines, zebra crossings and stop lines, 1 amber chevrons, 2 tunnel light strips
     ///   Barriers : 0 concrete
     ///   Tunnel   : 0 walls and ceiling
     ///   Structure: 0 deck sides, underside and pillars
@@ -25,6 +28,9 @@ namespace NoHesi.Environment
         readonly List<float> ringOuter = new List<float>(512);
         readonly List<float> ringDist = new List<float>(512);
         readonly List<float> ringDeck = new List<float>(512);
+        readonly List<float> ringPlan = new List<float>(512);     // distances of the rings before sampling
+        readonly List<int> gapFrom = new List<int>(8);            // ring index range of each cross street (street kinds)
+        readonly List<int> gapTo = new List<int>(8);
 
         readonly List<Vector3> verts = new List<Vector3>(16384);
         readonly List<Vector2> uvs = new List<Vector2>(16384);
@@ -36,8 +42,8 @@ namespace NoHesi.Environment
         /// <summary>Builds every mesh of the segment into the view.</summary>
         public void Build(RoadSpline spline, int seg, RoadProfileSettings p, RoadSegmentView view)
         {
-            CacheRings(spline, seg, p.ringSpacingM);
             var plan = spline.PlanOf(seg);
+            CacheRings(spline, seg, p, plan);
             BuildSurface(p, plan, view.SurfaceMesh);
             BuildMarkings(spline, seg, p, plan, view.MarkingsMesh);
             BuildBarriers(p, plan, view.BarrierMesh);
@@ -45,18 +51,57 @@ namespace NoHesi.Environment
             BuildStructure(p, plan, view.StructureMesh);
         }
 
-        void CacheRings(RoadSpline spline, int seg, float spacing)
+        void CacheRings(RoadSpline spline, int seg, RoadProfileSettings p, RoadSegmentPlan plan)
         {
             ringPos.Clear(); ringRight.Clear(); ringUp.Clear(); ringInner.Clear(); ringOuter.Clear(); ringDist.Clear(); ringDeck.Clear();
+            ringPlan.Clear(); gapFrom.Clear(); gapTo.Clear();
             float start = spline.SegmentStart(seg), end = spline.SegmentEnd(seg);
-            spacing = Mathf.Max(0.5f, spacing);
+            float spacing = Mathf.Max(0.5f, p.ringSpacingM);
             int count = Mathf.Max(2, Mathf.CeilToInt((end - start) / spacing) + 1);
-            for (int i = 0; i < count; i++)
+            for (int i = 0; i < count; i++) ringPlan.Add(i == count - 1 ? end : Mathf.Min(end, start + i * spacing));
+
+            // Streets: a ring exactly at both edges of every cross street, so openings, stubs and markings line up.
+            int crossings = RoadIntersections.Count(plan, end - start);
+            float half = Mathf.Max(1f, p.crossStreetWidthM) * 0.5f;
+            for (int k = 0; k < crossings; k++)
             {
-                float d = i == count - 1 ? end : Mathf.Min(end, start + i * spacing);
-                spline.SampleAt(d, ref tmp);
+                float centre = start + RoadIntersections.Offset(plan, end - start, k);
+                InsertRing(Mathf.Max(start, centre - half));
+                InsertRing(Mathf.Min(end, centre + half));
+            }
+            for (int i = 0; i < ringPlan.Count; i++)
+            {
+                spline.SampleAt(ringPlan[i], ref tmp);
                 AddRing(ref tmp);
             }
+            for (int k = 0; k < crossings; k++)
+            {
+                float centre = start + RoadIntersections.Offset(plan, end - start, k);
+                int from = NearestRing(centre - half), to = NearestRing(centre + half);
+                if (to > from) { gapFrom.Add(from); gapTo.Add(to); }
+            }
+        }
+
+        /// <summary>Adds a ring distance, keeping the list sorted; an existing ring within 5 cm is used instead of a new one.</summary>
+        void InsertRing(float d)
+        {
+            int at = 0;
+            while (at < ringPlan.Count && ringPlan[at] < d) at++;
+            if (at < ringPlan.Count && ringPlan[at] - d < 0.05f) return;
+            if (at > 0 && d - ringPlan[at - 1] < 0.05f) return;
+            ringPlan.Insert(at, d);
+        }
+
+        int NearestRing(float d)
+        {
+            int best = 0;
+            float bestDelta = float.MaxValue;
+            for (int i = 0; i < ringDist.Count; i++)
+            {
+                float delta = Mathf.Abs(ringDist[i] - d);
+                if (delta < bestDelta) { bestDelta = delta; best = i; }
+            }
+            return best;
         }
 
         void AddRing(ref RoadSplineSample s)
@@ -102,12 +147,15 @@ namespace NoHesi.Environment
             mesh.RecalculateBounds();
         }
 
-        /// <summary>Quad strip across all rings. Face normal = Cross(forward, B - A) unless flipped.</summary>
-        void AddStrip(Edge ea, float addA, float liftA, Edge eb, float addB, float liftB, int sub, float uScale, bool flip = false)
+        /// <summary>Quad strip across all rings, or across the rings from..to (inclusive) when a range is given. Face normal = Cross(forward, B - A) unless flipped.</summary>
+        void AddStrip(Edge ea, float addA, float liftA, Edge eb, float addB, float liftB, int sub, float uScale, bool flip = false, int from = 0, int to = -1)
         {
-            int n = ringPos.Count;
+            if (to < 0 || to > ringPos.Count - 1) to = ringPos.Count - 1;
+            if (from < 0) from = 0;
+            int n = to - from + 1;
+            if (n < 2) return;
             int b0 = verts.Count;
-            for (int i = 0; i < n; i++)
+            for (int i = from; i <= to; i++)
             {
                 var pa = ringPos[i] + ringRight[i] * Offset(ea, addA, i) + ringUp[i] * liftA;
                 var pb = ringPos[i] + ringRight[i] * Offset(eb, addB, i) + ringUp[i] * liftB;
@@ -144,6 +192,34 @@ namespace NoHesi.Environment
             AddQuad(from - side, to - side, to + side, from + side, sub);
         }
 
+        /// <summary>Single quad wound so that its normal points along facing.</summary>
+        void AddFacingQuad(Vector3 p0, Vector3 p1, Vector3 p2, Vector3 p3, Vector3 facing, int sub)
+        {
+            if (Vector3.Dot(Vector3.Cross(p1 - p0, p2 - p0), facing) >= 0f) AddQuad(p0, p1, p2, p3, sub);
+            else AddQuad(p0, p3, p2, p1, sub);
+        }
+
+        /// <summary>A straight wall from p to q (base line of its inner face), thickness t toward outward, height h: inner face, top, outer face.</summary>
+        void AddWall(Vector3 p, Vector3 q, Vector3 outward, float t, float h, int sub)
+        {
+            Vector3 up = Vector3.up * h, o = outward * t;
+            AddFacingQuad(p, p + up, q + up, q, -outward, sub);
+            AddFacingQuad(p + up, p + o + up, q + o + up, q + up, Vector3.up, sub);
+            AddFacingQuad(p + o, p + o + up, q + o + up, q + o, outward, sub);
+        }
+
+        /// <summary>Point on ring i at a lateral offset beyond the outer edge of the carriageway on the given side (+1 right, −1 left).</summary>
+        Vector3 EdgePoint(int i, float side, float beyondOuter, float lift)
+            => ringPos[i] + ringRight[i] * (side * (ringOuter[i] + beyondOuter)) + ringUp[i] * lift;
+
+        /// <summary>Horizontal direction of the cross street of gap g on a side: square to the main road at the middle of the opening.</summary>
+        Vector3 CrossDirection(int g, float side)
+        {
+            var r = ringRight[gapFrom[g]] + ringRight[gapTo[g]];
+            r.y = 0f;
+            return r.sqrMagnitude > 1e-6f ? r.normalized * side : ringRight[gapFrom[g]] * side;
+        }
+
         /// <summary>Four side faces of a box with outward normals (no top/bottom).</summary>
         void AddBoxSides(Vector3 centerBottom, Vector3 right, Vector3 fwd, float halfR, float halfF, float height, int sub)
         {
@@ -178,6 +254,18 @@ namespace NoHesi.Environment
                 AddStrip(Edge.Outer, edge, -0.02f, Edge.Outer, edge + p.vergeWidth, -0.05f, 2, 0.05f);
                 AddStrip(Edge.NegOuter, -edge - p.vergeWidth, -0.05f, Edge.NegOuter, -edge, -0.02f, 2, 0.05f);
             }
+            // Cross-street stubs of the intersections (streets and boulevards): paved from the shoulder into the city,
+            // rising a few centimetres so they sit above the verge and the land.
+            for (int g = 0; g < gapFrom.Count; g++)
+            {
+                for (int sd = -1; sd <= 1; sd += 2)
+                {
+                    if (!RoadArchetype.HasCrossStreet(plan.Kind, sd < 0 ? LaneSide.Left : LaneSide.Right)) continue;
+                    Vector3 a = EdgePoint(gapFrom[g], sd, p.shoulderWidth, 0f), b = EdgePoint(gapTo[g], sd, p.shoulderWidth, 0f);
+                    Vector3 reach = CrossDirection(g, sd) * Mathf.Max(1f, p.crossStreetLengthM) + Vector3.up * 0.04f;
+                    AddFacingQuad(a, b, b + reach, a + reach, Vector3.up, 0);
+                }
+            }
             Commit(mesh, 3);
         }
 
@@ -210,6 +298,39 @@ namespace NoHesi.Environment
                     float offB = b.ChangeSide == LaneSide.Left ? b.OuterEdge - k * lw : b.InnerEdge + k * lw;
                     AddQuad(pa + ra * (offA - hw), pb + rb * (offB - hw), pb + rb * (offB + hw), pa + ra * (offA + hw), 0);
                     AddQuad(pa + ra * (-offA - hw), pb + rb * (-offB - hw), pb + rb * (-offB + hw), pa + ra * (-offA + hw), 0);
+                }
+            }
+
+            // Intersections: a zebra crossing over both carriageways before and after each cross street, and a stop
+            // line across the mouth of every cross street (the main road always has the right of way).
+            if (gapFrom.Count > 0)
+            {
+                float stripe = Mathf.Max(0.1f, p.crosswalkStripeM), zebra = Mathf.Max(0.5f, p.crosswalkLengthM);
+                for (int g = 0; g < gapFrom.Count; g++)
+                {
+                    float before = ringDist[gapFrom[g]] - p.crosswalkSetbackM - zebra, after = ringDist[gapTo[g]] + p.crosswalkSetbackM;
+                    for (int pass = 0; pass < 2; pass++)
+                    {
+                        float d = pass == 0 ? before : after;
+                        if (d < start || d + zebra > end) continue;
+                        if (!spline.SampleAt(d, ref a) || !spline.SampleAt(d + zebra, ref b)) continue;
+                        var pa = new Vector3(a.X, a.Elevation + lift, a.Z);
+                        var pb = new Vector3(b.X, b.Elevation + lift, b.Z);
+                        var ra = new Vector3(a.RightX, 0f, a.RightZ);
+                        var rb = new Vector3(b.RightX, 0f, b.RightZ);
+                        float width = Mathf.Min(a.OuterEdge - a.InnerEdge, b.OuterEdge - b.InnerEdge);
+                        for (float o = stripe * 0.5f; o + stripe <= width; o += stripe * 2f)
+                        {
+                            AddQuad(pa + ra * (a.InnerEdge + o), pb + rb * (b.InnerEdge + o), pb + rb * (b.InnerEdge + o + stripe), pa + ra * (a.InnerEdge + o + stripe), 0);
+                            AddQuad(pa - ra * (a.InnerEdge + o + stripe), pb - rb * (b.InnerEdge + o + stripe), pb - rb * (b.InnerEdge + o), pa - ra * (a.InnerEdge + o), 0);
+                        }
+                    }
+                    for (int sd = -1; sd <= 1; sd += 2)
+                    {
+                        if (!RoadArchetype.HasCrossStreet(plan.Kind, sd < 0 ? LaneSide.Left : LaneSide.Right)) continue;
+                        float beyond = p.shoulderWidth + p.stopLineWidthM * 0.5f + 0.3f;
+                        AddLineQuad(EdgePoint(gapFrom[g], sd, beyond, lift + 0.04f), EdgePoint(gapTo[g], sd, beyond, lift + 0.04f), Vector3.up, p.stopLineWidthM, 0);
+                    }
                 }
             }
 
@@ -276,15 +397,49 @@ namespace NoHesi.Environment
                     AddStrip(Edge.Const, -half, 0f, Edge.Const, -half, mh, 0, 0.2f);    // face toward the oncoming carriageway
                 }
             }
-            // Right barrier.
-            AddStrip(Edge.Outer, inner, 0f, Edge.Outer, inner, h, 0, 0.2f);
-            AddStrip(Edge.Outer, inner, h, Edge.Outer, outer, h, 0, 0.2f);
-            AddStrip(Edge.Outer, outer, h, Edge.Outer, outer, 0f, 0, 0.2f);
-            // Left barrier.
-            AddStrip(Edge.NegOuter, -inner, h, Edge.NegOuter, -inner, 0f, 0, 0.2f);
-            AddStrip(Edge.NegOuter, -outer, h, Edge.NegOuter, -inner, h, 0, 0.2f);
-            AddStrip(Edge.NegOuter, -outer, 0f, Edge.NegOuter, -outer, h, 0, 0.2f);
+            // Side barriers. On streets they open at every cross street and wrap around its stub instead.
+            for (int sd = -1; sd <= 1; sd += 2)
+            {
+                bool right = sd > 0;
+                bool opens = gapFrom.Count > 0 && RoadArchetype.HasCrossStreet(plan.Kind, right ? LaneSide.Right : LaneSide.Left);
+                if (!opens) { AddSideBarrier(right, inner, outer, h, 0, ringPos.Count - 1); continue; }
+                int from = 0;
+                for (int g = 0; g < gapFrom.Count; g++)
+                {
+                    AddSideBarrier(right, inner, outer, h, from, gapFrom[g]);
+                    from = gapTo[g];
+                    // Walls along both sides of the stub and across its far end.
+                    Vector3 a = EdgePoint(gapFrom[g], sd, inner, 0f), b = EdgePoint(gapTo[g], sd, inner, 0f);
+                    Vector3 dir = CrossDirection(g, sd);
+                    Vector3 reach = dir * Mathf.Max(1f, p.crossStreetLengthM);
+                    Vector3 along = b - a; along.y = 0f;
+                    along = along.sqrMagnitude > 1e-6f ? along.normalized : Vector3.Cross(Vector3.up, dir);
+                    float t = p.barrierThickness;
+                    AddWall(a, a + reach, -along, t, h, 0);
+                    AddWall(b, b + reach, along, t, h, 0);
+                    AddWall(a + reach - along * t, b + reach + along * t, dir, t, h, 0);
+                }
+                AddSideBarrier(right, inner, outer, h, from, ringPos.Count - 1);
+            }
             Commit(mesh, 1);
+        }
+
+        /// <summary>The three faces of one side barrier between two rings (inclusive).</summary>
+        void AddSideBarrier(bool right, float inner, float outer, float h, int from, int to)
+        {
+            if (to - from < 1) return;
+            if (right)
+            {
+                AddStrip(Edge.Outer, inner, 0f, Edge.Outer, inner, h, 0, 0.2f, false, from, to);
+                AddStrip(Edge.Outer, inner, h, Edge.Outer, outer, h, 0, 0.2f, false, from, to);
+                AddStrip(Edge.Outer, outer, h, Edge.Outer, outer, 0f, 0, 0.2f, false, from, to);
+            }
+            else
+            {
+                AddStrip(Edge.NegOuter, -inner, h, Edge.NegOuter, -inner, 0f, 0, 0.2f, false, from, to);
+                AddStrip(Edge.NegOuter, -outer, h, Edge.NegOuter, -inner, h, 0, 0.2f, false, from, to);
+                AddStrip(Edge.NegOuter, -outer, 0f, Edge.NegOuter, -outer, h, 0, 0.2f, false, from, to);
+            }
         }
 
         void BuildTunnel(RoadProfileSettings p, RoadSegmentPlan plan, Mesh mesh)

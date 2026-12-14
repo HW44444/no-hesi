@@ -141,6 +141,7 @@ namespace NoHesi.Tests.PlayMode
             Assert.IsTrue(crash.HasCrashed);
             Assert.AreEqual(CrashCause.LoopOut, crash.LastCrash.Cause);
             Assert.IsTrue(crash.LastCrash.WasWheelie);
+            Assert.AreEqual(0.7f, crash.LastCrash.Severity, 1e-6f, "the severity the event announced is kept, not recomputed");
             Assert.IsTrue(ragdoll.IsReleased, "the ragdoll is released at once");
             Assert.IsTrue(bike.IsCrashed);
             Assert.IsNull(ragdoll.transform.parent, "the ragdoll has left the bike hierarchy");
@@ -189,6 +190,121 @@ namespace NoHesi.Tests.PlayMode
             Assert.IsTrue(crash.Ragdoll.IsReleased);
             yield return BikeTestRig.SimulateSeconds(1f);
             Assert.AreEqual(1, crashes.Count);
+        }
+
+        // Rider body contact (design §8.2) ---------------------------------------------------------
+        [UnityTest]
+        public IEnumerator RiderHeadClipsAnObject_WhileTheBikeMisses_IsACollisionCrash()
+        {
+            Spawn(20f);
+            yield return new WaitForFixedUpdate();
+            var ragdoll = crash.Ragdoll;
+            Assert.IsNotNull(ragdoll);
+            Assert.IsFalse(ragdoll.GetCollider(RiderRagdoll.Part.Head).enabled, "the mounted body never pushes anything: the head is a swept sensor, not a live collider");
+            Assert.IsTrue(ragdoll.mountedContactSensors);
+            // A beam across the road at helmet height, 20 m ahead: far above the frame box (top at 0.88 m) and the wheels.
+            float headY = ragdoll.Head.position.y;
+            Assert.Greater(headY, 1.05f, "the helmet is well above the frame; head at " + headY);
+            wall = PrimitiveFactory.Box("Beam", null, new Vector3(0f, headY + 0.1f, 20f), new Vector3(6f, 0.2f, 0.2f), PrimitiveFactory.Lit(Color.grey), true, Layers.Environment);
+
+            float crashTime = -1f;
+            yield return BikeTestRig.SimulateSeconds(3f, t =>
+            {
+                input.Next = Cruise(bike.Telemetry, 20f);
+                if (crashes.Count > 0) { crashTime = t; return false; }
+                return true;
+            });
+            Assert.Greater(crashTime, 0f, "clipping the beam with the helmet ends the run");
+            Assert.AreEqual(CrashCause.Collision, crashes[0].Cause);
+            Assert.AreEqual("Environment", crashes[0].ObjectTag);
+            Assert.Greater(crashes[0].Severity, 0.2f, "severity from the speed: " + crashes[0].Severity);
+            Assert.AreEqual(0f, crashes[0].ImpulseNs, 1e-3f, "the frame itself was never hit");
+            Assert.Greater(ragdoll.MountedContactCount, 0);
+            Assert.IsTrue(ragdoll.IsReleased);
+            Assert.IsTrue(ragdoll.GetCollider(RiderRagdoll.Part.Head).enabled, "solid once released");
+            yield return BikeTestRig.SimulateSeconds(0.5f);
+            Assert.AreEqual(1, crashes.Count, "exactly one Crashed event");
+        }
+
+        // Wheelie landings (design §7.6) ------------------------------------------------------------
+        /// <summary>Puts the bike on its rear wheel, nose up, moving horizontally at 'speedMs' with the throttle shut: the
+        /// front falls and lands about half a second later at well over 60°/s.</summary>
+        void SpawnNoseUp(float speedMs, float pitchDeg, float leanRightDeg)
+        {
+            Spawn(0f);
+            var rot = Quaternion.Euler(-pitchDeg, 0f, -leanRightDeg);
+            var pos = new Vector3(0f, 0.05f + 0.5f * bike.Spec.wheelbaseM * Mathf.Sin(pitchDeg * Mathf.Deg2Rad), 0f);
+            bike.ResetTo(pos, rot, speedMs);
+            // ResetTo sets the velocity along the bike's (pitched) forward axis; make it horizontal again.
+            bike.Body.AddForce(Vector3.forward * speedMs - rot * Vector3.forward * speedMs, ForceMode.VelocityChange);
+        }
+
+        [UnityTest]
+        public IEnumerator DroppedWheelie_Upright_IsAHardLanding_ShakesTheBars_AndIsNotACrash()
+        {
+            SpawnNoseUp(20f, 30f, 0f);
+            input.Next = new RiderInput();
+            var judged = new List<LandingQuality>();
+            crash.LandingJudged += judged.Add;
+            float jitterSeen = 0f;
+            yield return BikeTestRig.SimulateSeconds(2f, t =>
+            {
+                input.Next = new RiderInput { Steer = BikeTestRig.BalanceSteer(bike.Telemetry) };
+                jitterSeen = Mathf.Max(jitterSeen, bike.LandingJitterLeftS);
+                return true;
+            });
+            Assert.AreEqual(0, crashes.Count, "landing upright and straight is survivable");
+            Assert.Greater(judged.Count, 0, "the landing was judged");
+            Assert.GreaterOrEqual((int)crash.LastLandingQuality, (int)LandingQuality.Hard, "a dropped 30° wheelie lands at over 60°/s; rate " + crash.Detector.Landing.LastTouchdownRateDegS);
+            Assert.Greater(crash.Detector.Landing.LastTouchdownRateDegS, 60f);
+            Assert.Greater(jitterSeen, 0.05f, "the bars shook");
+            Assert.IsTrue(bike.Telemetry.FrontGrounded);
+        }
+
+        [UnityTest]
+        public IEnumerator DroppedWheelie_LeanedThirtyDegrees_WashesTheFrontOut()
+        {
+            SpawnNoseUp(20f, 30f, 30f);
+            float crashTime = -1f;
+            yield return BikeTestRig.SimulateSeconds(2f, t =>
+            {
+                input.Next = new RiderInput { Steer = 0.6f };       // hold the lean on the way down
+                if (crashes.Count > 0) { crashTime = t; return false; }
+                return true;
+            });
+            Assert.Greater(crashTime, 0f, "landing leaned past 20° at over 60°/s is a crash");
+            Assert.AreEqual(CrashCause.LowSide, crashes[0].Cause, "the front washes out");
+            Assert.IsTrue(crashes[0].WasWheelie);
+            Assert.Greater(Mathf.Abs(crashes[0].LeanDeg), 20f);
+            Assert.IsTrue(crash.Ragdoll.IsReleased);
+        }
+
+        // Release pose vs joint limits ---------------------------------------------------------------
+        [UnityTest]
+        public IEnumerator Release_FromTheTuck_StartsInsideWidenedTwistLimits_ThatCloseToTheAnatomicalOnes()
+        {
+            Spawn(60f);                                             // above the auto-tuck speed: torso pitched far forward
+            yield return BikeTestRig.SimulateSeconds(0.3f, t => { input.Next = new RiderInput { Throttle = 0.5f, RiderWeight = 1f, Steer = BikeTestRig.BalanceSteer(bike.Telemetry) }; return true; });
+            yield return null;
+            var ragdoll = crash.Ragdoll;
+            float spineTwist = ragdoll.JointTwistDeg(RiderRagdoll.Part.Torso);
+            Assert.Greater(Mathf.Abs(spineTwist), ragdoll.spineTwistHighDeg, "the tucked spine is pitched past its anatomical limit: " + spineTwist);
+            Assert.AreEqual(ragdoll.spineTwistHighDeg, ragdoll.CurrentTwistHighDeg(RiderRagdoll.Part.Torso), 1e-3f, "anatomical limits while mounted");
+
+            RunEvents.RaiseCrashed(new CrashInfo { Cause = CrashCause.LowSide, SpeedMs = bike.Telemetry.SpeedMs, Severity = 0.8f, ObjectTag = "Test" });
+            Assert.IsTrue(ragdoll.IsReleased);
+            Assert.IsTrue(ragdoll.LimitsSettling, "the limits start widened");
+            Assert.GreaterOrEqual(ragdoll.CurrentTwistHighDeg(RiderRagdoll.Part.Torso), Mathf.Abs(spineTwist), "the spine limit contains the released pose");
+            Assert.LessOrEqual(ragdoll.CurrentTwistLowDeg(RiderRagdoll.Part.Torso), -Mathf.Abs(spineTwist), "whichever way the engine signs the twist");
+            float wide = ragdoll.CurrentTwistHighDeg(RiderRagdoll.Part.Torso);
+
+            yield return BikeTestRig.SimulateSeconds(0.1f);
+            Assert.Less(ragdoll.CurrentTwistHighDeg(RiderRagdoll.Part.Torso), wide, "closing");
+            Assert.Greater(ragdoll.CurrentTwistHighDeg(RiderRagdoll.Part.Torso), ragdoll.spineTwistHighDeg, "at a bounded rate, not in one frame");
+            yield return BikeTestRig.SimulateSeconds(2f);
+            Assert.IsFalse(ragdoll.LimitsSettling);
+            Assert.AreEqual(ragdoll.spineTwistHighDeg, ragdoll.CurrentTwistHighDeg(RiderRagdoll.Part.Torso), 1e-3f, "back at the anatomical limit");
+            Assert.AreEqual(ragdoll.spineTwistLowDeg, ragdoll.CurrentTwistLowDeg(RiderRagdoll.Part.Torso), 1e-3f);
         }
 
         // Ragdoll wiring ---------------------------------------------------------------------------
@@ -271,6 +387,7 @@ namespace NoHesi.Tests.PlayMode
             Assert.AreEqual(1, crashes.Count);
             Assert.IsTrue(crash.Ragdoll.IsReleased);
             Assert.Less(bike.Body.mass, bike.Spec.TotalMassKg - 1f, "the rider's mass left the bike");
+            Assert.AreEqual(bike.BuildSettings.pitchInertia * bike.Body.mass / 275f, bike.Body.inertiaTensor.x, 0.05f, "the inertia tensor follows the mass");
 
             bike.ResetTo(new Vector3(0f, 0.05f, 50f), Quaternion.identity, 10f);
             yield return new WaitForFixedUpdate();
@@ -279,6 +396,7 @@ namespace NoHesi.Tests.PlayMode
             Assert.IsTrue(crash.Ragdoll.IsMounted, "rider re-mounted");
             Assert.IsFalse(crash.Ragdoll.IsReleased);
             Assert.AreEqual(bike.Spec.TotalMassKg, bike.Body.mass, 0.01f, "mass restored");
+            Assert.AreEqual(bike.BuildSettings.pitchInertia * bike.Spec.TotalMassKg / 275f, bike.Body.inertiaTensor.x, 0.05f, "and the inertia with it");
             Assert.Less(Vector3.Distance(crash.Ragdoll.Pelvis.transform.position, bike.RiderAnchor.position), 0.3f);
             input.Next = new RiderInput { Throttle = 0.3f };
             yield return BikeTestRig.SimulateSeconds(1.5f, t => { input.Next = Cruise(bike.Telemetry, 10f); return true; });

@@ -287,6 +287,31 @@ namespace NoHesi.Tests.Physics
         }
 
         [Test]
+        public void RearSlip_CountsForTheFadeOnlyWhenLeaned_AWheelspinLaunchKeepsTheBikeBalanced()
+        {
+            var model = new LeanModel(Spec());
+            float spinning = model.Config.GripFadeSlipEnd + 2f;
+            Assert.AreEqual(1f, model.GripAuthority(0.3f, spinning, 0f), 1e-6f, "upright wheelspin: the front still balances the bike");
+            Assert.AreEqual(1f, model.GripAuthority(0.3f, spinning, 2f), 1e-6f, "a couple of degrees of lean changes nothing");
+            Assert.AreEqual(0f, model.GripAuthority(0.3f, spinning, model.Config.RearSlipLeanFullDeg), 1e-6f, "leaned over, a sliding rear lets the bike down");
+            Assert.AreEqual(0f, model.GripAuthority(0.3f, spinning, -45f), 1e-6f, "either side");
+            float half = model.GripAuthority(0.3f, 2f * model.Config.GripFadeSlipStart, 0.5f * model.Config.RearSlipLeanFullDeg);
+            Assert.AreEqual(1f, half, 1e-4f, "half the lean weight on twice the fade-start slip sits exactly at the start of the fade");
+            Assert.AreEqual(0f, model.GripAuthority(spinning, 0.1f, 0f), 1e-6f, "a sliding FRONT takes the balance away at any lean");
+
+            // Through Step: a launch with the rear spinning, upright, keeps the balancing torque the rider's steer asks for.
+            model.Reset();
+            var launchGrip = model.Step(new LeanModel.Input { Steer = 0.4f, SpeedMs = 1f, LeanDeg = 1f, GripMultiplier = 1f, Grounded = true, FrontSlip = 0.1f, RearSlip = 0.2f, Dt = 0.01f });
+            model.Reset();
+            var launchSpin = model.Step(new LeanModel.Input { Steer = 0.4f, SpeedMs = 1f, LeanDeg = 1f, GripMultiplier = 1f, Grounded = true, FrontSlip = 0.1f, RearSlip = spinning, Dt = 0.01f });
+            Assert.AreEqual(launchGrip.RollTorqueNm, launchSpin.RollTorqueNm, MathUtil.Abs(launchGrip.RollTorqueNm) * 1e-3f + 1e-3f);
+            Assert.AreNotEqual(0f, launchSpin.RollTorqueNm);
+
+            var cfg = model.Config; cfg.RearSlipLeanFullDeg = 0f; model.Config = cfg;
+            Assert.AreEqual(0f, model.GripAuthority(0.3f, spinning, 0f), 1e-6f, "0 = the rear always counts in full");
+        }
+
+        [Test]
         public void LowSpeedInstability_DefaultsToZero_RealGravityAloneToppesTheBike()
         {
             Assert.AreEqual(0f, LeanModel.Settings.Default.LowSpeedInstability, 1e-6f, "no scripted fall torque on top of gravity");

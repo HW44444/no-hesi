@@ -9,7 +9,7 @@ namespace NoHesi.Traffic
     /// Owns the traffic population: an object pool per archetype (pre-warmed), a spawn window around the
     /// player's distance along the road, a lane-sorted registry rebuilt every physics step (allocation
     /// free) that feeds each brain its neighbour gaps, difficulty from the run clock, despawning far
-    /// behind/ahead, a share of oncoming traffic on the opposite carriageway, and a public surface for
+    /// behind/ahead, a share of oncoming traffic on the opposite carriageway of streets and boulevards, and a public surface for
     /// the police and detector systems. Registers itself with GameServices as TrafficManager.
     /// </summary>
     [DefaultExecutionOrder(-50)]
@@ -29,7 +29,7 @@ namespace NoHesi.Traffic
         [Tooltip("Seed of every traffic decision (lane, speed, colour, brains). Same seed and inputs = same traffic.")] public int seed = 1234;
         [Tooltip("Overrides the run clock's difficulty when ≥ 0 (tests, debug). −1 = use GameServices.Run (0 when absent).")] public float difficultyOverride = -1f;
         [Tooltip("Also populate the oncoming carriageway (visual pressure only).")] public bool oncomingEnabled = true;
-        [Tooltip("Spawn oncoming traffic only where the road archetype carries it (design §9.2: city streets and boulevards; highways are median-separated). Off = every segment, as long as the road exposes an oncoming carriageway.")] public bool oncomingOnStreetsOnly = true;
+        [Tooltip("Spawn oncoming traffic only where the road archetype carries it (design §9.2: city streets and boulevards; highways are median-separated). The spawn point ahead is tested, so the cars are already coming when the player reaches the street. Off = every segment, as long as the road exposes an oncoming carriageway.")] public bool oncomingOnStreetsOnly = true;
 
         [Header("Policy (design §9.7 / §11)")]
         public SpawnTuning spawn = new SpawnTuning();
@@ -328,7 +328,7 @@ namespace NoHesi.Traffic
                 budget--;
                 if (TrySpawnSameDirection(road)) same++;
             }
-            if (oncomingEnabled && OppositeCarriageway.Available(road) && (!oncomingOnStreetsOnly || OppositeCarriageway.HasOncomingTraffic(road, playerDistance)))
+            if (oncomingEnabled && OppositeCarriageway.Available(road))
             {
                 int targetOnc = policy.OncomingTargetCount(Difficulty, laneCountAtPlayer);
                 while (oncoming < targetOnc && budget > 0)
@@ -372,6 +372,8 @@ namespace NoHesi.Traffic
         bool TrySpawnOncoming(IRoadNetwork road)
         {
             float d = playerDistance + spawn.oncomingSpawnAheadM + rng.Range(0f, 120f);
+            // Design §9.2: oncoming traffic belongs to city streets and boulevards; a highway's other carriageway is behind the median barrier.
+            if (oncomingOnStreetsOnly && !OppositeCarriageway.HasOncomingTraffic(road, d)) return false;
             int laneCount = OppositeCarriageway.LaneCount(road, d);
             if (laneCount < 1) return false;
             var a = VehicleCatalog.Pick(ref rng, Difficulty, laneCount);

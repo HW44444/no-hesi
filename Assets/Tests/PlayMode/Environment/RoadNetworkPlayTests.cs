@@ -195,5 +195,76 @@ namespace NoHesi.Tests.PlayMode.Environment
             Assert.IsTrue(Physics.Raycast(mid.Center + Vector3.up * 0.5f, mid.Right, out var wall, 30f, Layers.Mask(Layers.Environment)), "barrier on the right");
             Assert.Less(wall.distance, 3f * 3.6f);
         }
+
+        [UnityTest]
+        public IEnumerator StreetsOpenAtIntersectionsCarryOncomingTrafficAndStayClosedElsewhere()
+        {
+            // Design §5.3: highway → ramp → city street (four-way intersections) → boulevard (T junctions on the city side) → ramp → highway.
+            var plan = new List<RoadSegmentPlan>
+            {
+                RoadSegmentPlan.Straight(300f, 2),                                        // −150 .. 150
+                RoadSegmentPlan.Ramp(200f, 0.002f, 3f, 2),                                // 150 .. 350
+                RoadSegmentPlan.Street(RoadSegmentKind.CityStreet, 400f, 0f, 2, 110f),    // 350 .. 750, intersections at 440 / 550 / 660
+                RoadSegmentPlan.Street(RoadSegmentKind.Boulevard, 400f, 0f, 2, 170f),     // 750 .. 1150, junctions at 865 / 1035
+                RoadSegmentPlan.Ramp(200f, -0.002f, 3f, 2),                               // 1150 .. 1350
+                RoadSegmentPlan.Straight(300f, 2)
+            };
+            road.SetPlan(plan);
+            var city = roadGo.AddComponent<CityGenerator>();
+            road.EnsureGenerated(1600f);
+            yield return new WaitForFixedUpdate();
+            yield return new WaitForFixedUpdate();
+            yield return null;
+
+            Assert.AreEqual(RoadSegmentKind.CityStreet, road.SegmentKindAt(500f));
+            Assert.AreEqual(RoadSegmentKind.Boulevard, road.SegmentKindAt(900f));
+            Assert.IsFalse(road.HasOncomingTrafficAt(0f), "the highway is median separated");
+            Assert.IsFalse(road.HasOncomingTrafficAt(250f), "so is the ramp");
+            Assert.IsTrue(road.HasOncomingTrafficAt(500f), "city streets carry oncoming traffic");
+            Assert.IsTrue(road.HasOncomingTrafficAt(900f), "boulevards carry oncoming traffic");
+            Assert.IsFalse(road.HasOncomingTrafficAt(1250f));
+
+            int walls = Layers.Mask(Layers.Environment);
+            float stub = road.profile.crossStreetLengthM;
+            RaycastHit hit;
+            // Highway: the median barrier is right next to the inner lane.
+            var hw = road.SampleAt(0f);
+            Assert.IsTrue(Physics.Raycast(hw.Center + Vector3.up * 0.5f, -hw.Right, out hit, 80f, walls), "median barrier on the highway");
+            Assert.Less(hit.distance, 2f * 3.6f);
+            // City street between two intersections: closed on the right, and no median barrier on the left (the far side barrier is hit).
+            var block = road.SampleAt(495f);
+            Assert.IsTrue(Physics.Raycast(block.Center + Vector3.up * 0.5f, block.Right, out hit, 80f, walls), "barrier between intersections");
+            Assert.Less(hit.distance, 9f);
+            Assert.IsTrue(Physics.Raycast(block.Center + Vector3.up * 0.5f, -block.Right, out hit, 80f, walls));
+            Assert.That(hit.distance, Is.InRange(12f, 20f), "no median barrier on a street: the ray crosses the oncoming lanes");
+            // City street intersection: open on both sides up to the wall at the end of each cross-street stub.
+            var cross = road.SampleAt(550f);
+            Assert.IsTrue(Physics.Raycast(cross.Center + Vector3.up * 0.5f, cross.Right, out hit, 120f, walls), "the stub ends in a wall");
+            Assert.That(hit.distance, Is.InRange(stub, stub + 10f), "right cross street is open");
+            Assert.IsTrue(Physics.Raycast(cross.Center + Vector3.up * 0.5f, -cross.Right, out hit, 120f, walls));
+            Assert.That(hit.distance, Is.InRange(stub + 10f, stub + 22f), "left cross street is open");
+            // The stub is paved and drivable.
+            var onStub = cross.Center + cross.Right * (3.6f + road.profile.shoulderWidth + stub * 0.5f) + Vector3.up * 3f;
+            Assert.IsTrue(Physics.Raycast(onStub, Vector3.down, out hit, 20f, Layers.Mask(Layers.Road)), "cross street surface");
+            Assert.AreEqual(cross.Center.y, hit.point.y, 0.2f);
+            // Boulevard junction: a T, open toward the city (right), closed toward the shore (left).
+            var tee = road.SampleAt(865f);
+            Assert.IsTrue(Physics.Raycast(tee.Center + Vector3.up * 0.5f, tee.Right, out hit, 120f, walls));
+            Assert.That(hit.distance, Is.InRange(stub, stub + 10f), "boulevard opens toward the city");
+            Assert.IsTrue(Physics.Raycast(tee.Center + Vector3.up * 0.5f, -tee.Right, out hit, 120f, walls));
+            Assert.Less(hit.distance, 20f, "boulevard stays closed toward the shore");
+            // The whole road is still drivable (surface under the lanes at the intersections and on the ramps).
+            foreach (float d in new[] { 250f, 440f, 550f, 865f, 1035f, 1250f })
+            {
+                var smp = road.SampleAt(d);
+                Assert.IsTrue(Physics.Raycast(smp.Center + Vector3.up * 3f, Vector3.down, out hit, 20f, Layers.Mask(Layers.Road)), $"no road at {d}");
+                Assert.AreEqual(smp.Center.y, hit.point.y, 0.2f);
+            }
+            Assert.Greater(road.SampleAt(700f).Center.y, 3f, "the entry ramp climbed");
+
+            // Dressing: one traffic light per direction at each of the five intersections.
+            Assert.AreEqual(road.LiveSegmentCount, city.LiveSegmentCount);
+            Assert.AreEqual(10, city.LiveSignalCount);
+        }
     }
 }

@@ -68,6 +68,50 @@ namespace NoHesi.Tests.Crash
             Assert.Less(right.Velocity.Magnitude, 6f, "a walking-pace fall is gentle");
         }
 
+        // The launch's angular velocity is handed to Unity unchanged (Rigidbody.angularVelocity), so it must be a real
+        // world-space vector in Unity's left-handed frame (x right, y up, z forward). A point at radius r from the pivot
+        // moves with ω × r; the rider's head is 'up' from the pelvis, so HeadVelocity shows which way the body goes over.
+        // In that frame a positive rate about +Z (forward) moves the head to −X: it rolls the rider LEFT.
+        static PhysicsVec3 HeadVelocity(RagdollLaunch l) => CrashVec.Cross(l.AngularVelocity, U);
+
+        [Test]
+        public void Handedness_PositiveRateAboutForward_RollsLeft_AboutRight_TumblesForward()
+        {
+            var aboutForward = new RagdollLaunch { AngularVelocity = F * 2f };
+            Assert.Less(CrashVec.Dot(HeadVelocity(aboutForward), R), 0f, "left-handed frame: +forward rolls the head to the left");
+            var aboutRight = new RagdollLaunch { AngularVelocity = R * 2f };
+            Assert.Greater(CrashVec.Dot(HeadVelocity(aboutRight), F), 0f, "+right tips the head forward, over the bars");
+        }
+
+        [TestCase(45f)]
+        [TestCase(-45f)]
+        public void LowSideAndFall_RollWithTheLean_HeadGoesDownOnTheLeanSide(float lean)
+        {
+            float side = MathUtil.Sign(lean);
+            var low = Launch(CrashCause.LowSide, 0.5f, 30f, lean);
+            Assert.Greater(CrashVec.Dot(HeadVelocity(low), R) * side, 0f, "a low-side at lean " + lean + " rolls into the slide, not back over the bike");
+            Assert.Greater(CrashVec.Dot(low.Velocity, R) * side, 0f, "and drifts the same way");
+            var fall = Launch(CrashCause.Fall, 0.3f, 3f, lean);
+            Assert.Greater(CrashVec.Dot(HeadVelocity(fall), R) * side, 0f, "a topple goes over on the lean side");
+        }
+
+        [TestCase(40f)]
+        [TestCase(-40f)]
+        public void HighSide_SpinsTheSameWayItIsThrown_AwayFromTheLean(float lean)
+        {
+            float side = MathUtil.Sign(lean);
+            var l = Launch(CrashCause.HighSide, 0.6f, 25f, lean);
+            Assert.Less(CrashVec.Dot(l.Velocity, R) * side, 0f, "thrown to the outside");
+            Assert.Less(CrashVec.Dot(HeadVelocity(l), R) * side, 0f, "and rolling to the outside, over the bike");
+        }
+
+        [Test]
+        public void PitchTumbles_HeadForwardInACollision_BackwardInALoopOut()
+        {
+            Assert.Greater(CrashVec.Dot(HeadVelocity(Launch(CrashCause.Collision, 0.7f)), F), 0f, "over the bars");
+            Assert.Less(CrashVec.Dot(HeadVelocity(Launch(CrashCause.LoopOut, 0.7f, 15f)), F), 0f, "off the back");
+        }
+
         [Test]
         public void ExtremeLean_BehavesLikeALowSide()
         {

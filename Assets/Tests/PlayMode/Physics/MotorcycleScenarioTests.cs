@@ -1,4 +1,5 @@
 using System.Collections;
+using System.Collections.Generic;
 using NoHesi.Core;
 using NUnit.Framework;
 using UnityEngine;
@@ -16,6 +17,25 @@ namespace NoHesi.Tests.PlayMode
         MotorcycleController bike;
         ScriptedInputSource input;
         BikeTestRig.TestWeather weather;
+        StraightRoad road;
+
+        /// <summary>A straight road along +Z through the origin that is, or is not, a bridge (for the crosswind).</summary>
+        sealed class StraightRoad : IRoadNetwork
+        {
+            public bool OnBridge;
+            public RoadSample Sample(Vector3 worldPosition) => new RoadSample
+            {
+                Valid = true, DistanceAlong = worldPosition.z, Center = new Vector3(0f, 0f, worldPosition.z),
+                Forward = Vector3.forward, Right = Vector3.right, Up = Vector3.up, LaneWidth = 3.5f, LaneCount = 3, NearestLane = 1,
+                LateralOffset = worldPosition.x, LaneCountAhead = 3, OnBridge = OnBridge,
+            };
+            public RoadSample SampleAt(float distanceAlong) => Sample(new Vector3(0f, 0f, distanceAlong));
+            public float GeneratedLength => 100000f;
+            public void EnsureGenerated(float distanceAlong) { }
+            public void ReleaseBefore(float distanceAlong) { }
+            public void GetUpcomingEvents(float distanceAlong, float lookaheadM, List<RoadEvent> results) { }
+            public void GetCenterline(float distanceAlong, float behindM, float aheadM, float stepM, List<Vector3> results) { }
+        }
 
         [SetUp]
         public void SetUp()
@@ -29,6 +49,8 @@ namespace NoHesi.Tests.PlayMode
         {
             if (ReferenceEquals(GameServices.Get<IWeatherState>(), weather)) GameServices.Unregister<IWeatherState>();
             weather = null;
+            if (ReferenceEquals(GameServices.Get<IRoadNetwork>(), road)) GameServices.Unregister<IRoadNetwork>();
+            road = null;
             if (bike != null) BikeTestRig.Destroy(bike.gameObject);
             BikeTestRig.Destroy(ground);
             bike = null; input = null; ground = null;
@@ -315,6 +337,112 @@ namespace NoHesi.Tests.PlayMode
             Assert.AreEqual(1f, bike.LastInput.Throttle, 1e-4f, "LastInput still reports the raw input");
             bike.ResetTo(Vector3.up * 0.05f, Quaternion.identity, 0f);
             Assert.IsFalse(bike.IsCrashed, "ResetTo clears the crashed state");
+        }
+
+        [UnityTest]
+        public IEnumerator ResetTo_AtSpeed_FirstTelemetryIsSane_NoAccelerationSpike_NoSkid_NoStaleWheelieInfo()
+        {
+            Spawn(0f);
+            yield return BikeTestRig.SimulateSeconds(0.2f);
+            bike.SetWheelieInfo(48f, -5f, true);                     // what a looped-out previous run leaves behind
+            yield return new WaitForFixedUpdate();
+            Assert.IsTrue(bike.Telemetry.WheelieActive);
+
+            int steps = 0;
+            float firstSpeed = -1f, maxAccel = 0f, maxSlip = 0f;
+            bool firstWheelie = true;
+            float firstMargin = 1f;
+            System.Action<MotorcycleTelemetry> watch = t =>
+            {
+                if (steps == 0) { firstSpeed = t.SpeedMs; firstWheelie = t.WheelieActive; firstMargin = t.BalanceMarginDeg; }
+                steps++;
+                maxAccel = Mathf.Max(maxAccel, Mathf.Abs(t.LongitudinalAccel));
+                maxSlip = Mathf.Max(maxSlip, Mathf.Max(t.FrontSlip, t.RearSlip));
+            };
+            bike.ResetTo(new Vector3(0f, 0.05f, 0f), Quaternion.identity, 30f);
+            Assert.AreEqual(30f, bike.Velocity.magnitude, 0.01f, "the velocity is set at once, not one simulation later");
+            Assert.Greater(bike.SpinUpStepsLeft, 0, "the wheels are spun up to the road speed");
+            bike.TelemetryUpdated += watch;
+            yield return BikeTestRig.SimulateSeconds(0.3f, t => { input.Next = new RiderInput { Throttle = 0.25f, Steer = BikeTestRig.BalanceSteer(bike.Telemetry) }; return true; });
+            bike.TelemetryUpdated -= watch;
+
+            Assert.AreEqual(30f, firstSpeed, 0.5f, "the very first telemetry after the reset reports the speed");
+            Assert.IsFalse(firstWheelie, "no phantom wheelie from the previous run");
+            Assert.AreEqual(0f, firstMargin, 1e-4f);
+            Assert.Less(maxAccel, 40f, "no ±v/dt spike in LongitudinalAccel (that would be 3000 m/s²); max " + maxAccel);
+            Assert.Greater(bike.Telemetry.SpeedMs, 29f, "no wheel-lock skid at the start; speed after 0.3 s " + bike.Telemetry.SpeedMs);
+            Assert.Less(maxSlip, 1.5f, "the tyres roll from the first step; max combined slip " + maxSlip);
+            Assert.AreEqual(0, bike.SpinUpStepsLeft);
+            Assert.Greater(bike.RearWheel.rpm, 0.8f * 30f / bike.Spec.wheelRadiusM / Units.RpmToRadS, "rear wheel at road speed; rpm " + bike.RearWheel.rpm);
+        }
+
+        [UnityTest]
+        public IEnumerator Suspension_RestsWithSag_AndTravelLeftBothWays()
+        {
+            Spawn(0f);
+            yield return BikeTestRig.SimulateSeconds(1.5f, t => { input.Next = new RiderInput { Steer = BikeTestRig.BalanceSteer(bike.Telemetry) }; return true; });
+            var tm = bike.Telemetry;
+            // The builder sets JointSpring.targetPosition to the static sag fraction. If this reads ~0 or ~1 the target runs
+            // the other way in this Unity version: untick MotorcycleBuilder.BuildSettings.targetPositionZeroIsExtended.
+            Assert.That(tm.SuspensionFront01, Is.InRange(0.08f, 0.85f), "front rests inside its travel: " + tm.SuspensionFront01);
+            Assert.That(tm.SuspensionRear01, Is.InRange(0.08f, 0.85f), "rear rests inside its travel: " + tm.SuspensionRear01);
+        }
+
+        [UnityTest]
+        public IEnumerator Aerodynamics_WingletsLoadTheFront_AndPositiveLiftUnloadsIt()
+        {
+            var winglets = new BikeSpec { liftCoefficient = -0.03f };
+            Spawn(60f, 0f, winglets);
+            yield return BikeTestRig.SimulateSeconds(0.5f, t => { input.Next = new RiderInput { Throttle = BikeTestRig.HoldSpeedThrottle(60f, bike.Telemetry.SpeedMs), Steer = BikeTestRig.BalanceSteer(bike.Telemetry) }; return true; });
+            float v = bike.Telemetry.SpeedMs;
+            float expected = 0.5f * bike.airDensity * -0.03f * v * v;
+            Assert.AreEqual(expected, bike.LastLiftForceN, 0.15f * Mathf.Abs(expected), "downforce 0.5·ρ·C_L·v² at the front: " + bike.LastLiftForceN + " N at " + v + " m/s");
+            Assert.Less(bike.LastLiftForceN, -30f);
+            float frontLoadWinglets = bike.Telemetry.FrontLoadN;
+            BikeTestRig.Destroy(bike.gameObject);
+            yield return null;
+
+            Spawn(60f, 0f, new BikeSpec { liftCoefficient = 0.02f });
+            yield return BikeTestRig.SimulateSeconds(0.5f, t => { input.Next = new RiderInput { Throttle = BikeTestRig.HoldSpeedThrottle(60f, bike.Telemetry.SpeedMs), Steer = BikeTestRig.BalanceSteer(bike.Telemetry) }; return true; });
+            Assert.Greater(bike.LastLiftForceN, 20f, "a positive coefficient lifts");
+            bike.aerodynamicLift = false;
+            yield return new WaitForFixedUpdate();
+            yield return new WaitForFixedUpdate();
+            Assert.AreEqual(0f, bike.LastLiftForceN, 1e-4f, "the Inspector toggle removes the term");
+            Assert.Greater(frontLoadWinglets, 0f);
+        }
+
+        [UnityTest]
+        public IEnumerator Crosswind_BlowsOnBridgesOnly_AndStaysASmallCorrection()
+        {
+            road = new StraightRoad { OnBridge = false };
+            GameServices.Register<IRoadNetwork>(road);
+            Spawn(40f);
+            float maxWind = 0f;
+            yield return BikeTestRig.SimulateSeconds(2f, t =>
+            {
+                input.Next = new RiderInput { Throttle = BikeTestRig.HoldSpeedThrottle(40f, bike.Telemetry.SpeedMs), Steer = BikeTestRig.BalanceSteer(bike.Telemetry) };
+                maxWind = Mathf.Max(maxWind, Mathf.Abs(bike.CurrentCrosswindMs));
+                return true;
+            });
+            Assert.AreEqual(0f, maxWind, 1e-5f, "no wind off the bridge");
+
+            road.OnBridge = true;
+            float maxLean = 0f;
+            yield return BikeTestRig.SimulateSeconds(8f, t =>
+            {
+                input.Next = new RiderInput { Throttle = BikeTestRig.HoldSpeedThrottle(40f, bike.Telemetry.SpeedMs), Steer = BikeTestRig.BalanceSteer(bike.Telemetry) };
+                maxWind = Mathf.Max(maxWind, Mathf.Abs(bike.CurrentCrosswindMs));
+                maxLean = Mathf.Max(maxLean, Mathf.Abs(bike.Telemetry.LeanDeg));
+                return true;
+            });
+            Assert.Greater(maxWind, 1f, "the wind picks up on the bridge; peak " + maxWind);
+            Assert.LessOrEqual(maxWind, bike.crosswindMaxMs + 1e-3f, "never more than the 4 m/s of the design");
+            Assert.Less(maxLean, 12f, "a gust is never more than a small correction; max lean " + maxLean);
+
+            road.OnBridge = false;
+            yield return BikeTestRig.SimulateSeconds(bike.crosswindFadeS + 0.2f, t => { input.Next = new RiderInput { Throttle = 0.2f, Steer = BikeTestRig.BalanceSteer(bike.Telemetry) }; return true; });
+            Assert.AreEqual(0f, bike.CurrentCrosswindMs, 1e-4f, "and dies away after it");
         }
 
         [UnityTest]

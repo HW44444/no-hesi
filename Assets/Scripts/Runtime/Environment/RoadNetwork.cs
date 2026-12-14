@@ -437,6 +437,12 @@ namespace NoHesi.Environment
                     case RoadSegmentKind.Tunnel: results.Add(new RoadEvent { DistanceAheadM = ahead, Kind = EvTunnel, Magnitude = p.LengthM }); break;
                     case RoadSegmentKind.Bridge: results.Add(new RoadEvent { DistanceAheadM = ahead, Kind = EvBridge, Magnitude = p.LengthM }); break;
                     case RoadSegmentKind.Overpass: results.Add(new RoadEvent { DistanceAheadM = ahead, Kind = EvOverpass, Magnitude = p.LengthM }); break;
+                    case RoadSegmentKind.CityStreet:
+                    case RoadSegmentKind.Boulevard:
+                    case RoadSegmentKind.Ramp:
+                        // A turning street, a sweeping boulevard or the ramp spiral reads as a curve for the HUD and traffic.
+                        if (Mathf.Abs(p.Curvature) > 1e-6f) results.Add(new RoadEvent { DistanceAheadM = ahead, Kind = p.Curvature >= 0f ? EvRightCurve : EvLeftCurve, Magnitude = Mathf.Abs(p.Curvature) });
+                        break;
                 }
             }
         }

@@ -40,6 +40,9 @@ namespace NoHesi
             [Tooltip("WheelCollider sub-steps above the threshold.")] public int substepsAboveThreshold = 15;
             [Tooltip("Unity's JointSpring.targetPosition is the suspension rest point measured from full extension (0 = fully extended, 1 = fully compressed, per the WheelCollider manual). The builder sets it to the static sag fraction so the suspension rests with droop and compression travel left. Untick if the editor shows the wheel parked at the wrong end (the rest point is then 1 - sag/travel).")] public bool targetPositionZeroIsExtended = true;
 
+            [Header("Haptics")]
+            [Tooltip("Add a RumbleDriver to the bike (gamepad rumble from engine load, tyre slip, bumps, near misses and police threat; its intensity slider and tuning live on that component).")] public bool addRumbleDriver = true;
+
             [Header("Anchors (local, origin on the ground at mid-wheelbase)")]
             [Tooltip("Rider seat anchor offset from (0, seatHeight, 0).")] public Vector3 riderAnchorOffset = new Vector3(0f, 0f, -0.15f);
             [Tooltip("Head anchor offset from (0, seatHeight, 0) for the first-person camera.")] public Vector3 headAnchorOffset = new Vector3(0f, 0.75f, 0.1f);
@@ -139,6 +142,8 @@ namespace NoHesi
             }
 
             controller.BindHierarchy(rb, front, rear, riderAnchor, headAnchor, chaseAnchor, frontVisual, rearVisual);
+
+            if (s.addRumbleDriver && go.GetComponent<RumbleDriver>() == null) go.AddComponent<RumbleDriver>();
         }
 
         /// <summary>Sets the rigidbody's mass and the explicit inertia tensor scaled to it (the settings describe a 275 kg

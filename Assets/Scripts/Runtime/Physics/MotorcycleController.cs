@@ -55,6 +55,7 @@ namespace NoHesi
         [Tooltip("After ResetTo at speed, feed both WheelColliders a motor torque for a few steps until they roll at the road speed (WheelCollider.rpm has no setter), so a run does not start with a wheel-lock skid.")] public bool spinUpWheelsOnReset = true;
         [Tooltip("Most steps the spin-up may take; slip and acceleration telemetry are reported as settled during them.")] public int spinUpMaxSteps = 6;
         [Tooltip("Largest torque (Nm) used to spin a wheel up.")] public float spinUpMaxTorqueNm = 6000f;
+        [Tooltip("The spin-up ends early once both wheels are within this fraction of the road speed.")] [Range(0.005f, 0.2f)] public float spinUpToleranceFraction = 0.03f;
 
         [Header("Landing effects (applied by the crash system from design §7.6)")]
         [Tooltip("Peak steer jitter (deg) of a Hard/Slam landing; decays over the duration the crash system requests.")] public float landingJitterAmplitudeDeg = 4f;
@@ -385,6 +386,7 @@ namespace NoHesi
                 assistInputPending = false;
                 assistRearBrake = 0f; assistThrottleScale = 1f;
             }
+            if (crashed) spinUpStepsLeft = 0;
             bool settling = spinUpStepsLeft > 0;
 
             // ---- 2. Weather / surface ----
@@ -438,10 +440,11 @@ namespace NoHesi
             {
                 float wheelRadius = Mathf.Max(0.05f, spec.wheelRadiusM);
                 rearRadS = speed / wheelRadius;             // the engine model sees the matched wheel speed, so the clutch stays locked
-                SpinUp(frontWheel, speed, wheelRadius, dt);
-                SpinUp(rearWheel, speed, wheelRadius, dt);
-                spinUpStepsLeft--;
+                bool frontThere = SpinUp(frontWheel, speed, wheelRadius, dt);
+                bool rearThere = SpinUp(rearWheel, speed, wheelRadius, dt);
+                spinUpStepsLeft = frontThere && rearThere ? 0 : spinUpStepsLeft - 1;   // done as soon as both wheels roll at the road speed
             }
+            else if (frontWheel.motorTorque != 0f) frontWheel.motorTorque = 0f;         // the front is only ever driven by the spin-up
 
             // ---- 5. Rider position and centre of mass ----
             if (!riderOffsetExternal) UpdateRiderOffsetFromInput(control.RiderWeight, dt);
@@ -595,15 +598,23 @@ namespace NoHesi
                 Mathf.MoveTowards(riderOffset.z, z, rate));
         }
 
-        /// <summary>Feeds a wheel the torque that brings its rim speed to the road speed within one step (I = ½·m·r²), capped.</summary>
-        void SpinUp(WheelCollider wheel, float speedMs, float radius, float dt)
+        /// <summary>Feeds a wheel the torque that brings its rim speed to the road speed within one step (I = ½·m·r²), capped.
+        /// Returns true once the wheel is already within tolerance of the road speed (no torque is applied then).</summary>
+        bool SpinUp(WheelCollider wheel, float speedMs, float radius, float dt)
         {
             float targetRadS = speedMs / radius;
             float currentRadS = wheel.rpm * Units.RpmToRadS;
-            float inertia = 0.5f * Mathf.Max(1f, wheel.mass) * radius * radius;
-            float torque = inertia * (targetRadS - currentRadS) / Mathf.Max(1e-4f, dt);
+            float error = targetRadS - currentRadS;
             wheel.brakeTorque = 0f;
+            if (Mathf.Abs(error) <= Mathf.Max(0.5f, Mathf.Abs(targetRadS) * Mathf.Clamp01(spinUpToleranceFraction)))
+            {
+                wheel.motorTorque = 0f;
+                return true;
+            }
+            float inertia = 0.5f * Mathf.Max(1f, wheel.mass) * radius * radius;
+            float torque = inertia * error / Mathf.Max(1e-4f, dt);
             wheel.motorTorque = Mathf.Clamp(torque, -Mathf.Abs(spinUpMaxTorqueNm), Mathf.Abs(spinUpMaxTorqueNm));
+            return false;
         }
 
         /// <summary>Decaying steer oscillation after a hard landing (deg this step).</summary>

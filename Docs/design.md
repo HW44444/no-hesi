@@ -249,7 +249,7 @@ A gentle crosswind (0–4 m/s lateral force equivalent) on bridges and elevated 
 
 ### 6.1 Hybrid model
 
-The bike is a Unity `Rigidbody` with two `WheelCollider`s (front, rear) that provide suspension and longitudinal/lateral tyre friction. On top of this, custom forces and torques are applied every `FixedUpdate` (physics step 1/120 s, interpolation on):
+The bike is a Unity `Rigidbody` with two `WheelCollider`s (front, rear) that provide suspension and longitudinal/lateral tyre friction. On top of this, custom forces and torques are applied every `FixedUpdate` (physics step 1/100 s as fixed by `Docs/architecture.md` §3, interpolation on):
 
 1. **Lean torque** about the bike's longitudinal axis, driving the actual lean toward a target lean computed by Core (`LeanModel`).
 2. **Centre-of-mass shift** (`Rigidbody.centerOfMass`) for rider position and lean.
@@ -820,7 +820,7 @@ Mix: master, engine, environment (wind/rain/traffic), effects, UI. The engine is
 
 ## 15. Performance and optimisation
 
-Target: **60 FPS** at 1080p on the Medium preset, 120 Hz physics.
+Target: **60 FPS** at 1080p on the Medium preset, 100 Hz physics (`Time.fixedDeltaTime = 0.01`; every gain in the physics, wheelie and crash models is tuned at this step).
 
 | Technique | Detail |
 |---|---|
@@ -834,7 +834,7 @@ Target: **60 FPS** at 1080p on the Medium preset, 120 Hz physics.
 | **GC** | No per-frame allocations in Runtime update loops (verified with the Profiler in PlayMode tests); strings on the HUD use cached labels updated only on change. |
 | **Audio** | `OnAudioFilterRead` generators are branch-free inner loops; at most 2 streaming generators (engine, wind), everything else is pre-rendered clips. |
 
-Budget per frame (Medium, 16.6 ms): rendering 9 ms, physics 2.5 ms (2 fixed steps), scripts 2 ms, audio 1 ms, UI 0.5 ms, headroom 1.6 ms.
+Budget per frame (Medium, 16.6 ms): rendering 9 ms, physics 2.5 ms (1–2 fixed steps: 100 Hz against 60 FPS averages 1.67 per frame), scripts 2 ms, audio 1 ms, UI 0.5 ms, headroom 1.6 ms.
 
 ---
 

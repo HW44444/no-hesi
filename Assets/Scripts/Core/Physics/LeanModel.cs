@@ -77,6 +77,10 @@ namespace NoHesi.Core
             public float GripFadeSlipStart;
             /// <summary>Combined tyre slip at which the roll controller has no authority left (near the sliding asymptote).</summary>
             public float GripFadeSlipEnd;
+            /// <summary>Lean (deg) from which the REAR tyre's slip counts in full for the fade. Upright, a spinning or locked
+            /// rear does not take the bike's balance away (the front steers it), so its slip is weighted by |lean| / this;
+            /// leaned over, a sliding rear lets the bike down. 0 = always count the rear in full.</summary>
+            public float RearSlipLeanFullDeg;
 
             // ---- Expert mode ----
             /// <summary>Expert mode (design §6.3): the bar input is inverted above InvertSteerSpeedMs so the player pushes the bar.</summary>
@@ -146,6 +150,7 @@ namespace NoHesi.Core
                 AirborneAuthority = 0.3f,
                 GripFadeSlipStart = 1.2f,
                 GripFadeSlipEnd = 2.2f,
+                RearSlipLeanFullDeg = 20f,
 
                 InvertSteerAtSpeed = false,
                 InvertSteerSpeedMs = 8.33f,
@@ -336,10 +341,17 @@ namespace NoHesi.Core
         }
 
         /// <summary>Authority of the roll controller for the worse of the two tyre slips: 1 up to GripFadeSlipStart,
-        /// 0 from GripFadeSlipEnd. The controller stands for the moments the tyres produce; sliding tyres produce none.</summary>
-        public float GripAuthority(float frontSlip, float rearSlip)
+        /// 0 from GripFadeSlipEnd. The controller stands for the moments the tyres produce; sliding tyres produce none.
+        /// This overload counts the rear in full (a leaned bike).</summary>
+        public float GripAuthority(float frontSlip, float rearSlip) => GripAuthority(frontSlip, rearSlip, 90f);
+
+        /// <summary>Authority at a lean angle: the front tyre's slip always counts, the rear's is weighted by the lean
+        /// (RearSlipLeanFullDeg), so a wheelspin launch or a locked rear brake in a straight line keeps the bike balanced
+        /// while a rear slide in a corner does not.</summary>
+        public float GripAuthority(float frontSlip, float rearSlip, float leanDeg)
         {
-            float slip = MathUtil.Max(MathUtil.Abs(frontSlip), MathUtil.Abs(rearSlip));
+            float rearWeight = cfg.RearSlipLeanFullDeg > 1e-3f ? MathUtil.Clamp01(MathUtil.Abs(leanDeg) / cfg.RearSlipLeanFullDeg) : 1f;
+            float slip = MathUtil.Max(MathUtil.Abs(frontSlip), MathUtil.Abs(rearSlip) * rearWeight);
             float start = cfg.GripFadeSlipStart;
             float end = MathUtil.Max(start + 1e-3f, cfg.GripFadeSlipEnd);
             return 1f - MathUtil.Clamp01((slip - start) / (end - start));
@@ -370,7 +382,7 @@ namespace NoHesi.Core
             o.StabilityBlend = StabilityBlend(v);
             o.DirectSteerBlend = DirectSteerBlend(v);
             o.MappedSteer = steer;
-            o.GripAuthority = GripAuthority(i.FrontSlip, i.RearSlip);
+            o.GripAuthority = GripAuthority(i.FrontSlip, i.RearSlip, i.LeanDeg);
 
             // ---- Target lean ----
             float targetDeg = TargetLeanDeg(steer, v, i.GripMultiplier);

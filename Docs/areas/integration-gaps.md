@@ -22,7 +22,7 @@ Limitations:
 - Segment meshes are rebuilt from scratch on pool reuse (one per frame from the queue; the EnsureGenerated guarantee path may build several in one frame when the player teleports). The spline table is never trimmed (~1.4 MB per 50 km).
 - PlayMode tests are compile-checked only; they have not executed in Unity here. Mesh/collider cooking and particle behaviour were reasoned about, not observed.
 - Visor droplets are only a scalar (IWeatherState.VisorDroplets); standing-water patches are flat glossy quads placed by RainEffects above wetness 0.8; neon uses renderer toggling rather than fades.
-- Design §5.3 street/boulevard/ramp archetypes are not generated (highway only); RoadArchetype.HasOncomingTraffic is therefore false everywhere and RoadNetwork.HasOncomingTrafficAt (bound by name from Traffic) keeps the oncoming carriageway empty behind a median barrier.
+- Design §5.3 street districts (ramp → city street / coastal boulevard → ramp) are generated on the same single road: intersections are dead-end cross-street stubs with always-green lights, zebra crossings are visual only, no pedestrians or parked cars. RoadArchetype.HasOncomingTraffic is true on CityStreet/Boulevard only; RoadNetwork.HasOncomingTrafficAt (bound by name from Traffic) keeps the highway's oncoming carriageway empty behind its median barrier.
 - WeatherSystem reads the Traffic area's TrafficManager.Active (read-only) for the truck spray occlusion term of IWeatherState.Visibility; without a manager the term is 0.
 - The 7 failing tests in the full suite are Physics-area EngineModel tests (another agent mid-edit); none are in Environment files and no shared file was modified.
 - RainEffects.VehicleSpray pool root is created lazily; without a RainEffects instance, stale emitters are only pruned on the next VehicleSpray call.
@@ -111,7 +111,7 @@ Limitations:
 - Lane gains shift lane indices by nearest geometric lane centre (the sample carries no side for gains); lane drops use RoadSample.LaneDropsOnLeft.
 - A vehicle stepped without a manager uses a fixed 120 m lane-drop distance from the sample flag (TrafficManager.FallbackLaneDropDistanceM).
 - Drivers react to a close pass with a brake tap (startle, 30 %, 0.2 s), not a swerve; the horn is WorldAudio's own near-miss reaction. After a crash the Crash area's CrashSystem.Ragdoll pelvis is registered as a stopped obstacle (Brake state for followers). Motorcycles lane-split as an offset onto the lane line without registering in the neighbour lane.
-- Oncoming traffic spawns only where RoadNetwork.HasOncomingTrafficAt is true (never on the generated highway); the TrafficRewards combo is reset by the detectors' per-scene RunStarted handlers rather than a static subscription.
+- Oncoming traffic spawns only where RoadNetwork.HasOncomingTrafficAt is true at the spawn point (city streets and boulevards, never the highway); the TrafficRewards combo is reset by the detectors' per-scene RunStarted handlers rather than a static subscription.
 - Near-miss tiers are computed by ProximityRules but money comes from Progression's Economy formula; tiers are derivable from NearMissInfo.GapM/ClosingSpeedMs for UI/audio.
 - LaneSplitInfo.GapM is the vehicle-to-vehicle width (both side gaps plus the bike width), not a single-side gap.
 - Rain spray is attached through a by-name binding to RainEffects.VehicleSpray; without the Environment assembly it is a no-op.

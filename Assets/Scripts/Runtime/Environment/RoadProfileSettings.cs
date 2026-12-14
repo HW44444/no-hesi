@@ -27,6 +27,14 @@ namespace NoHesi.Environment
         [Tooltip("Height of the median barrier.")] public float medianBarrierHeight = 0.8f;
         [Tooltip("Thickness of the median barrier (clamped to the median width).")] public float medianBarrierThickness = 0.5f;
 
+        [Header("Streets (design §5.3: city street, coastal boulevard)")]
+        [Tooltip("Width of the cross street at an intersection, measured along the main road.")] public float crossStreetWidthM = 11f;
+        [Tooltip("Length of the cross-street stub from the edge of the main road into the city; it ends in a wall so the world stays closed.")] public float crossStreetLengthM = 45f;
+        [Tooltip("Length (along the main road) of the zebra crossings painted before and after each intersection.")] public float crosswalkLengthM = 3f;
+        [Tooltip("Width of one zebra stripe; the gaps between stripes are as wide.")] public float crosswalkStripeM = 0.5f;
+        [Tooltip("Distance between the zebra crossing and the edge of the cross street.")] public float crosswalkSetbackM = 1.2f;
+        [Tooltip("Thickness of the stop line painted across the mouth of a cross street.")] public float stopLineWidthM = 0.4f;
+
         [Header("Tunnels")]
         [Tooltip("Clear height of the tunnel above the road.")] public float tunnelHeight = 6f;
         [Tooltip("Thickness of the tunnel shell seen from outside.")] public float tunnelWallThickness = 0.8f;

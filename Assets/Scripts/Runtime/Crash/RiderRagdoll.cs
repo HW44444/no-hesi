@@ -10,7 +10,8 @@ namespace NoHesi
     /// and gear colours from the save. While riding the bones are kinematic, parented under the bike's RiderAnchor and
     /// posed every frame from the RiderPoseModel (torso over the tank or tucked with the rider weight input, hang-off
     /// into the lean, head level and looking ahead) with the hands on the bars and the feet on the pegs through the
-    /// analytic TwoBoneIk. While mounted the head and torso colliders stay live as trigger sensors: touching a solid
+    /// analytic TwoBoneIk. While mounted the head and torso act as contact sensors: every physics step their volumes are
+    /// swept from where they were to where they are (so nothing thin is skipped at 300 km/h) and touching a solid
     /// object (design §8.2, e.g. the helmet clips a truck's mirror) raises MountedContact for the CrashSystem.
     /// Release() detaches the hierarchy, makes everything dynamic and launches it; joints whose mounted pose lies
     /// outside their anatomical twist limits (the tucked spine and neck) start with limits that contain the pose and
@@ -98,9 +99,10 @@ namespace NoHesi
         [Tooltip("Mount on the player's bike automatically in Start when no CrashSystem binds this ragdoll.")] public bool autoMount = true;
 
         [Header("Mounted contact sensors (design §8.2)")]
-        [Tooltip("Keep the head and torso colliders live as triggers while mounted and raise MountedContact when they touch a solid object, so clipping something with the rider's body is a crash even when the bike's frame misses it.")] public bool mountedContactSensors = true;
+        [Tooltip("Sweep the head and torso volumes through the world every physics step while mounted and raise MountedContact when they touch a solid object, so clipping something with the rider's body is a crash even when the bike's frame misses it.")] public bool mountedContactSensors = true;
         [Tooltip("Layers that count as solid objects for the mounted sensors (the road is left to the lean/fall rules).")] public LayerMask mountedContactLayers = (1 << Layers.Traffic) | (1 << Layers.Police) | (1 << Layers.Environment);
         [Tooltip("Seconds after mounting during which sensor contacts are ignored (spawning next to something).")] public float mountedContactGraceS = 0.25f;
+        [Tooltip("A sensor that moved further than this in one physics step (m) was teleported (ResetTo / respawn): the sweep is skipped for that step instead of raking everything in between.")] public float sensorTeleportDistanceM = 3f;
 
         [Header("Release")]
         [Tooltip("Let the released body parts collide with the bike (off: the rider passes through the bike, avoiding a violent push-out from the overlapping mounted pose).")] public bool collideWithBike = false;
@@ -149,6 +151,10 @@ namespace NoHesi
         float mountedAtFixedTime;
         int mountedContactCount;
         bool limitsSettling;
+        readonly RaycastHit[] sensorHits = new RaycastHit[8];
+        readonly Collider[] sensorOverlaps = new Collider[8];
+        Vector3 prevHeadCentre, prevTorsoCentre;
+        bool hasPrevSensorPose;
 
         /// <summary>Impulse per kilogram (m/s) of any released body part hitting something; for the crash audio.</summary>
         public event Action<float> Impact;
@@ -171,8 +177,6 @@ namespace NoHesi
         /// <summary>Twist limits (deg) currently set on a part's joint (equal to the anatomical ones once settled).</summary>
         public float CurrentTwistLowDeg(Part p) => currentTwistLow[(int)p];
         public float CurrentTwistHighDeg(Part p) => currentTwistHigh[(int)p];
-        /// <summary>True for the parts that act as contact sensors while mounted.</summary>
-        public static bool IsSensorPart(Part p) => p == Part.Head || p == Part.Torso;
         public float TotalMassKg { get; private set; }
 
         public Transform GetBone(Part p) => bones[(int)p];
@@ -472,7 +476,8 @@ namespace NoHesi
 
         void FixedUpdate()
         {
-            if (!released || !limitsSettling) return;
+            if (!released) { if (mounted && built) SweepMountedSensors(); return; }
+            if (!limitsSettling) return;
             float step = Mathf.Max(1f, limitSettleRateDegS) * Time.fixedDeltaTime;
             bool any = false;
             for (int i = 0; i < PartCount; i++)
@@ -573,18 +578,12 @@ namespace NoHesi
                 var rb = bodies[i];
                 rb.collisionDetectionMode = CollisionDetectionMode.Discrete;
                 rb.isKinematic = true;
-                // Head and torso stay live as triggers (kinematic bodies still report trigger overlaps); the limbs are off.
-                bool sensor = mountedContactSensors && IsSensorPart((Part)i);
-                colliders[i].enabled = false;             // also clears earlier IgnoreCollision pairs
-                colliders[i].isTrigger = sensor;
-                colliders[i].enabled = sensor;
-                if (sensor)
-                    for (int b = 0; b < bikeColliders.Length; b++)
-                        if (bikeColliders[b] != null) Physics.IgnoreCollision(colliders[i], bikeColliders[b], true);
+                colliders[i].enabled = false;             // the mounted body never pushes anything; the sensors sweep instead
             }
             lastImpact = 0f; maxImpact = 0f; impactCount = 0;
             mountedContactCount = 0;
             mountedAtFixedTime = Time.fixedTime;
+            hasPrevSensorPose = false;
             if (controller != null) UpdatePose(0f);
         }
 
@@ -675,12 +674,7 @@ namespace NoHesi
             // joints were created with; start from limits that contain it and close them over the next moments.
             WidenTwistLimitsToPose();
 
-            for (int i = 0; i < PartCount; i++)
-            {
-                colliders[i].enabled = false;             // sensors off first so the trigger flag and ignore pairs reset cleanly
-                colliders[i].isTrigger = false;
-                colliders[i].enabled = true;
-            }
+            for (int i = 0; i < PartCount; i++) colliders[i].enabled = true;
             // IgnoreCollision state is cleared whenever a collider is disabled, so it is re-applied on every release.
             for (int i = 0; i < PartCount; i++)
             {
@@ -703,11 +697,77 @@ namespace NoHesi
             }
         }
 
-        internal void ReportMountedContact(Part part, Collider other)
+        // ------------------------------------------------------------------ mounted contact sensors
+
+        /// <summary>Sweeps the head sphere and the torso capsule from their pose at the previous physics step to the current
+        /// one against the solid layers. A swept query cannot tunnel through a mirror or a sign post however fast the bike
+        /// goes, and it also reports objects that moved into the rider. Allocation-free.</summary>
+        void SweepMountedSensors()
         {
-            if (released || !mounted || !mountedContactSensors || other == null || other.isTrigger) return;
-            if ((mountedContactLayers.value & (1 << other.gameObject.layer)) == 0) return;
-            if (Time.fixedTime - mountedAtFixedTime < mountedContactGraceS) return;
+            if (!mountedContactSensors || mountedContactLayers.value == 0) { hasPrevSensorPose = false; return; }
+            var headCol = (SphereCollider)colliders[(int)Part.Head];
+            var torsoCol = (CapsuleCollider)colliders[(int)Part.Torso];
+            Transform head = bones[(int)Part.Head], torso = bones[(int)Part.Torso];
+            Vector3 headCentre = head.TransformPoint(headCol.center);
+            Vector3 torsoCentre = torso.TransformPoint(torsoCol.center);
+            float teleport = Mathf.Max(0.1f, sensorTeleportDistanceM);
+            bool teleported = hasPrevSensorPose && (headCentre - prevHeadCentre).sqrMagnitude > teleport * teleport;
+            if (!hasPrevSensorPose || teleported || Time.fixedTime - mountedAtFixedTime < mountedContactGraceS)
+            {
+                prevHeadCentre = headCentre; prevTorsoCentre = torsoCentre; hasPrevSensorPose = true;
+                return;
+            }
+            int mask = mountedContactLayers.value;
+
+            Collider hit = SweepSphere(prevHeadCentre, headCentre, headCol.radius, mask);
+            if (hit != null) ReportMountedContact(Part.Head, hit);
+
+            float half = Mathf.Max(0f, torsoCol.height * 0.5f - torsoCol.radius);
+            Vector3 axis = torso.up * half;
+            hit = SweepCapsule(prevTorsoCentre, torsoCentre, axis, torsoCol.radius, mask);
+            if (hit != null) ReportMountedContact(Part.Torso, hit);
+
+            prevHeadCentre = headCentre;
+            prevTorsoCentre = torsoCentre;
+        }
+
+        Collider SweepSphere(Vector3 from, Vector3 to, float radius, int mask)
+        {
+            Vector3 delta = to - from;
+            float dist = delta.magnitude;
+            if (dist < 1e-3f)
+                return Physics.OverlapSphereNonAlloc(to, radius, sensorOverlaps, mask, QueryTriggerInteraction.Ignore) > 0 ? sensorOverlaps[0] : null;
+            int n = Physics.SphereCastNonAlloc(from, radius, delta / dist, sensorHits, dist, mask, QueryTriggerInteraction.Ignore);
+            return Nearest(n);
+        }
+
+        Collider SweepCapsule(Vector3 from, Vector3 to, Vector3 halfAxis, float radius, int mask)
+        {
+            Vector3 delta = to - from;
+            float dist = delta.magnitude;
+            if (dist < 1e-3f)
+                return Physics.OverlapCapsuleNonAlloc(to - halfAxis, to + halfAxis, radius, sensorOverlaps, mask, QueryTriggerInteraction.Ignore) > 0 ? sensorOverlaps[0] : null;
+            int n = Physics.CapsuleCastNonAlloc(from - halfAxis, from + halfAxis, radius, delta / dist, sensorHits, dist, mask, QueryTriggerInteraction.Ignore);
+            return Nearest(n);
+        }
+
+        Collider Nearest(int count)
+        {
+            Collider best = null;
+            float bestDist = float.MaxValue;
+            for (int i = 0; i < count; i++)
+            {
+                if (sensorHits[i].collider == null || sensorHits[i].distance >= bestDist) continue;
+                best = sensorHits[i].collider;
+                bestDist = sensorHits[i].distance;
+            }
+            return best;
+        }
+
+        void ReportMountedContact(Part part, Collider other)
+        {
+            if (released || !mounted || other == null) return;
+            if (bikeRoot != null && other.transform.IsChildOf(bikeRoot)) return;      // never the bike itself, whatever the mask says
             mountedContactCount++;
             MountedContact?.Invoke(other, part);
         }
@@ -721,24 +781,12 @@ namespace NoHesi
         }
     }
 
-    /// <summary>Collision relay on each ragdoll body part: RiderRagdoll.Impact once released, and the head/torso trigger
-    /// sensors' contacts (RiderRagdoll.MountedContact) while mounted.</summary>
+    /// <summary>Collision relay on each ragdoll body part (raises RiderRagdoll.Impact once released).</summary>
     public sealed class RagdollPart : MonoBehaviour
     {
         public RiderRagdoll Owner;
         public Rigidbody Body;
         public RiderRagdoll.Part Kind;
-
-        void OnTriggerEnter(Collider other)
-        {
-            if (Owner != null) Owner.ReportMountedContact(Kind, other);
-        }
-
-        // A contact that began inside the post-mount grace period still counts once the grace is over.
-        void OnTriggerStay(Collider other)
-        {
-            if (Owner != null) Owner.ReportMountedContact(Kind, other);
-        }
 
         void OnCollisionEnter(Collision collision)
         {

@@ -9,6 +9,10 @@ namespace NoHesi.Environment
     /// Dresses every built road segment with pooled city blocks (buildings with LODGroups, neon,
     /// land slabs), palms, street lights, distant skyline billboards and one scrolling ocean plane.
     /// Listens to RoadNetwork.SegmentBuilt/SegmentReleased so dressing streams with the road.
+    /// Street archetypes (design §5.3) are dressed differently: a city street has compact blocks right behind the
+    /// kerb on both sides, a coastal boulevard has the ocean on the left, neon storefronts on the right and palms
+    /// down its median; both keep their cross streets free of buildings and get traffic lights at every
+    /// intersection (always green for the main road).
     /// Everything is deterministic per road seed and segment index.
     /// </summary>
     [DefaultExecutionOrder(-200)]
@@ -40,6 +44,17 @@ namespace NoHesi.Environment
         [Tooltip("Neon colours used for strips and signs.")] public Color[] neonColors = { new Color(1f, 0.1f, 0.7f), new Color(0.1f, 0.9f, 1f), new Color(1f, 0.55f, 0.1f) };
         [Tooltip("Neon emissive intensity.")] public float neonIntensity = 4f;
         [Tooltip("Neon factor (0 day .. 1 night) above which neon switches on.")] [Range(0f, 1f)] public float neonOnThreshold = 0.3f;
+
+        [Header("Streets (design §5.3)")]
+        [Tooltip("Gap between the barrier and the first building row on city streets and boulevards (compact blocks, storefronts).")] public float streetSetbackM = 4f;
+        [Tooltip("Height range of the boulevard storefronts.")] public Vector2 storefrontHeightRange = new Vector2(5f, 9f);
+        [Tooltip("Height of the neon sign band on a storefront facade.")] public float storefrontSignHeightM = 3.8f;
+        [Tooltip("Clear distance kept between a building and the edge of a cross street.")] public float crossStreetClearanceM = 2f;
+        [Tooltip("Narrowest building squeezed in next to a cross street; narrower plots stay empty.")] public float minStreetBuildingWidthM = 9f;
+        [Tooltip("Spacing of the palms down the median of a boulevard.")] public float boulevardPalmSpacingM = 16f;
+        [Tooltip("Height of the traffic-light mast at intersections.")] public float signalHeightM = 6.5f;
+        [Tooltip("Colour of the lit lens: the main road always has green (design §5.3).")] public Color signalGreen = new Color(0.1f, 1f, 0.35f);
+        [Tooltip("Emissive intensity of the lit lens.")] public float signalIntensity = 5f;
 
         [Header("Palms")]
         [Tooltip("Spacing of palms along the verge.")] public float palmSpacingM = 24f;
@@ -108,6 +123,8 @@ namespace NoHesi.Environment
             public Vector3 BulbWorld;
         }
 
+        sealed class Signal : Dressing { public Transform Pole, Arm, Housing, Red, Amber, Green; }
+
         sealed class Slab : Dressing { public BoxCollider Collider; }
         sealed class Billboard : Dressing { public Transform Box, Strip; public MeshRenderer StripRenderer; }
 
@@ -128,6 +145,7 @@ namespace NoHesi.Environment
             public readonly List<Lamp> Lamps = new List<Lamp>(32);
             public readonly List<Slab> Slabs = new List<Slab>(32);
             public readonly List<Billboard> Billboards = new List<Billboard>(8);
+            public readonly List<Signal> Signals = new List<Signal>(8);
         }
 
         RoadNetwork road;
@@ -137,12 +155,14 @@ namespace NoHesi.Environment
         Pool<Lamp> lampPool;
         Pool<Slab> slabPool;
         Pool<Billboard> billboardPool;
+        Pool<Signal> signalPool;
         readonly List<SegmentDressing> live = new List<SegmentDressing>(16);
         readonly Stack<SegmentDressing> freeDressings = new Stack<SegmentDressing>(16);
         readonly List<int> liveIndices = new List<int>(32);
         Material[] wallMaterials;
         Material glassMaterial, trunkMaterial, frondMaterial, poleMaterial, bulbOffMaterial, bulbOnMaterial, landMaterial, skylineMaterial, oceanMaterial, darkMaterial;
         Material[] neonMaterials;
+        Material signalGreenMaterial;
         GameObject oceanGo;
         Texture2D oceanTexture;
         bool neonOn;
@@ -153,6 +173,11 @@ namespace NoHesi.Environment
         public int LiveSegmentCount => live.Count;
         public bool NeonOn => neonOn;
         public int ActiveLampLights { get; private set; }
+        /// <summary>Traffic lights currently placed at intersections of live street segments.</summary>
+        public int LiveSignalCount
+        {
+            get { int n = 0; for (int i = 0; i < live.Count; i++) n += live[i].Signals.Count; return n; }
+        }
 
         void Awake()
         {
@@ -164,6 +189,7 @@ namespace NoHesi.Environment
             lampPool = new Pool<Lamp>(MakeLamp);
             slabPool = new Pool<Slab>(MakeSlab);
             billboardPool = new Pool<Billboard>(MakeBillboard);
+            signalPool = new Pool<Signal>(MakeSignal);
             if (ocean) CreateOcean();
         }
 
@@ -212,6 +238,7 @@ namespace NoHesi.Environment
             darkMaterial = PrimitiveFactory.Lit(new Color(0.15f, 0.15f, 0.17f), 0.2f);
             neonMaterials = new Material[Mathf.Max(1, neonColors.Length)];
             for (int i = 0; i < neonMaterials.Length; i++) neonMaterials[i] = PrimitiveFactory.Emissive(neonColors.Length > 0 ? neonColors[i] : Color.magenta, neonIntensity);
+            signalGreenMaterial = PrimitiveFactory.Emissive(signalGreen, signalIntensity);
         }
 
         // ---------------------------------------------------------------- factories
@@ -278,6 +305,19 @@ namespace NoHesi.Environment
             var s = new Slab { Root = PrimitiveFactory.Box("Land", dressingRoot, Vector3.zero, Vector3.one, landMaterial, true, Layers.Environment) };
             s.Collider = s.Root.GetComponent<BoxCollider>();
             return s;
+        }
+
+        Signal MakeSignal()
+        {
+            var g = new Signal { Root = new GameObject("TrafficLight") };
+            g.Root.transform.SetParent(dressingRoot, false);
+            g.Pole = PrimitiveFactory.Cylinder("Pole", g.Root.transform, Vector3.zero, Quaternion.identity, 0.1f, 1f, poleMaterial, false, Layers.Environment).transform;
+            g.Arm = PrimitiveFactory.Cylinder("Arm", g.Root.transform, Vector3.zero, Quaternion.identity, 0.07f, 1f, poleMaterial, false, Layers.Environment).transform;
+            g.Housing = PrimitiveFactory.Box("Housing", g.Root.transform, Vector3.zero, new Vector3(0.5f, 1.4f, 0.3f), darkMaterial, false, Layers.Environment).transform;
+            g.Red = PrimitiveFactory.Box("Red", g.Root.transform, Vector3.zero, new Vector3(0.3f, 0.3f, 0.06f), bulbOffMaterial, false, Layers.Environment).transform;
+            g.Amber = PrimitiveFactory.Box("Amber", g.Root.transform, Vector3.zero, new Vector3(0.3f, 0.3f, 0.06f), bulbOffMaterial, false, Layers.Environment).transform;
+            g.Green = PrimitiveFactory.Box("Green", g.Root.transform, Vector3.zero, new Vector3(0.3f, 0.3f, 0.06f), signalGreenMaterial, false, Layers.Environment).transform;
+            return g;
         }
 
         Billboard MakeBillboard()
@@ -352,7 +392,8 @@ namespace NoHesi.Environment
             for (int i = 0; i < d.Lamps.Count; i++) { d.Lamps[i].Light.enabled = false; lampPool.Return(d.Lamps[i]); }
             for (int i = 0; i < d.Slabs.Count; i++) slabPool.Return(d.Slabs[i]);
             for (int i = 0; i < d.Billboards.Count; i++) billboardPool.Return(d.Billboards[i]);
-            d.Buildings.Clear(); d.Palms.Clear(); d.Lamps.Clear(); d.Slabs.Clear(); d.Billboards.Clear();
+            for (int i = 0; i < d.Signals.Count; i++) signalPool.Return(d.Signals[i]);
+            d.Buildings.Clear(); d.Palms.Clear(); d.Lamps.Clear(); d.Slabs.Clear(); d.Billboards.Clear(); d.Signals.Clear();
             d.Index = -1;
             freeDressings.Push(d);
         }
@@ -378,6 +419,11 @@ namespace NoHesi.Environment
             bool bridge = plan.Kind == RoadSegmentKind.Bridge;
             float start = spline.SegmentStart(index), end = spline.SegmentEnd(index);
             float edge = road.profile.shoulderWidth + road.profile.barrierThickness;
+            // Street archetypes (design §5.3): the boulevard runs along the shore, a city street has blocks on both sides.
+            bool street = plan.IsStreet;
+            bool boulevard = plan.Kind == RoadSegmentKind.Boulevard;
+            if (street) coastalLeft = RoadArchetype.IsCoastal(plan.Kind);
+            float crossHalf = road.profile.crossStreetWidthM * 0.5f;
 
             // Land slabs and buildings per plot.
             for (float dist = start + blockSpacingM * 0.5f; dist < end; dist += blockSpacingM)
@@ -389,7 +435,19 @@ namespace NoHesi.Environment
                     float outer = (side < 0 ? -tmp.OuterEdge : tmp.OuterEdge) + side * edge;
                     if (!cityHere) continue;
                     PlaceSlab(d, ref tmp, outer + side * (road.profile.vergeWidth + slabWidth * 0.5f - 1f), Mathf.Min(blockSpacingM + 2f, end - dist + blockSpacingM * 0.5f));
-                    if (rng.NextDouble() >= gapChance)
+                    if (street)
+                    {
+                        // Compact blocks / storefronts right behind the barrier, kept out of the cross streets.
+                        float maxWidth = float.PositiveInfinity;
+                        if (RoadArchetype.HasCrossStreet(plan.Kind, side < 0 ? LaneSide.Left : LaneSide.Right))
+                            maxWidth = 2f * (RoadIntersections.DistanceToNearest(plan, end - start, dist - start) - crossHalf - crossStreetClearanceM);
+                        if (maxWidth >= minStreetBuildingWidthM)
+                        {
+                            float depth = Range(rng, buildingDepthRange);
+                            PlaceBuilding(d, rng, ref tmp, outer + side * (streetSetbackM + depth * 0.5f), depth, side, Mathf.Min(maxWidth, blockSpacingM - 2f), boulevard);
+                        }
+                    }
+                    else if (rng.NextDouble() >= gapChance)
                     {
                         float depth = Range(rng, buildingDepthRange);
                         PlaceBuilding(d, rng, ref tmp, outer + side * (road.profile.vergeWidth + setbackM + depth * 0.5f), depth, side);
@@ -402,8 +460,18 @@ namespace NoHesi.Environment
                 }
             }
 
-            // Palms along the verge on city sides.
-            if (!bridge)
+            // Palms: down the median and along the shore of a boulevard, none on the compact city street, otherwise
+            // along the verge on city sides.
+            if (boulevard)
+            {
+                for (float dist = start + 4f; dist < end; dist += Mathf.Max(4f, boulevardPalmSpacingM))
+                {
+                    if (!spline.SampleAt(dist, ref tmp)) continue;
+                    PlacePalm(d, rng, ref tmp, 0f);
+                    if (rng.NextDouble() < 0.5) PlacePalm(d, rng, ref tmp, -tmp.OuterEdge - (edge + 3f + (float)rng.NextDouble() * 3f));
+                }
+            }
+            else if (!bridge && !street)
             {
                 for (float dist = start + 6f; dist < end; dist += palmSpacingM)
                 {
@@ -423,7 +491,20 @@ namespace NoHesi.Environment
             {
                 if (!spline.SampleAt(dist, ref tmp)) continue;
                 int side = ((int)Mathf.Round(dist / period) & 1) == 0 ? 1 : -1;   // alternate sides
+                // No lamp post in the mouth of a cross street.
+                if (street && RoadArchetype.HasCrossStreet(plan.Kind, side < 0 ? LaneSide.Left : LaneSide.Right)
+                    && RoadIntersections.DistanceToNearest(plan, end - start, dist - start) < crossHalf + 1.5f) continue;
                 PlaceLamp(d, ref tmp, side, edge);
+            }
+
+            // Traffic lights at every intersection: one mast per direction on the far side of the junction, green for
+            // the main road (design §5.3: always green for the player's direction).
+            int crossings = RoadIntersections.Count(plan, end - start);
+            for (int k = 0; k < crossings; k++)
+            {
+                float centre = start + RoadIntersections.Offset(plan, end - start, k);
+                if (spline.SampleAt(Mathf.Min(end, centre + crossHalf + 1.5f), ref tmp)) PlaceSignal(d, ref tmp, 1, edge);
+                if (spline.SampleAt(Mathf.Max(start, centre - crossHalf - 1.5f), ref tmp)) PlaceSignal(d, ref tmp, -1, edge);
             }
 
             // Distant skyline across the water (and beyond the city on bridges).
@@ -455,14 +536,19 @@ namespace NoHesi.Environment
             d.Slabs.Add(slab);
         }
 
-        void PlaceBuilding(SegmentDressing d, System.Random rng, ref RoadSplineSample s, float lateral, float depth, int side)
+        /// <summary>
+        /// Places one pooled building. maxWidth limits the footprint along the road (plots next to a cross street);
+        /// storefront makes it a low boulevard shop with a neon sign band on the facade instead of a roof sign.
+        /// </summary>
+        void PlaceBuilding(SegmentDressing d, System.Random rng, ref RoadSplineSample s, float lateral, float depth, int side, float maxWidth = float.PositiveInfinity, bool storefront = false)
         {
             var b = buildingPool.Take();
-            float width = Range(rng, buildingWidthRange);
+            float width = Mathf.Min(Range(rng, buildingWidthRange), maxWidth);
             float u = (float)rng.NextDouble();
             float height = buildingHeightMin + (buildingHeightMax - buildingHeightMin) * u * u;
-            bool glass = rng.NextDouble() < glassTowerChance;
+            bool glass = rng.NextDouble() < glassTowerChance && !storefront;
             if (glass) height = Mathf.Min(buildingHeightMax * 1.1f, height * 1.5f + 20f);
+            if (storefront) height = Mathf.Lerp(storefrontHeightRange.x, storefrontHeightRange.y, u);
             var wall = glass ? glassMaterial : wallMaterials[rng.Next(wallMaterials.Length)];
             var neon = neonMaterials[rng.Next(neonMaterials.Length)];
 
@@ -500,8 +586,17 @@ namespace NoHesi.Environment
                     r.enabled = false;
                 }
             }
-            b.Sign.localPosition = new Vector3(face - side * 0.3f, height + roofH + 1.5f, 0f);
-            b.Sign.localScale = new Vector3(0.4f, 2.5f, Mathf.Min(width * 0.6f, 14f));
+            if (storefront)
+            {
+                // Shop sign: a neon band along the facade above the windows.
+                b.Sign.localPosition = new Vector3(face - side * 0.3f, Mathf.Min(storefrontSignHeightM, height - 0.6f), 0f);
+                b.Sign.localScale = new Vector3(0.4f, 1.1f, width * 0.85f);
+            }
+            else
+            {
+                b.Sign.localPosition = new Vector3(face - side * 0.3f, height + roofH + 1.5f, 0f);
+                b.Sign.localScale = new Vector3(0.4f, 2.5f, Mathf.Min(width * 0.6f, 14f));
+            }
             b.NeonRenderers[3].sharedMaterial = neonMaterials[rng.Next(neonMaterials.Length)];
             b.NeonRenderers[3].enabled = neonOn;
             b.Lod.RecalculateBounds();
@@ -543,6 +638,32 @@ namespace NoHesi.Environment
             l.Light.enabled = false;
             l.BulbWorld = l.Light.transform.position;
             d.Lamps.Add(l);
+        }
+
+        /// <summary>
+        /// A traffic-light mast behind the barrier on one side (+1 right: faces the player's direction of travel,
+        /// −1 left: faces the oncoming carriageway) with its arm over that carriageway and the green lens lit.
+        /// </summary>
+        void PlaceSignal(SegmentDressing d, ref RoadSplineSample s, int side, float edge)
+        {
+            var g = signalPool.Take();
+            float lateral = (side < 0 ? -s.OuterEdge : s.OuterEdge) + side * (edge + 0.5f);
+            g.Root.transform.SetPositionAndRotation(World(ref s, lateral, s.Elevation), Heading(ref s));
+            float h = Mathf.Max(3f, signalHeightM);
+            float reach = edge + 0.5f + (s.OuterEdge - s.InnerEdge) * 0.5f;   // out to the middle of the carriageway
+            g.Pole.localPosition = new Vector3(0f, h * 0.5f, 0f);
+            g.Pole.localScale = new Vector3(0.2f, h * 0.5f, 0.2f);
+            g.Arm.localPosition = new Vector3(-side * reach * 0.5f, h - 0.1f, 0f);
+            g.Arm.localRotation = Quaternion.Euler(0f, 0f, 90f);
+            g.Arm.localScale = new Vector3(0.14f, reach * 0.5f, 0.14f);
+            var head = new Vector3(-side * reach, h - 0.85f, 0f);
+            g.Housing.localPosition = head;
+            // Lenses on the face toward the approaching traffic: −forward for the player's side, +forward for the oncoming side.
+            float face = side > 0 ? -0.17f : 0.17f;
+            g.Red.localPosition = head + new Vector3(0f, 0.42f, face);
+            g.Amber.localPosition = head + new Vector3(0f, 0f, face);
+            g.Green.localPosition = head + new Vector3(0f, -0.42f, face);
+            d.Signals.Add(g);
         }
 
         void PlaceBillboard(SegmentDressing d, System.Random rng, ref RoadSplineSample s, float lateral)

@@ -74,6 +74,7 @@ namespace NoHesi
         [Tooltip("Fraction of the roll torque applied while both wheels are in the air.")] [Range(0f, 1f)] public float airborneAuthority = LeanModel.Settings.Default.AirborneAuthority;
         [Tooltip("Combined tyre slip (1 = friction peak) from which the roll and yaw controllers start losing authority: sliding tyres cannot right the bike, so gravity wins (low-side).")] public float gripFadeSlipStart = LeanModel.Settings.Default.GripFadeSlipStart;
         [Tooltip("Combined tyre slip at which the roll and yaw controllers have no authority left (the sliding asymptote is at ~2.4).")] public float gripFadeSlipEnd = LeanModel.Settings.Default.GripFadeSlipEnd;
+        [Tooltip("Lean (deg) from which the rear tyre's slip counts in full for that fade. Upright (wheelspin launch, locked rear brake) the rear's slip is ignored in proportion, because the front still balances the bike; 0 = always count it.")] public float rearSlipLeanFullDeg = LeanModel.Settings.Default.RearSlipLeanFullDeg;
 
         [Header("Expert mode")]
         [Tooltip("Invert the bar input above expertInvertSpeedMs so the player pushes the bar themselves (design §6.3). The lean model is unchanged; only the input mapping flips.")] public bool expertInvertSteer = LeanModel.Settings.Default.InvertSteerAtSpeed;
@@ -127,6 +128,7 @@ namespace NoHesi
             AirborneAuthority = airborneAuthority,
             GripFadeSlipStart = gripFadeSlipStart,
             GripFadeSlipEnd = gripFadeSlipEnd,
+            RearSlipLeanFullDeg = rearSlipLeanFullDeg,
             InvertSteerAtSpeed = expertInvertSteer,
             InvertSteerSpeedMs = expertInvertSpeedMs,
             InvertSteerBlendMs = expertInvertBlendMs,

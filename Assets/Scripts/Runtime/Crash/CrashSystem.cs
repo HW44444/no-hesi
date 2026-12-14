@@ -261,7 +261,7 @@ namespace NoHesi
         void OnRiderContact(Collider other, RiderRagdoll.Part part)
         {
             if (!riderContactCrashes || hasCrashed || other == null || controller == null || controller.Body == null) return;
-            Vector3 partPos = ragdoll != null && ragdoll.GetBody(part) != null ? ragdoll.GetBody(part).worldCenterOfMass : controller.Body.worldCenterOfMass;
+            Vector3 partPos = ragdoll != null && ragdoll.GetBone(part) != null ? ragdoll.GetBone(part).position : controller.Body.worldCenterOfMass;
             Vector3 otherVelocity = other.attachedRigidbody != null ? other.attachedRigidbody.GetPointVelocity(partPos) : Vector3.zero;
             Vector3 rel = controller.Velocity - otherVelocity;
             float speed = rel.magnitude;
