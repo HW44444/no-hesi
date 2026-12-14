@@ -1,0 +1,96 @@
+using NoHesi.Core.UI;
+using NUnit.Framework;
+
+namespace NoHesi.Tests.UI
+{
+    public class ToastQueueTests
+    {
+        [Test]
+        public void PushStepExpire()
+        {
+            var q = new ToastQueue(4) { HoldS = 1f, FadeS = 0.5f, FadeInS = 0.1f };
+            q.Push("RIDE", 0f);
+            Assert.AreEqual(1, q.Count);
+            q.Step(0.05f);
+            Assert.AreEqual(0.5f, q.Get(0).Alpha, 1e-4f);
+            q.Step(0.5f);
+            Assert.AreEqual(1f, q.Get(0).Alpha, 1e-6f);
+            q.Step(1.35f);
+            Assert.AreEqual(0.5f, q.Get(0).Alpha, 1e-4f);
+            q.Step(1.6f);
+            Assert.AreEqual(0, q.Count);
+            Assert.AreEqual(1.6f, q.LifetimeS, 1e-6f);
+        }
+
+        [Test]
+        public void AlphaCurve_IsContinuousAndBounded()
+        {
+            var q = new ToastQueue(2) { HoldS = 0.9f, FadeS = 0.6f, FadeInS = 0.08f };
+            float prev = 0f;
+            for (float t = 0f; t <= 2f; t += 0.001f)
+            {
+                float a = q.AlphaAt(t);
+                Assert.GreaterOrEqual(a, 0f); Assert.LessOrEqual(a, 1f);
+                Assert.Less(System.Math.Abs(a - prev), 0.02f);
+                prev = a;
+            }
+            Assert.AreEqual(0f, q.AlphaAt(-1f));
+            Assert.AreEqual(0f, q.AlphaAt(5f));
+        }
+
+        [Test]
+        public void OldestDroppedWhenFull()
+        {
+            var q = new ToastQueue(3);
+            q.Push("a", 0f); q.Push("b", 0.01f); q.Push("c", 0.02f); q.Push("d", 0.03f);
+            Assert.AreEqual(3, q.Count);
+            Assert.AreEqual("b", q.Get(0).Text);
+            Assert.AreEqual("d", q.Get(2).Text);
+            Assert.IsFalse(q.Get(3).Active);
+        }
+
+        [Test]
+        public void IdenticalTextsMerge()
+        {
+            var q = new ToastQueue(4) { MergeWindowS = 0.6f };
+            q.Push("NEAR MISS", 0f, ToastKind.NearMiss, 30);
+            q.Push("NEAR MISS", 0.2f, ToastKind.NearMiss, 45);
+            Assert.AreEqual(1, q.Count);
+            Assert.AreEqual(2, q.Get(0).Repeats);
+            Assert.AreEqual(75, q.Get(0).Amount);
+            Assert.AreEqual(0.2f, q.Get(0).StartTime);
+            q.Push("NEAR MISS", 1.5f, ToastKind.NearMiss, 10);   // outside the window → new toast
+            Assert.AreEqual(2, q.Count);
+            q.Push("NEAR MISS", 1.6f, ToastKind.Info);           // different kind → not merged
+            Assert.AreEqual(3, q.Count);
+        }
+
+        [Test]
+        public void EmptyText_Ignored_And_Clear()
+        {
+            var q = new ToastQueue(2);
+            q.Push("", 0f); q.Push(null, 0f);
+            Assert.AreEqual(0, q.Count);
+            q.Push("x", 0f);
+            q.Clear();
+            Assert.AreEqual(0, q.Count);
+            Assert.IsFalse(q.Get(0).Active);
+        }
+
+        [Test]
+        public void ThousandsOfPushes_StayBounded()
+        {
+            var q = new ToastQueue(6) { MergeWindowS = 0f };
+            for (int i = 0; i < 5000; i++)
+            {
+                float now = i * 0.01f;
+                q.Push(i % 2 == 0 ? "A" : "B", now);
+                q.Step(now);
+                Assert.LessOrEqual(q.Count, 6);
+                for (int k = 0; k < q.Count; k++) { Assert.IsTrue(q.Get(k).Active); Assert.LessOrEqual(q.Get(k).Age, q.LifetimeS); }
+            }
+            q.Step(1000f);
+            Assert.AreEqual(0, q.Count);
+        }
+    }
+}

@@ -1,0 +1,109 @@
+using NoHesi.Core;
+using NoHesi.Core.UI;
+using NUnit.Framework;
+
+namespace NoHesi.Tests.UI
+{
+    public class HudFormatTests
+    {
+        [TestCase(100f / 3.6f, SpeedUnit.Kmh, 100)]
+        [TestCase(0f, SpeedUnit.Kmh, 0)]
+        [TestCase(-20f, SpeedUnit.Kmh, 72)]
+        [TestCase(44.704f, SpeedUnit.Mph, 100)]
+        [TestCase(83.3333f, SpeedUnit.Kmh, 300)]
+        [TestCase(27.7778f, SpeedUnit.Mph, 62)]
+        public void SpeedValue_RoundsToDisplayUnit(float ms, SpeedUnit unit, int expected) => Assert.AreEqual(expected, HudFormat.SpeedValue(ms, unit));
+
+        [Test] public void SpeedValue_NaN_IsZero() => Assert.AreEqual(0, HudFormat.SpeedValue(float.NaN, SpeedUnit.Kmh));
+
+        [Test]
+        public void SpeedValue_IsMonotonic()
+        {
+            int prev = -1;
+            for (float v = 0f; v < 100f; v += 0.05f)
+            {
+                int s = HudFormat.SpeedValue(v, SpeedUnit.Mph);
+                Assert.GreaterOrEqual(s, prev);
+                prev = s;
+            }
+        }
+
+        [TestCase(12400f, SpeedUnit.Kmh, 124)]
+        [TestCase(0f, SpeedUnit.Kmh, 0)]
+        [TestCase(999f, SpeedUnit.Kmh, 9)]
+        [TestCase(1609.344f, SpeedUnit.Mph, 10)]
+        [TestCase(-50f, SpeedUnit.Kmh, 0)]
+        public void DistanceTenths_FloorsToTenth(float m, SpeedUnit unit, int expected) => Assert.AreEqual(expected, HudFormat.DistanceTenths(m, unit));
+
+        [Test] public void FormatDistance_Text() { Assert.AreEqual("12.4", HudFormat.FormatDistance(12400f, SpeedUnit.Kmh)); Assert.AreEqual("0.0", HudFormat.FormatDistance(0f, SpeedUnit.Kmh)); Assert.AreEqual("143.2 km", HudFormat.FormatDistanceWithUnit(143200f, SpeedUnit.Kmh)); Assert.AreEqual("1.0 mi", HudFormat.FormatDistanceWithUnit(1609.344f, SpeedUnit.Mph)); }
+
+        [TestCase(0L, "$0")]
+        [TestCase(5L, "$5")]
+        [TestCase(999L, "$999")]
+        [TestCase(1000L, "$1,000")]
+        [TestCase(12450L, "$12,450")]
+        [TestCase(1234567L, "$1,234,567")]
+        [TestCase(-5L, "-$5")]
+        [TestCase(1000000000000L, "$1,000,000,000,000")]
+        public void FormatMoney_Separators(long amount, string expected) => Assert.AreEqual(expected, HudFormat.FormatMoney(amount));
+
+        [Test] public void FormatMoney_CustomSymbol() => Assert.AreEqual("€1,500", HudFormat.FormatMoney(1500, "€"));
+        [Test] public void FormatMoneyDelta_Signs() { Assert.AreEqual("+$385", HudFormat.FormatMoneyDelta(385)); Assert.AreEqual("-$20", HudFormat.FormatMoneyDelta(-20)); Assert.AreEqual("+$0", HudFormat.FormatMoneyDelta(0)); }
+
+        [TestCase(0f, "0:00")]
+        [TestCase(59.9f, "0:59")]
+        [TestCase(310f, "5:10")]
+        [TestCase(3723f, "1:02:03")]
+        [TestCase(-4f, "0:00")]
+        public void FormatDuration_Text(float s, string expected) => Assert.AreEqual(expected, HudFormat.FormatDuration(s));
+
+        [Test]
+        public void GearLabel_Cached()
+        {
+            Assert.AreEqual("N", HudFormat.GearLabel(0));
+            Assert.AreEqual("6", HudFormat.GearLabel(6));
+            Assert.AreEqual("N", HudFormat.GearLabel(-3));
+            Assert.AreEqual("9", HudFormat.GearLabel(40));
+            Assert.AreSame(HudFormat.GearLabel(3), HudFormat.GearLabel(3));
+        }
+
+        [Test] public void Rating_And_Percent() { Assert.AreEqual(0.75f, HudFormat.Rating01(7.5f), 1e-6f); Assert.AreEqual(1f, HudFormat.Rating01(14f)); Assert.AreEqual(0f, HudFormat.Rating01(-1f)); Assert.AreEqual(80, HudFormat.Percent(0.8f)); Assert.AreEqual(100, HudFormat.Percent(3f)); Assert.AreEqual(0, HudFormat.Percent(-1f)); }
+
+        [Test] public void SpeedWithUnit() { Assert.AreEqual("299 km/h", HudFormat.FormatSpeedWithUnit(83.0556f, SpeedUnit.Kmh)); Assert.AreEqual("62 mph", HudFormat.FormatSpeedWithUnit(27.7778f, SpeedUnit.Mph)); }
+
+        [Test]
+        public void EndReason_Titles()
+        {
+            Assert.AreEqual("CAUGHT", HudFormat.EndReasonTitle(RunEndReason.Caught, CrashCause.Collision));
+            Assert.AreEqual("LOOPED OUT", HudFormat.EndReasonTitle(RunEndReason.Crashed, CrashCause.LoopOut));
+            Assert.AreEqual("CRASHED", HudFormat.EndReasonTitle(RunEndReason.Crashed, CrashCause.Collision));
+            Assert.AreEqual("RUN ABANDONED", HudFormat.EndReasonTitle(RunEndReason.Quit, CrashCause.Collision));
+        }
+
+        [Test]
+        public void EndReason_Descriptions()
+        {
+            var s = new RunSummary { endReason = RunEndReason.Crashed, crashCause = CrashCause.LoopOut, distanceM = 12400f, maxWheelieAngleDeg = 61.4f, topSpeedMs = 50f };
+            Assert.AreEqual("Looped out of a wheelie at 61° after 12.4 km", HudFormat.EndReasonDescription(s, SpeedUnit.Kmh));
+            s.endReason = RunEndReason.Caught; s.policeThreatAtEnd = 1f;
+            Assert.AreEqual("Caught by the police after 12.4 km (threat 100%)", HudFormat.EndReasonDescription(s, SpeedUnit.Kmh));
+            s.endReason = RunEndReason.Crashed; s.crashCause = CrashCause.Collision;
+            StringAssert.StartsWith("Hit traffic after 12.4 km", HudFormat.EndReasonDescription(s, SpeedUnit.Kmh));
+            Assert.AreEqual("", HudFormat.EndReasonDescription(null, SpeedUnit.Kmh));
+        }
+
+        [Test]
+        public void IntStringCache_ReturnsSameInstances()
+        {
+            var c = new IntStringCache(400);
+            Assert.AreEqual(401, c.Capacity);
+            Assert.AreEqual("0", c.Get(0));
+            Assert.AreEqual("400", c.Get(400));
+            Assert.AreSame(c.Get(123), c.Get(123));
+            Assert.AreEqual("401", c.Get(401));
+            Assert.AreEqual("-1", c.Get(-1));
+            c.Prewarm();
+            for (int i = 0; i <= 400; i++) Assert.AreEqual(i.ToString(), c.Get(i));
+        }
+    }
+}
