@@ -15,6 +15,7 @@ namespace NoHesi.Traffic
         static IRoadNetwork bound;
         static Func<float, RoadSample> sampleOpposite;
         static Func<float, int> oppositeLaneCount;
+        static Func<float, bool> hasOncoming;
 
         /// <summary>True when the bound road can describe its oncoming carriageway.</summary>
         public static bool Available(IRoadNetwork road)
@@ -30,6 +31,17 @@ namespace NoHesi.Traffic
             return sampleOpposite != null ? sampleOpposite(distanceAlong) : default;
         }
 
+        /// <summary>
+        /// True when the road archetype at a distance carries oncoming traffic (design §9.2: city streets and
+        /// boulevards; highways are median-separated). Roads that do not say (no HasOncomingTrafficAt) are taken as
+        /// streets so a stand-in road in tests keeps its oncoming lane.
+        /// </summary>
+        public static bool HasOncomingTraffic(IRoadNetwork road, float distanceAlong)
+        {
+            Bind(road);
+            return hasOncoming == null || hasOncoming(distanceAlong);
+        }
+
         /// <summary>Lane count of the oncoming carriageway at a distance (0 when unknown).</summary>
         public static int LaneCount(IRoadNetwork road, float distanceAlong)
         {
@@ -43,6 +55,7 @@ namespace NoHesi.Traffic
             bound = road;
             sampleOpposite = null;
             oppositeLaneCount = null;
+            hasOncoming = null;
             if (road == null) return;
             try
             {
@@ -53,12 +66,16 @@ namespace NoHesi.Traffic
                 var count = type.GetMethod("OppositeLaneCount", new[] { typeof(float) });
                 if (count != null && count.ReturnType == typeof(int))
                     oppositeLaneCount = (Func<float, int>)Delegate.CreateDelegate(typeof(Func<float, int>), road, count);
+                var oncoming = type.GetMethod("HasOncomingTrafficAt", new[] { typeof(float) });
+                if (oncoming != null && oncoming.ReturnType == typeof(bool))
+                    hasOncoming = (Func<float, bool>)Delegate.CreateDelegate(typeof(Func<float, bool>), road, oncoming);
             }
             catch (Exception e)
             {
                 Debug.LogWarning("Traffic: oncoming carriageway unavailable (" + e.Message + ")");
                 sampleOpposite = null;
                 oppositeLaneCount = null;
+                hasOncoming = null;
             }
         }
     }

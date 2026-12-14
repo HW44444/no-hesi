@@ -38,6 +38,7 @@ namespace NoHesi
             [Tooltip("Speed threshold (m/s) for WheelCollider sub-stepping.")] public float substepSpeedThreshold = 5f;
             [Tooltip("WheelCollider sub-steps below the threshold.")] public int substepsBelowThreshold = 12;
             [Tooltip("WheelCollider sub-steps above the threshold.")] public int substepsAboveThreshold = 15;
+            [Tooltip("Unity's JointSpring.targetPosition is the suspension rest point measured from full extension (0 = fully extended, 1 = fully compressed, per the WheelCollider manual). The builder sets it to the static sag fraction so the suspension rests with droop and compression travel left. Untick if the editor shows the wheel parked at the wrong end (the rest point is then 1 - sag/travel).")] public bool targetPositionZeroIsExtended = true;
 
             [Header("Anchors (local, origin on the ground at mid-wheelbase)")]
             [Tooltip("Rider seat anchor offset from (0, seatHeight, 0).")] public Vector3 riderAnchorOffset = new Vector3(0f, 0f, -0.15f);
@@ -111,9 +112,7 @@ namespace NoHesi
             }
 
             // Explicit inertia tensor: the box alone underestimates the real bike+rider inertia.
-            float scale = mass / 275f;
-            rb.inertiaTensorRotation = Quaternion.identity;
-            rb.inertiaTensor = new Vector3(s.pitchInertia, s.yawInertia, s.rollInertia) * scale;
+            ApplyInertia(rb, s, mass);
             rb.centerOfMass = new Vector3(0f, spec.cgHeightM, (spec.cgRearFraction - 0.5f) * wb);
 
             // ---- Wheels ----
@@ -142,6 +141,20 @@ namespace NoHesi
             controller.BindHierarchy(rb, front, rear, riderAnchor, headAnchor, chaseAnchor, frontVisual, rearVisual);
         }
 
+        /// <summary>Sets the rigidbody's mass and the explicit inertia tensor scaled to it (the settings describe a 275 kg
+        /// bike+rider). Unity keeps a manually assigned tensor, so every mass change goes through here: build, re-spec,
+        /// the crash system dropping the rider's mass and restoring it.</summary>
+        public static void ApplyInertia(Rigidbody rb, BuildSettings s, float massKg)
+        {
+            if (rb == null) return;
+            if (s == null) s = new BuildSettings();
+            float mass = Mathf.Max(1f, massKg);
+            rb.mass = mass;
+            float scale = mass / 275f;
+            rb.inertiaTensorRotation = Quaternion.identity;
+            rb.inertiaTensor = new Vector3(Mathf.Max(0.1f, s.pitchInertia), Mathf.Max(0.1f, s.yawInertia), Mathf.Max(0.1f, s.rollInertia)) * scale;
+        }
+
         static WheelCollider CreateWheel(Transform root, string name, Vector3 axlePosOnGround, BikeSpec spec, BuildSettings s, float radius,
             float travel, float spring, float damper, float wheelMass, float staticLoad, float stiffness)
         {
@@ -151,8 +164,10 @@ namespace NoHesi
             var go = new GameObject(name);
             go.layer = Layers.Bike;
             go.transform.SetParent(root, false);
-            // The collider centre sits at the fully-compressed wheel centre; the wheel hangs below it by (travel - sag) at rest.
+            // The collider centre sits at the fully-compressed wheel centre; the wheel hangs below it by (travel - sag) at rest,
+            // i.e. the suspension rests 'sag' into its travel. targetPosition tells PhysX that rest point explicitly.
             go.transform.localPosition = axlePosOnGround + new Vector3(0f, radius + (travel - sag), 0f);
+            float restFromExtended = Mathf.Clamp01(sag / travel);
             var w = go.AddComponent<WheelCollider>();
             w.radius = radius;
             w.mass = Mathf.Max(1f, wheelMass);
@@ -163,7 +178,7 @@ namespace NoHesi
             var js = w.suspensionSpring;
             js.spring = spring;
             js.damper = Mathf.Max(0f, damper);
-            js.targetPosition = 0f;
+            js.targetPosition = s.targetPositionZeroIsExtended ? restFromExtended : 1f - restFromExtended;
             w.suspensionSpring = js;
             var fc = w.forwardFriction;
             fc.extremumSlip = 0.2f; fc.extremumValue = spec.tireGripDry; fc.asymptoteSlip = 0.6f; fc.asymptoteValue = spec.tireGripDry * 0.75f; fc.stiffness = Mathf.Max(0.2f, stiffness);

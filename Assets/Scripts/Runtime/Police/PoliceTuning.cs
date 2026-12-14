@@ -4,15 +4,16 @@ using UnityEngine;
 
 namespace NoHesi.Police
 {
-    /// <summary>Inspector mirror of <see cref="RunRulesSettings"/> (design §10.2, §2.4). Every field has a tooltip.</summary>
+    /// <summary>Inspector mirror of <see cref="RunRulesSettings"/> (design §10.2, §2.4). Every field has a tooltip.
+    /// The defaults ship the design curve: 10 s grace, then 80 km/h rising toward 200 km/h with τ = 240 s (≈128 km/h two minutes in).</summary>
     [Serializable]
     public sealed class RunRulesTuning
     {
-        [Tooltip("No minimum speed is enforced for this long after the run starts (s).")] public float gracePeriodS = 20f;
-        [Tooltip("Minimum speed the moment the grace period ends (m/s). 12 m/s = 43 km/h.")] public float baseMinSpeedMs = 12f;
-        [Tooltip("Hard ceiling of the minimum speed (m/s). 45 m/s = 162 km/h.")] public float capMinSpeedMs = 45f;
-        [Tooltip("Time constant of the climb toward the cap (s), counted after the grace period.")] public float timeConstantS = 600f;
-        [Tooltip("Distance constant of the climb toward the cap (m); 0 disables the distance term.")] public float distanceConstantM = 30000f;
+        [Tooltip("No minimum speed is enforced for this long after the run starts (s). Design §10.3: 10 s.")] public float gracePeriodS = 10f;
+        [Tooltip("Minimum speed the moment the grace period ends (m/s). Design §10.2: 22.2 m/s = 80 km/h.")] public float baseMinSpeedMs = 80f / 3.6f;
+        [Tooltip("Hard ceiling of the minimum speed (m/s). Design §10.2: 55.6 m/s = 200 km/h.")] public float capMinSpeedMs = 200f / 3.6f;
+        [Tooltip("Time constant of the climb toward the cap (s), counted after the grace period. Design §10.2: 240 s.")] public float timeConstantS = 240f;
+        [Tooltip("Distance constant of the climb toward the cap (m); 0 disables the distance term (design §10.2 has none).")] public float distanceConstantM = 0f;
         [Tooltip("Speed deficit at which the slow timer accrues fastest (m/s).")] public float deficitScaleMs = 10f;
         [Tooltip("Extra accrual at full deficit: rate = 1 + boost × clamp01(deficit / scale).")] public float deficitBoostMax = 0.5f;
         [Tooltip("Drain rate of the slow timer while at or above the minimum (1 = drains as fast as it filled).")] public float recoveryRate = 0.5f;
@@ -43,9 +44,9 @@ namespace NoHesi.Police
         [Tooltip("Clamp of the deficit term in units (design 1.5).")] public float deficitClampMax = 1.5f;
         [Tooltip("A pursuer this close (m) contributes the full proximity threat.")] public float proximityNearM = 10f;
         [Tooltip("A pursuer this far (m) or further contributes nothing.")] public float proximityFarM = 150f;
-        [Tooltip("Weight of the proximity term (0 = pursuers never feed the meter).")] [Range(0f, 1f)] public float proximityWeight = 0.8f;
+        [Tooltip("Weight of the proximity term (0 = pursuers never feed the meter). Optional extension of design §10.3; 0 keeps the meter the pure deficit rise/fall formula.")] [Range(0f, 1f)] public float proximityWeight = 0f;
         [Tooltip("Proximity counts in full while the deficit meter is at or above this and fades as it decays (pursuers let a fast rider go).")] [Range(0f, 1f)] public float proximityGateThreat = 0.45f;
-        [Tooltip("Baseline pressure that creeps in with run time, at most this much.")] [Range(0f, 0.5f)] public float timePressureMax = 0.08f;
+        [Tooltip("Baseline pressure that creeps in with run time, at most this much. Optional extension of design §10.3; 0 keeps a compliant rider's meter at exactly 0.")] [Range(0f, 0.5f)] public float timePressureMax = 0f;
         [Tooltip("Time constant of the baseline pressure (s).")] public float timePressureTauS = 600f;
         [Tooltip("Threat at which distant sirens start (tier 1).")] [Range(0f, 1f)] public float tier1Threshold = 0.15f;
         [Tooltip("Threat at which a patrol car appears behind (tier 2).")] [Range(0f, 1f)] public float tier2Threshold = 0.45f;

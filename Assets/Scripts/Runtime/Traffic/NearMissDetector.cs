@@ -20,6 +20,11 @@ namespace NoHesi.Traffic
         [Tooltip("A physical contact within this many seconds voids the encounter (s).")] public float contactMemoryS = 0.5f;
         [Tooltip("Encounter slots (simultaneous vehicles alongside).")] public int trackerCapacity = 48;
 
+        [Header("Startle (design §9.3)")]
+        [Tooltip("Buzzed drivers may startle: a 30 % chance (BrainTuning.startleChance) of a 0.2 s brake tap; WorldAudio honks on the near-miss event.")] public bool startleDrivers = true;
+        [Tooltip("Lateral gap below which a pass startles the driver (m). Design: 0.5.")] public float startleGapM = 0.5f;
+        [Tooltip("Relative speed above which a pass startles the driver (m/s). Design: 40 km/h.")] public float startleRelativeSpeedMs = 40f / 3.6f;
+
         NearMissTracker tracker;
         ProximitySettings settings;
         TrafficManager manager;
@@ -28,6 +33,8 @@ namespace NoHesi.Traffic
         public long TotalReward { get; private set; }
         public NearMissInfo LastInfo { get; private set; }
         public NearMissTracker Tracker => tracker;
+        /// <summary>Drivers that actually startled (brake tap) this run.</summary>
+        public int Startles { get; private set; }
 
         void Awake()
         {
@@ -48,7 +55,8 @@ namespace NoHesi.Traffic
         void OnRunStarted()
         {
             tracker.Reset();
-            Count = 0; TotalReward = 0;
+            Count = 0; TotalReward = 0; Startles = 0;
+            TrafficRewards.ResetCombo();
         }
 
         void Start()
@@ -87,6 +95,8 @@ namespace NoHesi.Traffic
                 float gap = Mathf.Abs(lateral) - v.Archetype.HalfWidth - bikeHalfWidth;
                 float closing = Mathf.Abs(Vector3.Dot(bikeVel - v.Velocity, v.Forward));
                 bool contact = crashed || now - v.LastPlayerContactTime < contactMemoryS;
+                // Startle: the brain rolls its chance once per pass (cooldown), so calling every step while alongside is fine.
+                if (startleDrivers && alongside && !contact && gap < startleGapM && closing > startleRelativeSpeedMs && v.Brain.Startle()) Startles++;
                 if (tracker.Update(v.Id, alongside, gap, closing, contact, now, out var info))
                 {
                     info.PlayerSpeedMs = bikeVel.magnitude;

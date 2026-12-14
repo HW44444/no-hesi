@@ -31,11 +31,12 @@ namespace NoHesi.Police
         [Header("Run rules")]
         [Tooltip("Minimum speed curve, slow timer, stationary rule and crash delay (design §10.2).")] public RunRulesTuning rules = new RunRulesTuning();
         [Tooltip("Scale the minimum speed by the difficulty ramp's MinSpeedMultiplier (the cap still applies).")] public bool applyDifficultyToMinSpeed = true;
-        [Tooltip("End the run as Caught the moment the police threat meter reaches 1 (design §10.3). Off = the slow timer, the stationary rule and the pursuit cars decide.")] public bool caughtAtFullThreat = false;
+        [Tooltip("End the run as Caught the moment the police threat meter reaches 1 (design §10.3). The slow timer, the stationary rule and the pursuit cars' catch rule stay on as backstops; off = only those decide.")] public bool caughtAtFullThreat = true;
 
         [Header("Difficulty")]
         [Tooltip("Difficulty ramp (design §11) feeding IRunClock.Difficulty01.")] public DifficultyTuning difficulty = new DifficultyTuning();
-        [Tooltip("Chill option: difficulty scaled by chillDifficultyScale and money by chillMoneyScale (design §11).")] public bool chillMode = false;
+        [Tooltip("Chill option: difficulty scaled by chillDifficultyScale and money by chillMoneyScale (design §11). Overwritten from the saved settings in Awake when chillFromSettings is on.")] public bool chillMode = false;
+        [Tooltip("Read the Chill option from GameSettingsData.chill (the Settings menu) in Awake instead of this Inspector value.")] public bool chillFromSettings = true;
         [Tooltip("Difficulty scale in chill mode.")] [Range(0.1f, 1f)] public float chillDifficultyScale = 0.6f;
         [Tooltip("Money scale in chill mode.")] [Range(0.1f, 1f)] public float chillMoneyScale = 0.5f;
 
@@ -120,6 +121,7 @@ namespace NoHesi.Police
 
         void Awake()
         {
+            if (chillFromSettings) ReadChillSetting();
             EnsureModels();
             GameServices.Register<IRunClock>(this);
             GameServices.Register<RunDirector>(this);
@@ -157,6 +159,13 @@ namespace NoHesi.Police
             ramp = new DifficultyRamp(difficulty.ToSettings(chillMode ? chillDifficultyScale : 1f));
             economy = ResolveEconomy();
             BuildMilestoneMessages();
+        }
+
+        /// <summary>Takes the Chill option from the saved settings (design §11: "a Chill option in Settings"); keeps the Inspector value when no save is registered.</summary>
+        void ReadChillSetting()
+        {
+            var save = GameServices.Save;
+            if (save != null && save.Data != null && save.Data.settings != null) chillMode = save.Data.settings.chill;
         }
 
         static Economy ResolveEconomy()
@@ -310,7 +319,9 @@ namespace NoHesi.Police
             }
             if (handleRestart)
             {
-                if (cur.Restart && !prevRestartInput) Restart();
+                // While paused the pause menu owns the destructive actions (its Restart button confirms on a second press),
+                // so the hotkey is only tracked here, never acted on.
+                if (cur.Restart && !prevRestartInput && !paused) Restart();
                 prevRestartInput = cur.Restart;
             }
         }

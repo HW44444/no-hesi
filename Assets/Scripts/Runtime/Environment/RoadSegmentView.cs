@@ -27,7 +27,9 @@ namespace NoHesi.Environment
         public float StartDistance, EndDistance;
         public bool Active => Root.activeSelf;
 
+#pragma warning disable 618   // PhysicMaterial: renamed PhysicsMaterial in Unity 6; the compile check's 2021.3 references have only the old name
         public RoadSegmentView(Transform parent, RoadMaterials mats, PhysicMaterial physics)
+#pragma warning restore 618
         {
             materials = mats;
             Root = new GameObject("RoadSegment");
@@ -59,7 +61,9 @@ namespace NoHesi.Environment
             return m;
         }
 
+#pragma warning disable 618   // PhysicMaterial: see the constructor
         MeshRenderer Make(string name, Mesh mesh, Material[] mats, int layer, string tag, bool collider, PhysicMaterial physics, out MeshCollider mc)
+#pragma warning restore 618
         {
             var go = new GameObject(name);
             go.layer = layer;

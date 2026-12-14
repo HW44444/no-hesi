@@ -43,6 +43,7 @@ namespace NoHesi.Traffic
         {
             tracker.Reset();
             Count = 0; TotalReward = 0;
+            TrafficRewards.ResetCombo();
         }
 
         void Start() { ResolveManager(); }

@@ -199,6 +199,32 @@ namespace NoHesi.Tests.Environment
         }
 
         [Test]
+        public void DeckJointsAreMetalGratesAcrossTheWholeDeck()
+        {
+            float joint = SurfaceClassifier.DeckJointSpacingM * 2.5f;   // the third joint
+            Assert.IsTrue(SurfaceClassifier.IsOnDeckJoint(joint));
+            Assert.IsTrue(SurfaceClassifier.IsOnDeckJoint(joint + SurfaceClassifier.DeckJointHalfWidth * 0.9f));
+            Assert.IsFalse(SurfaceClassifier.IsOnDeckJoint(joint + SurfaceClassifier.DeckJointHalfWidth * 1.5f));
+            Assert.IsFalse(SurfaceClassifier.IsOnDeckJoint(SurfaceClassifier.DeckJointSpacingM * 2f), "between joints");
+            Assert.IsFalse(SurfaceClassifier.IsOnDeckJoint(-3f), "negative distances wrap like positive ones");
+            // On the joint: metal everywhere across the deck, even on the painted lines.
+            Assert.AreEqual(SurfaceType.Metal, SurfaceClassifier.Classify(RoadSegmentKind.Bridge, 0f, 3, 3.6f, false, joint));
+            Assert.AreEqual(SurfaceType.Metal, SurfaceClassifier.Classify(RoadSegmentKind.Overpass, 1.8f, 3, 3.6f, false, joint), "the grate covers the lane line");
+            Assert.AreEqual(SurfaceType.Concrete, SurfaceClassifier.Classify(RoadSegmentKind.Bridge, 0f, 3, 3.6f, true, joint), "the shoulder stays concrete");
+            // Off the joint: the usual deck surfaces; joints never appear on ordinary road.
+            Assert.AreEqual(SurfaceType.Concrete, SurfaceClassifier.Classify(RoadSegmentKind.Bridge, 0f, 3, 3.6f, false, joint + 5f));
+            Assert.AreEqual(SurfaceType.PaintedLine, SurfaceClassifier.Classify(RoadSegmentKind.Bridge, 1.8f, 3, 3.6f, false, joint + 5f));
+            Assert.AreEqual(SurfaceType.Asphalt, SurfaceClassifier.Classify(RoadSegmentKind.Straight, 0f, 3, 3.6f, false, joint));
+            Assert.AreEqual(SurfaceType.Asphalt, SurfaceClassifier.Classify(RoadSegmentKind.Tunnel, 0f, 3, 3.6f, false, joint));
+            Assert.AreEqual(SurfaceType.Concrete, SurfaceClassifier.Classify(RoadSegmentKind.Bridge, 0f, 3, 3.6f, false, float.NaN), "NaN ignores joints");
+            // Joints are a small share of the deck: well under 5 % of its length.
+            int metal = 0, samples = 0;
+            for (float d = 0f; d < 1000f; d += 0.1f, samples++) if (SurfaceClassifier.IsOnDeckJoint(d)) metal++;
+            Assert.Less(metal / (float)samples, 0.05f);
+            Assert.Greater(metal, 0);
+        }
+
+        [Test]
         public void BuildCombinesBaseGripWeatherAndWetPaint()
         {
             var dry = SurfaceClassifier.Build(SurfaceType.Asphalt, 0f, 1f);
@@ -207,8 +233,13 @@ namespace NoHesi.Tests.Environment
             var wet = SurfaceClassifier.Build(SurfaceType.Asphalt, 1f, 0.62f);
             Assert.AreEqual(0.62f, wet.GripMultiplier, 1e-6f);
             var paint = SurfaceClassifier.Build(SurfaceType.PaintedLine, 1f, 0.62f);
-            Assert.AreEqual(0.85f * 0.62f * 0.85f, paint.GripMultiplier, 1e-5f);
+            Assert.AreEqual(0.85f * 0.65f * 0.62f, paint.GripMultiplier, 1e-5f, "design §6.6: a wet painted line is a 0.55 surface (0.85 · 0.65)");
+            Assert.AreEqual(0.85f * 0.62f * (1f - SurfaceClassifier.WetPaintPenalty), paint.GripMultiplier, 1e-5f);
             Assert.Less(paint.GripMultiplier, wet.GripMultiplier);
+            var halfWet = SurfaceClassifier.Build(SurfaceType.PaintedLine, 0.5f, 1f);
+            Assert.AreEqual(0.85f * (1f - 0.5f * SurfaceClassifier.WetPaintPenalty), halfWet.GripMultiplier, 1e-5f, "the penalty scales with wetness");
+            var grate = SurfaceClassifier.Build(SurfaceType.Metal, 0f, 1f);
+            Assert.AreEqual(0.7f, grate.GripMultiplier, 1e-5f, "design §6.6: metal grate 0.7");
             var concrete = SurfaceClassifier.Build(SurfaceType.Concrete, 0.3f, 0.9f);
             Assert.AreEqual(0.95f * 0.9f, concrete.GripMultiplier, 1e-5f);
             Assert.Greater(concrete.Roughness, dry.Roughness);

@@ -44,6 +44,15 @@ namespace NoHesi.Traffic
         [Tooltip("Signal time of a late-signal mistake (s).")] public float lateSignalTimeS = D.LateSignalTimeS;
         [Tooltip("Gap acceptance factor of reckless (late / unsignalled) lane changes.")] public float recklessGapFactor = D.RecklessGapFactor;
         [Tooltip("Brake lights come on below this acceleration (m/s²).")] public float brakeLightThresholdMs2 = D.BrakeLightThresholdMs2;
+        [Tooltip("Startle (design §9.3): chance that a driver the player buzzes (NearMissDetector startle gap / relative speed) taps the brake.")] [Range(0f, 1f)] public float startleChance = D.StartleChance;
+        [Tooltip("Duration of the startle brake tap (s). Design: 0.2.")] public float startleBrakeS = D.StartleBrakeS;
+        [Tooltip("Deceleration of the startle brake tap (m/s²). Design: 3.")] public float startleDecelMs2 = D.StartleDecelMs2;
+        [Tooltip("One startle roll per pass: a vehicle cannot be startled again for this long (s).")] public float startleCooldownS = D.StartleCooldownS;
+        [Tooltip("A leader slower than this is a stopped obstacle (crash debris, stalled car): braking for it is the Brake state (m/s).")] public float obstacleSpeedMs = D.ObstacleSpeedMs;
+        [Tooltip("Lane splitting (motorcycles): chance per overtake evaluation of riding the lane line when held up.")] [Range(0f, 1f)] public float laneSplitChance = D.LaneSplitChance;
+        [Tooltip("Longest time a motorcycle rides the lane line before drifting back (s).")] public float laneSplitHoldS = D.LaneSplitHoldS;
+        [Tooltip("Ramp in / out time of the lane-split offset (s).")] public float laneSplitRampS = D.LaneSplitRampS;
+        [Tooltip("Lane-split offset as a fraction of the lane width (0.5 = on the line).")] public float laneSplitLaneFraction = D.LaneSplitLaneFraction;
 
         public TrafficBrainSettings ToSettings() => new TrafficBrainSettings
         {
@@ -56,7 +65,10 @@ namespace NoHesi.Traffic
             CourtesyFactor = courtesyFactor, MistakeRateAtMin = mistakeRateAtMin, MistakeRateAtMax = mistakeRateAtMax, MistakeCooldownS = mistakeCooldownS,
             BrakeCheckS = brakeCheckS, BrakeCheckDecelMs2 = brakeCheckDecelMs2, DriftRampS = driftRampS, DriftHoldS = driftHoldS,
             DriftLaneFraction = driftLaneFraction, DriftClearGapM = driftClearGapM, SuddenSlowS = suddenSlowS, SuddenSlowFactor = suddenSlowFactor,
-            LateSignalTimeS = lateSignalTimeS, RecklessGapFactor = recklessGapFactor, BrakeLightThresholdMs2 = brakeLightThresholdMs2
+            LateSignalTimeS = lateSignalTimeS, RecklessGapFactor = recklessGapFactor, BrakeLightThresholdMs2 = brakeLightThresholdMs2,
+            StartleChance = startleChance, StartleBrakeS = startleBrakeS, StartleDecelMs2 = startleDecelMs2, StartleCooldownS = startleCooldownS,
+            ObstacleSpeedMs = obstacleSpeedMs, LaneSplitChance = laneSplitChance, LaneSplitHoldS = laneSplitHoldS, LaneSplitRampS = laneSplitRampS,
+            LaneSplitLaneFraction = laneSplitLaneFraction
         };
     }
 

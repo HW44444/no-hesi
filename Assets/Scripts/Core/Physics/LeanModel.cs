@@ -55,7 +55,8 @@ namespace NoHesi.Core
             public float SelfRightingCubic;
             /// <summary>Extra righting stiffness beyond the lean limit (× m·g·h per rad past the limit).</summary>
             public float OverLeanStiffness;
-            /// <summary>Gravity-like fall torque at standstill (× m·g·h · sin(lean)).</summary>
+            /// <summary>Extra fall torque at standstill on top of the real gravity the rigid body already feels (× m·g·h · sin(lean)).
+            /// A difficulty knob: 0 (default) leaves the fall rate to physics; above 0 the bike topples faster than gravity alone.</summary>
             public float LowSpeedInstability;
             /// <summary>Roll torque per unit steer at standstill (× m·g·h); steering right pushes the bike left.</summary>
             public float LowSpeedSteerTorque;
@@ -71,6 +72,19 @@ namespace NoHesi.Core
             public float RatePeakFactor;
             /// <summary>Fraction of the roll torque applied while airborne.</summary>
             public float AirborneAuthority;
+            /// <summary>Combined tyre slip (1 = at the friction peak) from which the roll controller starts to lose its
+            /// authority: a sliding tyre cannot generate the moment the controller asks for, so gravity wins.</summary>
+            public float GripFadeSlipStart;
+            /// <summary>Combined tyre slip at which the roll controller has no authority left (near the sliding asymptote).</summary>
+            public float GripFadeSlipEnd;
+
+            // ---- Expert mode ----
+            /// <summary>Expert mode (design §6.3): the bar input is inverted above InvertSteerSpeedMs so the player pushes the bar.</summary>
+            public bool InvertSteerAtSpeed;
+            /// <summary>Speed (m/s) above which the steer input is inverted in expert mode (design: 30 km/h).</summary>
+            public float InvertSteerSpeedMs;
+            /// <summary>Width (m/s) of the blend from direct to inverted input around InvertSteerSpeedMs.</summary>
+            public float InvertSteerBlendMs;
 
             // ---- Countersteer ----
             /// <summary>Lean-target pulse (rad) per unit of steer step, opposite to the step (× spec.countersteerGain).</summary>
@@ -122,7 +136,7 @@ namespace NoHesi.Core
                 SelfRightingLinear = 0.15f,
                 SelfRightingCubic = 0.85f,
                 OverLeanStiffness = 6f,
-                LowSpeedInstability = 0.6f,
+                LowSpeedInstability = 0f,
                 LowSpeedSteerTorque = 0.5f,
                 LowSpeedAssist = 0f,
                 StabilityFullSpeedMultiple = 1.5f,
@@ -130,6 +144,12 @@ namespace NoHesi.Core
                 RateSpeedGain = 0.4f,
                 RatePeakFactor = 1.8f,
                 AirborneAuthority = 0.3f,
+                GripFadeSlipStart = 1.2f,
+                GripFadeSlipEnd = 2.2f,
+
+                InvertSteerAtSpeed = false,
+                InvertSteerSpeedMs = 8.33f,
+                InvertSteerBlendMs = 2f,
 
                 CountersteerLeanRad = 0.3f,
                 CountersteerTimeConstantS = 0.1f,
@@ -159,6 +179,9 @@ namespace NoHesi.Core
             public float YawRateDegS;     // + turning right
             public float GripMultiplier;  // 0..1+ (limits the usable lean)
             public bool Grounded;         // at least one wheel on the ground
+            /// <summary>Combined slip of the front / rear tyre (telemetry FrontSlip / RearSlip; 1 = at the friction peak). Optional: 0 = gripping.</summary>
+            public float FrontSlip;
+            public float RearSlip;
             public float Dt;
         }
 
@@ -186,6 +209,10 @@ namespace NoHesi.Core
             public float StabilityBlend;
             /// <summary>1 = direct steering (walking pace) .. 0 = lean-following steering.</summary>
             public float DirectSteerBlend;
+            /// <summary>1 = the tyres grip and the roll controller has full authority .. 0 = sliding, gravity alone acts.</summary>
+            public float GripAuthority;
+            /// <summary>Steer input after the expert-mode mapping (equal to the raw input unless inverted).</summary>
+            public float MappedSteer;
         }
 
         const int HistoryLength = 64;
@@ -308,13 +335,33 @@ namespace NoHesi.Core
             return MathUtil.Max(10f, spec.leanRateDegPerS) * MathUtil.Max(0.1f, cfg.RatePeakFactor) / (1f + cfg.RateSpeedGain * MathUtil.Abs(speedMs) / vh);
         }
 
+        /// <summary>Authority of the roll controller for the worse of the two tyre slips: 1 up to GripFadeSlipStart,
+        /// 0 from GripFadeSlipEnd. The controller stands for the moments the tyres produce; sliding tyres produce none.</summary>
+        public float GripAuthority(float frontSlip, float rearSlip)
+        {
+            float slip = MathUtil.Max(MathUtil.Abs(frontSlip), MathUtil.Abs(rearSlip));
+            float start = cfg.GripFadeSlipStart;
+            float end = MathUtil.Max(start + 1e-3f, cfg.GripFadeSlipEnd);
+            return 1f - MathUtil.Clamp01((slip - start) / (end - start));
+        }
+
+        /// <summary>Expert-mode input mapping: −1 (inverted) above InvertSteerSpeedMs, +1 below, blended over InvertSteerBlendMs.</summary>
+        public float SteerMappingSign(float speedMs)
+        {
+            if (!cfg.InvertSteerAtSpeed) return 1f;
+            float half = MathUtil.Max(0.01f, cfg.InvertSteerBlendMs) * 0.5f;
+            float t = MathUtil.InverseLerp(cfg.InvertSteerSpeedMs - half, cfg.InvertSteerSpeedMs + half, MathUtil.Abs(speedMs));
+            return 1f - 2f * t;
+        }
+
         // ---------------- Step ----------------
 
         public Output Step(in Input i)
         {
             float dt = MathUtil.Max(1e-4f, i.Dt);
-            float v = MathUtil.Abs(i.SpeedMs);
-            float steer = MathUtil.Clamp(i.Steer, -1f, 1f);
+            float vSigned = i.SpeedMs;
+            float v = MathUtil.Abs(vSigned);              // fades and gains only depend on how fast, not which way
+            float steer = MathUtil.Clamp(i.Steer, -1f, 1f) * SteerMappingSign(v);
             float mgh = Mgh;
             float vHigh = MathUtil.Max(1f, spec.highSpeedStabilityMs);
             float vLow = MathUtil.Max(0.5f, spec.lowSpeedStabilityMs);
@@ -322,6 +369,8 @@ namespace NoHesi.Core
             var o = new Output();
             o.StabilityBlend = StabilityBlend(v);
             o.DirectSteerBlend = DirectSteerBlend(v);
+            o.MappedSteer = steer;
+            o.GripAuthority = GripAuthority(i.FrontSlip, i.RearSlip);
 
             // ---- Target lean ----
             float targetDeg = TargetLeanDeg(steer, v, i.GripMultiplier);
@@ -364,13 +413,16 @@ namespace NoHesi.Core
             float rateDemand = MathUtil.Clamp(kp / kd * errRad, -maxRate, maxRate);
             o.LeanRateDemandDegS = rateDemand * MathUtil.Rad2Deg;
 
+            // Everything the tyres have to produce (angle/rate tracking, self-righting, the over-lean spring and the
+            // bar-push at walking pace) fades with the grip authority; a sliding tyre leaves the bike to gravity.
             float torque = kd * (rateDemand - leanRate);
             torque += (SelfRighting(i.LeanDeg) - SelfRighting(targetDeg)) * stab;
             float over = MathUtil.Abs(i.LeanDeg) - limitDeg;
             if (over > 0f) torque -= MathUtil.Sign(i.LeanDeg) * cfg.OverLeanStiffness * over * MathUtil.Deg2Rad * stab;
             float lowW = 1f - stab;
-            torque += cfg.LowSpeedInstability * lowW * MathUtil.Sin(leanRad);
             torque += -cfg.LowSpeedSteerTorque * lowW * steer * MathUtil.Max(0f, spec.steerResponse);
+            torque *= o.GripAuthority;
+            torque += cfg.LowSpeedInstability * lowW * MathUtil.Sin(leanRad);
             torque = MathUtil.Clamp(torque, -cfg.TorqueLimit, cfg.TorqueLimit);
             if (!i.Grounded) torque *= cfg.AirborneAuthority;
             o.RollTorqueNm = torque * mgh;
@@ -380,7 +432,9 @@ namespace NoHesi.Core
             float barDirect = steer * spec.maxSteerDeg * MathUtil.Max(0f, spec.steerResponse) / (1f + v / vLow);
             float leanCurv = CurvatureFromLean(i.LeanDeg, v);
             o.LeanCurvature = leanCurv;
-            float steerLean = MathUtil.Atan(spec.wheelbaseM * leanCurv) * MathUtil.Rad2Deg;
+            // Rolling backwards the lean-following geometry mirrors: the contact patch trails the other way.
+            float travelSign = vSigned < 0f ? -1f : 1f;
+            float steerLean = MathUtil.Atan(spec.wheelbaseM * leanCurv) * MathUtil.Rad2Deg * travelSign;
             float csSpeedScale = v > cfg.CountersteerFadeFullMs ? (cfg.CountersteerFadeFullMs / v) * (cfg.CountersteerFadeFullMs / v) : 1f;
             float csSteer = cfg.CountersteerSteerDeg * csSpeedScale * (cfg.CountersteerLeanRad > 1e-4f ? csState / cfg.CountersteerLeanRad : 0f);
             float steerDeg = direct * barDirect + (1f - direct) * (steerLean + csSteer);
@@ -390,13 +444,15 @@ namespace NoHesi.Core
                               + (1f - direct) * CurvatureFromLean(targetDeg, v);
 
             // ---- Yaw assist (tyre camber thrust) ----
-            float desiredYaw = v * leanCurv;                       // rad/s, + right
+            // Signed speed: rolling backwards a right lean turns the bike the other way. The assist stands for the camber
+            // thrust of a forward-rolling tyre, so it is withdrawn entirely in reverse and while sliding.
+            float desiredYaw = vSigned * leanCurv;                 // rad/s, + right
             o.DesiredYawRateDegS = desiredYaw * MathUtil.Rad2Deg;
             float yawErr = desiredYaw - i.YawRateDegS * MathUtil.Deg2Rad;
             float yawTorque = cfg.YawAssistGain * YawInertiaEstimate / MathUtil.Max(0.02f, cfg.YawAssistTimeConstantS) * yawErr * (1f - direct);
             float yawLimit = cfg.YawAssistLimit * mgh;
-            yawTorque = MathUtil.Clamp(yawTorque, -yawLimit, yawLimit);
-            if (!i.Grounded) yawTorque = 0f;
+            yawTorque = MathUtil.Clamp(yawTorque, -yawLimit, yawLimit) * o.GripAuthority;
+            if (!i.Grounded || vSigned < 0f) yawTorque = 0f;
             o.YawTorqueNm = yawTorque;
 
             // ---- Lateral CoM ----

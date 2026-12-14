@@ -257,6 +257,89 @@ namespace NoHesi.Tests.Physics
         }
 
         [Test]
+        public void RollTorque_FadesWithTyreSlip_SoGravityWinsWhenSliding()
+        {
+            var spec = Spec();
+            var model = new LeanModel(spec);
+            LeanModel.Input Leaned(float slip) => new LeanModel.Input { Steer = 0f, SpeedMs = 40f, LeanDeg = 55f, LeanRateDegS = 30f, GripMultiplier = 1f, Grounded = true, FrontSlip = slip, RearSlip = slip, Dt = 0.01f };
+            model.Reset();
+            var gripping = model.Step(Leaned(0.8f));
+            Assert.AreEqual(1f, gripping.GripAuthority, 1e-6f, "below the fade start the controller has full authority");
+            Assert.Less(gripping.RollTorqueNm, -0.5f * model.Mgh, "a gripping tyre rights a 55° lean hard");
+            model.Reset();
+            var halfway = model.Step(Leaned(0.5f * (model.Config.GripFadeSlipStart + model.Config.GripFadeSlipEnd)));
+            Assert.AreEqual(0.5f, halfway.GripAuthority, 1e-4f);
+            Assert.Greater(halfway.RollTorqueNm, gripping.RollTorqueNm, "half the authority: less righting torque");
+            Assert.Less(halfway.RollTorqueNm, 0f);
+            model.Reset();
+            var sliding = model.Step(Leaned(model.Config.GripFadeSlipEnd + 0.5f));
+            Assert.AreEqual(0f, sliding.GripAuthority, 1e-6f);
+            Assert.AreEqual(0f, sliding.RollTorqueNm, 1e-3f, "sliding tyres produce no righting moment: the bike falls under gravity");
+            Assert.AreEqual(0f, sliding.YawTorqueNm, 1e-3f, "...and no camber thrust");
+            Assert.AreEqual(1f, model.GripAuthority(0.2f, 0.3f), 1e-6f);
+            Assert.AreEqual(0f, model.GripAuthority(0.2f, model.Config.GripFadeSlipEnd + 1f), 1e-6f, "the worse tyre decides");
+        }
+
+        [Test]
+        public void LowSpeedInstability_DefaultsToZero_RealGravityAloneToppesTheBike()
+        {
+            Assert.AreEqual(0f, LeanModel.Settings.Default.LowSpeedInstability, 1e-6f, "no scripted fall torque on top of gravity");
+            var spec = Spec();
+            var sim = Sim(spec, out var model);
+            sim.Reset(1.5f, 2f);
+            float lean = sim.Run(0f, 6f);
+            Assert.Greater(lean, 45f, "gravity in the plant topples an unbalanced bike at walking pace");
+            var cfg = model.Config; cfg.LowSpeedInstability = 0.6f; model.Config = cfg;
+            sim.Reset(1.5f, 2f);
+            float t45 = -1f;
+            while (sim.Time < 6f) { sim.Step(0f); if (sim.LeanDeg > 45f) { t45 = sim.Time; break; } }
+            cfg.LowSpeedInstability = 0f; model.Config = cfg;
+            sim.Reset(1.5f, 2f);
+            float t45Physical = -1f;
+            while (sim.Time < 6f) { sim.Step(0f); if (sim.LeanDeg > 45f) { t45Physical = sim.Time; break; } }
+            Assert.Greater(t45, 0f); Assert.Greater(t45Physical, 0f);
+            Assert.Less(t45, t45Physical, "the knob only makes the fall faster than physics, never slower");
+        }
+
+        [Test]
+        public void ExpertMode_InvertsTheBarAboveThirtyKmh_AndNotBelow()
+        {
+            var spec = Spec();
+            var model = new LeanModel(spec);
+            var cfg = model.Config; cfg.InvertSteerAtSpeed = true; model.Config = cfg;
+            Assert.AreEqual(1f, model.SteerMappingSign(2f), 1e-6f, "walking pace: direct");
+            Assert.AreEqual(-1f, model.SteerMappingSign(20f), 1e-6f, "72 km/h: pushed bar");
+            Assert.AreEqual(0f, model.SteerMappingSign(cfg.InvertSteerSpeedMs), 1e-4f, "zero crossing at the inversion speed");
+            model.Reset();
+            var fast = model.Step(new LeanModel.Input { Steer = 1f, SpeedMs = 25f, GripMultiplier = 1f, Grounded = true, Dt = 0.01f });
+            Assert.AreEqual(-1f, fast.MappedSteer, 1e-6f);
+            Assert.Less(fast.TargetLeanDeg, 0f, "pushing the right bar leans the bike left at speed");
+            model.Reset();
+            var slow = model.Step(new LeanModel.Input { Steer = 1f, SpeedMs = 2f, GripMultiplier = 1f, Grounded = true, Dt = 0.01f });
+            Assert.AreEqual(1f, slow.MappedSteer, 1e-6f);
+            Assert.Greater(slow.SteerAngleDeg, 0f, "direct steering at walking pace is unchanged");
+            cfg.InvertSteerAtSpeed = false; model.Config = cfg;
+            Assert.AreEqual(1f, model.SteerMappingSign(25f), 1e-6f, "off by default: nothing changes");
+        }
+
+        [Test]
+        public void RollingBackwards_YawAssistIsWithdrawn_AndTheGeometryMirrors()
+        {
+            var spec = Spec();
+            var model = new LeanModel(spec);
+            model.Reset();
+            var fwd = model.Step(new LeanModel.Input { Steer = 0f, SpeedMs = 12f, LeanDeg = 10f, GripMultiplier = 1f, Grounded = true, Dt = 0.01f });
+            model.Reset();
+            var back = model.Step(new LeanModel.Input { Steer = 0f, SpeedMs = -12f, LeanDeg = 10f, GripMultiplier = 1f, Grounded = true, Dt = 0.01f });
+            Assert.Greater(fwd.DesiredYawRateDegS, 0f, "forward with a right lean: turn right");
+            Assert.Less(back.DesiredYawRateDegS, 0f, "backwards the kinematic yaw flips");
+            Assert.Greater(fwd.YawTorqueNm, 0f);
+            Assert.AreEqual(0f, back.YawTorqueNm, 1e-6f, "no camber thrust while reversing");
+            Assert.AreEqual(fwd.StabilityBlend, back.StabilityBlend, 1e-6f, "the fades use |v|");
+            Assert.AreEqual(-fwd.SteerAngleDeg, back.SteerAngleDeg, 1e-4f, "the lean-following steer mirrors in reverse");
+        }
+
+        [Test]
         public void SelfRighting_IsProgressiveAndOpposesLean()
         {
             var spec = Spec();

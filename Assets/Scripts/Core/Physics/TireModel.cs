@@ -143,6 +143,19 @@ namespace NoHesi.Core
 
         public float WetBlend(float wetness) => MathUtil.Lerp(spec.tireGripDry, spec.tireGripWet, MathUtil.Clamp01(wetness));
 
+        /// <summary>
+        /// The surface factor to hand to Evaluate when the surface sample already carries the weather's wet-grip multiplier
+        /// (SurfaceState.GripMultiplier = BaseGrip(type) × weather). Wetness is the tyre's business (WetBlend), so the
+        /// weather component is divided out here and only the surface-type part (asphalt 1, paint, metal, ...) remains;
+        /// otherwise rain would be counted twice (design §5.6 / test 7: mu(W=1) = mu_peak × wetGripFloor, once).
+        /// </summary>
+        public static float SurfaceTypeGrip(float surfaceGripWithWeather, float weatherGripMultiplier)
+        {
+            if (surfaceGripWithWeather <= 0f) return 1f;
+            if (weatherGripMultiplier <= 0f) return surfaceGripWithWeather;
+            return surfaceGripWithWeather / weatherGripMultiplier;
+        }
+
         /// <summary>Peak friction coefficient for one wheel.</summary>
         public float FrictionCoefficient(float loadN, float referenceLoadN, float leanDeg, float wetness, float surfaceGrip)
         {

@@ -18,7 +18,8 @@ namespace NoHesi.Tests.Environment
                 prev = r;
             }
             Assert.AreEqual(0.3f, m.ApparentIntensity(0.3f, 0f), 1e-5f, "factor 1 at rest");
-            Assert.AreEqual(0.75f, m.ApparentIntensity(0.3f, 80f), 1e-4f, "2.5× at 80 m/s");
+            Assert.AreEqual(0.9f, m.ApparentIntensity(0.3f, Units.KmhToMs(300f)), 1e-4f, "3.0× at 300 km/h");
+            Assert.AreEqual(0.9f, m.ApparentIntensity(0.3f, 120f), 1e-4f, "saturates at the last key");
             Assert.AreEqual(1f, m.ApparentIntensity(1f, 80f), 1e-6f, "clamped to 1");
             Assert.AreEqual(0f, m.ApparentIntensity(0f, 80f), 1e-6f);
             Assert.AreEqual(m.ApparentIntensity(0.5f, 30f), m.ApparentIntensity(0.5f, -30f), 1e-6f, "uses speed magnitude");
@@ -27,10 +28,13 @@ namespace NoHesi.Tests.Environment
         [Test]
         public void SpeedScalesApparentIntensityPerDesignTable()
         {
+            // Design §5.6 table: 1.0 / 1.6 / 2.4 / 3.0 at 0 / 100 / 200 / 300 km/h; peak visor coverage at R_app = 3.0.
             var m = new RainModel();
-            Assert.AreEqual(1.6f, m.SpeedFactor.Evaluate(27.8f), 1e-4f);
-            Assert.AreEqual(2.1f, m.SpeedFactor.Evaluate(55.6f), 1e-4f);
-            Assert.AreEqual(2.5f, m.SpeedFactor.Evaluate(80f), 1e-4f);
+            Assert.AreEqual(1f, m.SpeedFactor.Evaluate(0f), 1e-4f);
+            Assert.AreEqual(1.6f, m.SpeedFactor.Evaluate(Units.KmhToMs(100f)), 1e-3f);
+            Assert.AreEqual(2.4f, m.SpeedFactor.Evaluate(Units.KmhToMs(200f)), 1e-3f);
+            Assert.AreEqual(3f, m.SpeedFactor.Evaluate(Units.KmhToMs(300f)), 1e-3f);
+            Assert.AreEqual(3f, m.SpeedFactor.Evaluate(120f), 1e-4f, "never above the design peak");
         }
 
         [Test]

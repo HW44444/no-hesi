@@ -32,7 +32,7 @@ namespace NoHesi.Environment
         [Tooltip("Rain probability per change at difficulty 1.")] [Range(0f, 1f)] public float rainProbabilityMax = 0.4f;
 
         [Header("Rain model")]
-        [Tooltip("Multiplier on the storm's rain versus player speed in m/s (apparent intensity).")] public AnimationCurve rainSpeedFactor = EnvironmentCurves.Linear((0f, 1f), (27.8f, 1.6f), (55.6f, 2.1f), (80f, 2.5f));
+        [Tooltip("Multiplier on the storm's rain versus player speed in m/s (apparent intensity).")] public AnimationCurve rainSpeedFactor = EnvironmentCurves.Linear((0f, 1f), (100f / 3.6f, 1.6f), (200f / 3.6f, 2.4f), (300f / 3.6f, 3f));
         [Tooltip("Grip multiplier versus road wetness.")] public AnimationCurve wetGrip = EnvironmentCurves.Linear((0f, 1f), (0.5f, 0.8f), (1f, 0.62f));
         [Tooltip("Time constant for the road getting wet, seconds.")] public float wettingTauS = 15f;
         [Tooltip("Time constant for the road drying, seconds.")] public float dryingTauS = 90f;

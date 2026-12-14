@@ -12,8 +12,8 @@ namespace NoHesi.Core
     public sealed class RainModel : ISimModel
     {
         // ---- Tunables ----
-        /// <summary>Multiplier on base rain versus speed (m/s). 1 at rest, rising with speed.</summary>
-        public Curve SpeedFactor = new Curve((0f, 1f), (27.8f, 1.6f), (55.6f, 2.1f), (80f, 2.5f));
+        /// <summary>Multiplier on base rain versus speed (m/s). Design §5.6: 1.0 / 1.6 / 2.4 / 3.0 at 0 / 100 / 200 / 300 km/h.</summary>
+        public Curve SpeedFactor = new Curve((0f, 1f), (100f / 3.6f, 1.6f), (200f / 3.6f, 2.4f), (300f / 3.6f, 3f));
         /// <summary>Grip multiplier versus wetness (1 = dry grip).</summary>
         public Curve WetGrip = new Curve((0f, 1f), (0.5f, 0.8f), (1f, 0.62f));
         /// <summary>Time constant of the road getting wet, seconds.</summary>

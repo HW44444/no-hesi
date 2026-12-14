@@ -60,7 +60,11 @@ namespace NoHesi.Environment
         RoadSpline spline;
         RoadMeshBuilder builder;
         RoadMaterials materials;
+        // PhysicMaterial was renamed PhysicsMaterial in Unity 6 (CS0618 alias). The compile check's 2021.3 reference
+        // assemblies have no PhysicsMaterial, so the old name stays until Tools/CompileCheck/fetch-refs.sh is bumped to 6000.x.
+#pragma warning disable 618
         PhysicMaterial asphaltPhysics;
+#pragma warning restore 618
         readonly List<RoadSegmentView> live = new List<RoadSegmentView>(32);
         readonly Stack<RoadSegmentView> pool = new Stack<RoadSegmentView>(32);
         readonly List<int> pending = new List<int>(64);
@@ -120,6 +124,7 @@ namespace NoHesi.Environment
                 Barrier = PrimitiveFactory.Lit(barrierColor, 0.2f),
                 Structure = PrimitiveFactory.Lit(structureColor, 0.2f)
             };
+#pragma warning disable 618   // PhysicMaterial / PhysicMaterialCombine: Unity 6 aliases, see the field declaration
             asphaltPhysics = new PhysicMaterial("Asphalt")
             {
                 dynamicFriction = asphaltDynamicFriction,
@@ -128,6 +133,7 @@ namespace NoHesi.Environment
                 frictionCombine = PhysicMaterialCombine.Average,
                 bounceCombine = PhysicMaterialCombine.Minimum
             };
+#pragma warning restore 618
             builder = new RoadMeshBuilder();
             generator = new RoadLayoutGenerator(seed, layout);
             Rebuild();

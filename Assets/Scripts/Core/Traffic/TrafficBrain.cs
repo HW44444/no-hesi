@@ -4,7 +4,8 @@ namespace NoHesi.Core.Traffic
 {
     public enum TrafficSignal { None, Left, Right, Hazard }
 
-    public enum TrafficState { Cruise, Follow, ChangingLane, Merging, Mistake }
+    /// <summary>Driver states of design §9.3. Brake = hard braking for a stopped obstacle ahead (crash debris, a stalled car) or a startle tap.</summary>
+    public enum TrafficState { Cruise, Follow, ChangingLane, Merging, Mistake, Brake }
 
     public enum MistakeKind { None, BrakeCheck, Drift, SuddenSlow, LateSignal, Unsignalled }
 
@@ -69,6 +70,10 @@ namespace NoHesi.Core.Traffic
         public bool ClaimsTargetLane;
         /// <summary>−1 / +1 while a Drift mistake moves the vehicle toward the left / right neighbour lane (it occupies that lane too); 0 otherwise.</summary>
         public int DriftDirection;
+        /// <summary>True while a startle brake tap is active (design §9.3: the driver the player just buzzed taps the brake and honks).</summary>
+        public bool Startled;
+        /// <summary>True while a motorcycle rides the lane line between two lanes (design §9.1: lane-splits occasionally).</summary>
+        public bool LaneSplitting;
     }
 
     /// <summary>Tunables of the brain. Plain fields; the Runtime mirrors them in the Inspector.</summary>
@@ -132,6 +137,24 @@ namespace NoHesi.Core.Traffic
         public float RecklessGapFactor = 0.5f;
         /// <summary>Brake lights come on below this acceleration (m/s²).</summary>
         public float BrakeLightThresholdMs2 = -0.6f;
+        /// <summary>Startle (design §9.3): chance that a driver the player passes within StartleGapM at over StartleRelativeSpeedMs taps the brake.</summary>
+        public float StartleChance = 0.3f;
+        /// <summary>Duration of the startle brake tap (s).</summary>
+        public float StartleBrakeS = 0.2f;
+        /// <summary>Deceleration of the startle brake tap (m/s²).</summary>
+        public float StartleDecelMs2 = 3f;
+        /// <summary>One startle roll per pass: a vehicle cannot be startled again for this long (s).</summary>
+        public float StartleCooldownS = 3f;
+        /// <summary>A leader slower than this counts as a stopped obstacle (crash debris, stalled car) for the Brake state (m/s).</summary>
+        public float ObstacleSpeedMs = 2f;
+        /// <summary>Lane splitting (motorcycles): chance per overtake evaluation of moving onto the lane line when held up.</summary>
+        public float LaneSplitChance = 0.5f;
+        /// <summary>Longest time a motorcycle stays on the lane line before drifting back (s).</summary>
+        public float LaneSplitHoldS = 8f;
+        /// <summary>Ramp in / out time of the lane-split offset (s).</summary>
+        public float LaneSplitRampS = 1.2f;
+        /// <summary>Lane-split offset as a fraction of the lane width (0.5 = exactly on the line).</summary>
+        public float LaneSplitLaneFraction = 0.5f;
     }
 
     /// <summary>
@@ -164,6 +187,13 @@ namespace NoHesi.Core.Traffic
         int mistakeCount;
         bool mistakeStartedThisStep;
 
+        float startleTimer, startleCooldown;
+        int startleCount;
+        bool splitting;          // lane split in progress (ramping in, holding or ramping out)
+        bool splitEnding;
+        float splitTimer, splitEnvelope, splitSign;
+        int laneSplitCount;
+
         BrainOutput last;
 
         public TrafficBrain(TrafficBrainSettings settings, VehicleArchetype archetype, int seed, float cruiseSpeedMs, int lane, int laneCount)
@@ -187,6 +217,8 @@ namespace NoHesi.Core.Traffic
             signalShown = true;
             mistake = MistakeKind.None; mistakeTimer = 0f; mistakeDuration = 0f; mistakeCooldown = 0f; driftSign = 1f;
             mistakeCount = 0; mistakeStartedThisStep = false;
+            startleTimer = 0f; startleCooldown = 0f; startleCount = 0;
+            splitting = false; splitEnding = false; splitTimer = 0f; splitEnvelope = 0f; splitSign = 1f; laneSplitCount = 0;
             last = default;
             last.Lane = this.lane; last.TargetLane = targetLane;
         }
@@ -208,6 +240,28 @@ namespace NoHesi.Core.Traffic
         public bool IsMovingLaterally => phase == Phase.Moving || phase == Phase.Aborting;
         public float SignalTimeRequired => signalRequired;
         public BrainOutput Last => last;
+        /// <summary>True while the startle brake tap is active.</summary>
+        public bool IsStartled => startleTimer > 0f;
+        public int StartleCount => startleCount;
+        /// <summary>True while a lane split is in progress (including the ramps).</summary>
+        public bool IsLaneSplitting => splitting;
+        public int LaneSplitCount => laneSplitCount;
+
+        /// <summary>
+        /// The player just buzzed this vehicle (design §9.3: within 0.5 m at over 40 km/h relative). Rolls the startle
+        /// chance once per pass (a cooldown swallows the repeated calls of one encounter); when it hits, the driver taps
+        /// the brake for StartleBrakeS at StartleDecelMs2 and the output's Startled flag asks the runtime for a horn.
+        /// Returns true when the driver startled.
+        /// </summary>
+        public bool Startle()
+        {
+            if (startleCooldown > 0f) return false;
+            startleCooldown = MathUtil.Max(0.01f, s.StartleCooldownS);
+            if (!rng.Chance(MathUtil.Clamp01(s.StartleChance))) return false;
+            startleTimer = MathUtil.Max(0f, s.StartleBrakeS);
+            startleCount++;
+            return startleTimer > 0f;
+        }
 
         /// <summary>Starts a voluntary lane change (gap checks still apply during signalling unless force).</summary>
         public bool RequestLaneChange(int newTargetLane, bool force = false)
@@ -259,8 +313,11 @@ namespace NoHesi.Core.Traffic
             bool myLaneEnds = dropKnown && lane == endingLane && !(IsMovingLaterally && targetLane != endingLane);
             float urgency = dropKnown ? MathUtil.Clamp01(1f - inp.LaneDropDistanceM / lookahead) : 0f;
 
-            // ---- mistakes
+            // ---- mistakes, startle, lane split
             TickMistake(dt, in inp, v, dropKnown ? endingLane : -1, d);
+            if (startleCooldown > 0f) startleCooldown -= dt;
+            if (startleTimer > 0f) startleTimer -= dt;
+            TickLaneSplit(dt, in inp, v, headway);
 
             // ---- desired speed
             float desired = cruiseSpeed;
@@ -346,8 +403,12 @@ namespace NoHesi.Core.Traffic
                 }
             }
             if (mistake == MistakeKind.BrakeCheck) accel = MathUtil.Min(accel, -s.BrakeCheckDecelMs2);
+            if (startleTimer > 0f) accel = MathUtil.Min(accel, -s.StartleDecelMs2);
             accel = MathUtil.Clamp(accel, -archetype.EmergencyBrakeMs2, archetype.MaxAccelMs2);
             if (v <= 0f && accel < 0f) accel = 0f;
+            // Brake state: a startle tap, or braking for a stopped obstacle ahead (crash debris, a stalled car).
+            bool obstacleAhead = !float.IsInfinity(inp.GapAhead) && inp.LeaderSpeed < s.ObstacleSpeedMs && v > s.ObstacleSpeedMs;
+            bool braking = startleTimer > 0f || (obstacleAhead && accel < s.BrakeLightThresholdMs2);
 
             // ---- outputs
             TrafficSignal signal = TrafficSignal.None;
@@ -356,6 +417,7 @@ namespace NoHesi.Core.Traffic
 
             float drift = 0f;
             if (mistake == MistakeKind.Drift) drift = driftSign * s.DriftLaneFraction * laneWidth * DriftEnvelope(mistakeTimer);
+            if (splitting) drift += splitSign * s.LaneSplitLaneFraction * laneWidth * splitEnvelope;
 
             last = new BrainOutput
             {
@@ -366,12 +428,14 @@ namespace NoHesi.Core.Traffic
                 LateralDriftM = drift,
                 Signal = signal,
                 BrakeLights = accel < s.BrakeLightThresholdMs2,
-                State = mistake != MistakeKind.None ? TrafficState.Mistake : (IsChangingLane ? state : FollowOrCruise(in inp, v, headway)),
+                State = mistake != MistakeKind.None ? TrafficState.Mistake : (IsChangingLane ? state : (braking ? TrafficState.Brake : FollowOrCruise(in inp, v, headway))),
                 Mistake = mistake,
                 IsMovingLaterally = IsMovingLaterally,
                 IsSignalling = phase == Phase.Signalling,
                 ClaimsTargetLane = state == TrafficState.Merging && phase == Phase.Signalling,
-                DriftDirection = mistake == MistakeKind.Drift ? (driftSign < 0f ? -1 : 1) : 0
+                DriftDirection = mistake == MistakeKind.Drift ? (driftSign < 0f ? -1 : 1) : 0,
+                Startled = startleTimer > 0f,
+                LaneSplitting = splitting
             };
             if (!IsChangingLane && mistake == MistakeKind.None) state = last.State;
             return last;
@@ -381,8 +445,49 @@ namespace NoHesi.Core.Traffic
         {
             if (float.IsInfinity(inp.GapAhead)) return TrafficState.Cruise;
             float enter = s.JamDistanceM + headway * v;
-            if (state == TrafficState.Follow) return inp.GapAhead > enter * 1.5f ? TrafficState.Cruise : TrafficState.Follow;
+            if (state == TrafficState.Follow || state == TrafficState.Brake) return inp.GapAhead > enter * 1.5f ? TrafficState.Cruise : TrafficState.Follow;
             return inp.GapAhead < enter ? TrafficState.Follow : TrafficState.Cruise;
+        }
+
+        // ------------------------------------------------------------------ lane splitting (motorcycles)
+
+        bool HeldUp(in BrainInputs inp, float v, float desired, float headway)
+            => !float.IsInfinity(inp.GapAhead) && inp.LeaderSpeed < desired - s.OvertakeSpeedDeficitMs
+               && inp.GapAhead < s.JamDistanceM + s.OvertakeHeadwayFactor * headway * MathUtil.Max(v, 5f);
+
+        /// <summary>
+        /// A lane-splitting archetype that is held up behind a slower leader occasionally moves onto the lane line
+        /// (half a lane toward a neighbour lane that is not ending) and rides there for a while; it still follows
+        /// its leader with IDM and stays registered in its own lane, so cars alongside are untouched (an 0.8 m bike
+        /// on the line fits between two lane-centred cars). Any lane change or mistake ends the split.
+        /// </summary>
+        void TickLaneSplit(float dt, in BrainInputs inp, float v, float headway)
+        {
+            if (!splitting) return;
+            float ramp = MathUtil.Max(0.05f, s.LaneSplitRampS);
+            splitTimer += dt;
+            bool stillHeldUp = HeldUp(in inp, v, cruiseSpeed, headway);
+            if (!splitEnding && (IsChangingLane || mistake != MistakeKind.None || splitTimer >= s.LaneSplitHoldS || !stillHeldUp || laneCount < 2)) splitEnding = true;
+            if (!splitEnding) splitEnvelope = MathUtil.Min(1f, splitEnvelope + dt / ramp);
+            else
+            {
+                splitEnvelope -= dt / ramp;
+                if (splitEnvelope <= 0f) { splitEnvelope = 0f; splitting = false; splitEnding = false; }
+            }
+        }
+
+        bool TryBeginLaneSplit(in BrainInputs inp, int endingLane)
+        {
+            if (!archetype.LaneSplits || splitting || IsChangingLane || mistake != MistakeKind.None || laneCount < 2) return false;
+            if (!rng.Chance(MathUtil.Clamp01(s.LaneSplitChance))) return false;
+            // Prefer the overtaking (left) line; never split toward a lane that is ending.
+            bool leftOk = lane > 0 && lane - 1 != endingLane && inp.Left.Exists;
+            bool rightOk = lane < laneCount - 1 && lane + 1 != endingLane && inp.Right.Exists;
+            if (!leftOk && !rightOk) return false;
+            splitSign = leftOk ? -1f : 1f;
+            splitting = true; splitEnding = false; splitTimer = 0f; splitEnvelope = 0f;
+            laneSplitCount++;
+            return true;
         }
 
         bool GapAcceptable(in LaneGaps g, float v, float headwayScale, float factor)
@@ -405,14 +510,14 @@ namespace NoHesi.Core.Traffic
             int endingLane = dropKnown ? (inp.LaneDropsOnLeft ? 0 : laneCount - 1) : -1;
             float willingness = MathUtil.Clamp01(archetype.LaneChangeWillingness * (1f + s.WillingnessGainAtMax * d));
 
-            bool heldUp = !float.IsInfinity(inp.GapAhead) && inp.LeaderSpeed < desired - s.OvertakeSpeedDeficitMs
-                          && inp.GapAhead < s.JamDistanceM + s.OvertakeHeadwayFactor * headway * MathUtil.Max(v, 5f);
+            bool heldUp = HeldUp(in inp, v, desired, headway);
             if (heldUp)
             {
-                if (!rng.Chance(willingness)) return;
+                if (!rng.Chance(willingness)) { TryBeginLaneSplit(in inp, endingLane); return; }
                 // Prefer the left (overtaking) lane, then the right; the new lane must actually be faster.
                 if (TryLane(lane - 1, in inp.Left, v, headwayScale, inp.LeaderSpeed, endingLane)) return;
-                TryLane(lane + 1, in inp.Right, v, headwayScale, inp.LeaderSpeed, endingLane);
+                if (TryLane(lane + 1, in inp.Right, v, headwayScale, inp.LeaderSpeed, endingLane)) return;
+                TryBeginLaneSplit(in inp, endingLane);   // motorcycles: no gap to overtake, so ride the line instead
                 return;
             }
 

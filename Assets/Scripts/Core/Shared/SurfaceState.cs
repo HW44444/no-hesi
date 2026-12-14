@@ -19,7 +19,7 @@ namespace NoHesi.Core
                 case SurfaceType.Asphalt: return 1.0f;
                 case SurfaceType.Concrete: return 0.95f;
                 case SurfaceType.PaintedLine: return 0.85f;
-                case SurfaceType.Metal: return 0.6f;
+                case SurfaceType.Metal: return 0.7f;   // design §6.6: metal grate 0.7
                 case SurfaceType.Gravel: return 0.55f;
                 case SurfaceType.Grass: return 0.5f;
                 case SurfaceType.Curb: return 0.8f;

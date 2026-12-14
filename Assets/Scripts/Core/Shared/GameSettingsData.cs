@@ -22,5 +22,7 @@ namespace NoHesi.Core
         public bool showMinimap = true;
         public bool vsync = true;
         public int targetFrameRate = 60;
+        /// <summary>"Chill" option (design §11): difficulty scaled by 0.6 and money halved. Read by the RunDirector at scene start.</summary>
+        public bool chill = false;
     }
 }

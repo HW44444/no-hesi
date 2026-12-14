@@ -30,7 +30,7 @@ namespace NoHesi.Environment
             float laneWidth = s.LaneWidth > 0f ? s.LaneWidth : 3.6f;
             int lanes = Mathf.Max(1, s.LaneCount);
             bool off = Mathf.Abs(s.LateralOffset) > lanes * laneWidth * 0.5f + CarriagewayMargin;
-            var type = SurfaceClassifier.Classify(kind, s.LateralOffset, lanes, laneWidth, off);
+            var type = SurfaceClassifier.Classify(kind, s.LateralOffset, lanes, laneWidth, off, s.DistanceAlong);
             // Tunnels shelter the road: whatever the weather, their deck stays drier.
             float localWetness = s.InTunnel ? wetness * 0.35f : wetness;
             float localGrip = s.InTunnel ? Mathf.Lerp(1f, weatherGrip, 0.35f) : weatherGrip;

@@ -30,9 +30,7 @@ namespace NoHesi
 
         [Header("Assists")]
         [Tooltip("Stability assist: +25% self-righting and lean limited to 50 degrees.")] public bool stabilityAssist = false;
-        [Tooltip("Wheelie assist: adds pitch damping around the balance point while the front wheel is up (default off; the WheelieSystem may also toggle it).")] public bool wheelieAssist = false;
-        [Tooltip("Wheelie assist damping torque per deg/s of pitch rate (Nm).")] public float wheelieAssistDamping = 40f;
-        [Tooltip("Wheelie assist only acts within this many degrees of the balance point.")] public float wheelieAssistWindowDeg = 12f;
+        [Tooltip("Accept the WheelieSystem's assist input shaping (rear brake added, throttle scaled) through ApplyAssistInput. The wheelie assist is input shaping only (design §7.8); there is no assist torque in the controller.")] public bool acceptAssistInput = true;
 
         [Header("Force multipliers")]
         [Tooltip("Scales the roll torque from the lean model (1 = Core default).")] public float rollTorqueMultiplier = 1f;
@@ -41,6 +39,26 @@ namespace NoHesi
         [Tooltip("Height of the aerodynamic centre above the CoM (m); a positive value lifts the front slightly at speed.")] public float aeroCentreHeightOffsetM = 0.1f;
         [Tooltip("Apply rolling resistance (spec.rollingResistance x weight) while a wheel is on the ground.")] public bool rollingResistance = true;
         [Tooltip("Speed (m/s) below which rolling resistance fades out so the bike settles.")] public float rollingResistanceFadeMs = 0.5f;
+
+        [Header("Aerodynamic lift / downforce (spec.liftCoefficient, design §6.8)")]
+        [Tooltip("Apply 0.5·ρ·liftCoefficient·v² along the bike's up axis at the front axle: positive = lift (unloads the front), negative = winglet downforce (steadies the front, wheelies harder above 200 km/h).")] public bool aerodynamicLift = true;
+        [Tooltip("Fraction of the wheelbase ahead of the CoM where the lift/downforce acts (1 = at the front axle).")] [Range(0f, 1.2f)] public float liftPointWheelbaseFraction = 1f;
+
+        [Header("Crosswind on bridges (design §5.7)")]
+        [Tooltip("Blow a slow, noise-driven crosswind while the road sample says OnBridge (elevated segments). Off when no road network is registered.")] public bool crosswind = true;
+        [Tooltip("Largest crosswind speed (m/s); the design says 0–4 m/s, subtle.")] public float crosswindMaxMs = 4f;
+        [Tooltip("Frequency (Hz) of the noise that drives the wind's strength and direction.")] public float crosswindNoiseHz = 0.12f;
+        [Tooltip("Seconds for the wind to fade in when a bridge starts and out when it ends.")] public float crosswindFadeS = 1.5f;
+        [Tooltip("Side-area drag coefficient × area (m²) of bike and rider seen from the side; sets how hard a crosswind pushes.")] public float sideCdA = 0.9f;
+
+        [Header("Reset at speed")]
+        [Tooltip("After ResetTo at speed, feed both WheelColliders a motor torque for a few steps until they roll at the road speed (WheelCollider.rpm has no setter), so a run does not start with a wheel-lock skid.")] public bool spinUpWheelsOnReset = true;
+        [Tooltip("Most steps the spin-up may take; slip and acceleration telemetry are reported as settled during them.")] public int spinUpMaxSteps = 6;
+        [Tooltip("Largest torque (Nm) used to spin a wheel up.")] public float spinUpMaxTorqueNm = 6000f;
+
+        [Header("Landing effects (applied by the crash system from design §7.6)")]
+        [Tooltip("Peak steer jitter (deg) of a Hard/Slam landing; decays over the duration the crash system requests.")] public float landingJitterAmplitudeDeg = 4f;
+        [Tooltip("Frequency (Hz) of the landing steer jitter.")] public float landingJitterHz = 9f;
 
         [Header("Rider weight (fallback when no WheelieSystem drives ApplyRiderOffset)")]
         [Tooltip("Seconds for the rider to move across the full fore/aft range.")] public float riderShiftTimeS = 0.35f;
@@ -86,10 +104,17 @@ namespace NoHesi
         bool frontGrounded, rearGrounded;
         LeanModel.Output leanOut;
         WeightTransferModel.Output weightOut;
-        Vector3 lastDragForce;
+        Vector3 lastDragForce, lastLiftForce;
         float wheelieBalancePointDeg, wheelieMarginDeg;
         bool wheelieActive;
         bool initialised;
+        float assistRearBrake, assistThrottleScale = 1f;
+        bool assistInputPending;
+        int spinUpStepsLeft;
+        float landingJitterTimer, landingJitterDuration, landingJitterPhase;
+        float windBlend, windNoiseTime, windMs;
+        Vector3 windDirection;
+        float lastSurfaceTypeGrip = 1f;
 
         public event Action<MotorcycleTelemetry> TelemetryUpdated;
 
@@ -117,6 +142,16 @@ namespace NoHesi
         /// <summary>Current rider-driven CoM offset (local metres).</summary>
         public Vector3 RiderOffset => riderOffset;
         public MotorcycleBuilder.BuildSettings BuildSettings => build;
+        /// <summary>Crosswind blowing on the bike right now (m/s, signed along the road's right vector; 0 off bridges).</summary>
+        public float CurrentCrosswindMs => windMs * windBlend;
+        /// <summary>Aerodynamic lift (+) / downforce (−) applied at the front last step (N).</summary>
+        public float LastLiftForceN => Vector3.Dot(lastLiftForce, cachedTransform != null ? cachedTransform.up : Vector3.up);
+        /// <summary>Surface-type grip factor (weather stripped) handed to the tyre model last step.</summary>
+        public float LastSurfaceTypeGrip => lastSurfaceTypeGrip;
+        /// <summary>Steps of the post-reset wheel spin-up still to run (0 = settled).</summary>
+        public int SpinUpStepsLeft => spinUpStepsLeft;
+        /// <summary>Seconds of landing steer jitter left.</summary>
+        public float LandingJitterLeftS => landingJitterTimer;
 
         // ------------------------------------------------------------------ lifecycle
 
@@ -134,7 +169,15 @@ namespace NoHesi
         {
             spec = newSpec ?? new BikeSpec();
             if (initialised) CreateModels();
-            if (body != null) body.mass = spec.TotalMassKg;
+            if (body != null) SetBodyMass(spec.TotalMassKg);
+        }
+
+        /// <summary>Sets the rigidbody mass and rescales the explicit inertia tensor with it (the crash system uses this to
+        /// drop and restore the rider's mass; a re-spec uses it for the new total mass).</summary>
+        public void SetBodyMass(float massKg)
+        {
+            if (body == null) return;
+            MotorcycleBuilder.ApplyInertia(body, build, massKg);
         }
 
         /// <summary>Called by MotorcycleBuilder.Populate to hand over the created hierarchy.</summary>
@@ -192,10 +235,15 @@ namespace NoHesi
             body.isKinematic = wasKinematic;
             body.collisionDetectionMode = detection;
             body.angularVelocity = Vector3.zero;
-            body.AddForce(velocity, ForceMode.VelocityChange);
+            // Assigned, not AddForce'd: the velocity must be readable in the very next FixedUpdate (telemetry, crash severity)
+            // rather than land one simulation later with a -v/dt acceleration spike in between.
+#pragma warning disable CS0618   // Rigidbody.velocity is 'linearVelocity' in Unity 6; both exist, only the name is deprecated
+            body.velocity = velocity;
+#pragma warning restore CS0618
 
             frontWheel.motorTorque = 0f; frontWheel.brakeTorque = 0f; frontWheel.steerAngle = 0f;
             rearWheel.motorTorque = 0f; rearWheel.brakeTorque = 0f;
+            spinUpStepsLeft = spinUpWheelsOnReset && Mathf.Abs(speedMs) > 0.5f ? Mathf.Max(1, spinUpMaxSteps) : 0;
 
             engineModel.ResetToSpeed(speedMs);
             leanModel.Reset();
@@ -205,16 +253,53 @@ namespace NoHesi
             riderOffset = Vector3.zero;
             riderOffsetExternal = false;
             pitchTorqueBuffer = 0f;
+            assistRearBrake = 0f; assistThrottleScale = 1f; assistInputPending = false;
+            landingJitterTimer = landingJitterDuration = landingJitterPhase = 0f;
             crashed = false;
             prevVelocity = velocity;
             hasPrevVelocity = true;
             odometer = 0f;
             lastDragForce = Vector3.zero;
+            lastLiftForce = Vector3.zero;
             frontGrounded = rearGrounded = false;
+            leanOut = default;
+            weightOut = default;
+            wheelieBalancePointDeg = wheelieMarginDeg = 0f;
+            wheelieActive = false;
+            windBlend = 0f;
             telemetry = default;
             telemetry.SpeedMs = speedMs;
             telemetry.Gear = engineModel.Gear;
             telemetry.Rpm = engineModel.Rpm;
+        }
+
+        /// <summary>The wheelie assist's input shaping for the next physics step (design §7.8): 'rearBrake01' is added to the
+        /// rider's rear brake (max of the two) and the throttle is multiplied by 'throttleScale01'. One-shot: cleared after the step.</summary>
+        public void ApplyAssistInput(float rearBrake01, float throttleScale01)
+        {
+            assistRearBrake = Mathf.Clamp01(rearBrake01);
+            assistThrottleScale = Mathf.Clamp01(throttleScale01);
+            assistInputPending = true;
+        }
+
+        /// <summary>A Hard or Slam wheelie landing (design §7.6): the bars shake for 'jitterS' seconds and the bike loses
+        /// 'speedLossFraction' of its speed at once (the suspension bottoming absorbs it).</summary>
+        public void ApplyLanding(float jitterS, float speedLossFraction)
+        {
+            if (body == null || crashed) return;
+            if (jitterS > 0f)
+            {
+                landingJitterDuration = jitterS;
+                landingJitterTimer = jitterS;
+                landingJitterPhase = 0f;
+            }
+            float loss = Mathf.Clamp01(speedLossFraction);
+            if (loss > 0f)
+            {
+                Vector3 fwd = cachedTransform.forward;
+                float along = Vector3.Dot(Velocity, fwd);
+                body.AddForce(-fwd * (along * loss), ForceMode.VelocityChange);
+            }
         }
 
         /// <summary>Moves the combined centre of mass by a local offset (x right, y up, z forward, metres).
@@ -273,8 +358,23 @@ namespace NoHesi
             RiderInput input = inputSource != null ? inputSource.Read().Clamped() : RiderInput.None;
             lastInput = input;
             RiderInput control = crashed ? RiderInput.None : input;
+            // Wheelie assist (design §7.8): rear brake added, throttle cut, before anything consumes the input, so the
+            // brake light, the engine note and the rear wheel show what is really stabilising the wheelie.
+            if (assistInputPending)
+            {
+                if (acceptAssistInput && !crashed)
+                {
+                    control.RearBrake = Mathf.Max(control.RearBrake, assistRearBrake);
+                    control.Throttle *= assistThrottleScale;
+                }
+                assistInputPending = false;
+                assistRearBrake = 0f; assistThrottleScale = 1f;
+            }
+            bool settling = spinUpStepsLeft > 0;
 
             // ---- 2. Weather / surface ----
+            // The weather's wet-grip multiplier is the tyre's business (TireModel.WetBlend from 'wetness'); the surface
+            // sample already contains it, so only the surface-type part is handed on (rain counted once).
             var weather = GameServices.Weather;
             float wetness = 0f;
             float surfaceGrip = 1f;
@@ -284,9 +384,10 @@ namespace NoHesi
                 gripMultiplier = weather.GripMultiplier > 0f ? weather.GripMultiplier : 1f;
                 wetness = Mathf.Clamp01(weather.Wetness);
                 var surface = weather.SurfaceAt(cachedTransform.position);
-                surfaceGrip = surface.GripMultiplier > 0f ? surface.GripMultiplier : gripMultiplier;
+                surfaceGrip = TireModel.SurfaceTypeGrip(surface.GripMultiplier, gripMultiplier);
                 wetness = Mathf.Max(wetness, Mathf.Clamp01(surface.Wetness));
             }
+            lastSurfaceTypeGrip = surfaceGrip;
 
             // ---- 3. Kinematics ----
             Vector3 forward = cachedTransform.forward;
@@ -295,7 +396,7 @@ namespace NoHesi
             Vector3 velocity = body.GetPointVelocity(body.worldCenterOfMass);
             float speed = Vector3.Dot(velocity, forward);
             if (!hasPrevVelocity) { prevVelocity = velocity; hasPrevVelocity = true; }
-            Vector3 accel = (velocity - prevVelocity) / dt;
+            Vector3 accel = settling ? Vector3.zero : (velocity - prevVelocity) / dt;
             prevVelocity = velocity;
             float longAccel = Vector3.Dot(accel, forward);
             float latAccel = Vector3.Dot(accel, right);
@@ -312,10 +413,20 @@ namespace NoHesi
             rearGrounded = rearWheel.GetGroundHit(out rearHit);
             bool anyGrounded = frontGrounded || rearGrounded;
             float rearRadS = rearWheel.rpm * Units.RpmToRadS;
-            float frontSlipF = frontGrounded ? frontHit.forwardSlip : 0f;
-            float frontSlipS = frontGrounded ? frontHit.sidewaysSlip : 0f;
-            float rearSlipF = rearGrounded ? rearHit.forwardSlip : 0f;
-            float rearSlipS = rearGrounded ? rearHit.sidewaysSlip : 0f;
+            // During the post-reset spin-up the wheels are still being brought up to the road speed; their slip is an
+            // artefact of the reset, not of the riding, so the models and the telemetry see them as rolling.
+            float frontSlipF = frontGrounded && !settling ? frontHit.forwardSlip : 0f;
+            float frontSlipS = frontGrounded && !settling ? frontHit.sidewaysSlip : 0f;
+            float rearSlipF = rearGrounded && !settling ? rearHit.forwardSlip : 0f;
+            float rearSlipS = rearGrounded && !settling ? rearHit.sidewaysSlip : 0f;
+            if (settling)
+            {
+                float wheelRadius = Mathf.Max(0.05f, spec.wheelRadiusM);
+                rearRadS = speed / wheelRadius;             // the engine model sees the matched wheel speed, so the clutch stays locked
+                SpinUp(frontWheel, speed, wheelRadius, dt);
+                SpinUp(rearWheel, speed, wheelRadius, dt);
+                spinUpStepsLeft--;
+            }
 
             // ---- 5. Rider position and centre of mass ----
             if (!riderOffsetExternal) UpdateRiderOffsetFromInput(control.RiderWeight, dt);
@@ -345,7 +456,7 @@ namespace NoHesi
             // ---- 7. Engine ----
             engineModel.Step(control.Throttle, control.Clutch, control.ShiftUp, control.ShiftDown, rearRadS, rearGrounded, dt);
             float driveTorque = crashed ? 0f : engineModel.DriveTorqueNm;
-            rearWheel.motorTorque = driveTorque;
+            if (!settling) rearWheel.motorTorque = driveTorque;      // the spin-up owns motorTorque for its few steps
 
             // ---- 8. Brakes with ABS ----
             float frontAbs = absFront.Step(frontSlipF, speed, frontGrounded, spec.absStrength, dt);
@@ -365,24 +476,42 @@ namespace NoHesi
                 YawRateDegS = yawRate,
                 GripMultiplier = gripMultiplier,
                 Grounded = anyGrounded,
+                FrontSlip = gripF.CombinedSlip,
+                RearSlip = gripR.CombinedSlip,
                 Dt = dt,
             });
             if (!crashed)
             {
                 // Core: + = right. Unity: +Z torque rolls left, +Y torque yaws right.
                 body.AddRelativeTorque(0f, leanOut.YawTorqueNm * yawAssistMultiplier, -leanOut.RollTorqueNm * rollTorqueMultiplier, ForceMode.Force);
-                frontWheel.steerAngle = leanOut.SteerAngleDeg;
+                frontWheel.steerAngle = leanOut.SteerAngleDeg + LandingJitterDeg(dt);
             }
-            else frontWheel.steerAngle = 0f;
+            else { frontWheel.steerAngle = 0f; landingJitterTimer = 0f; }
 
-            // ---- 10. Aerodynamic drag and rolling resistance ----
-            float vMag = velocity.magnitude;
+            // ---- 10. Aerodynamics (drag with crosswind, lift/downforce) and rolling resistance ----
+            Vector3 wind = UpdateCrosswind(dt);
+            Vector3 airVelocity = velocity - wind;                 // air seen by the bike
+            float vMag = airVelocity.magnitude;
             if (vMag > 0.1f)
             {
-                lastDragForce = -0.5f * airDensity * weightOut.CdA * vMag * velocity;
+                // Frontal area along the bike's axes, side area across them: a crosswind pushes sideways harder than it drags.
+                float along = Vector3.Dot(airVelocity, forward);
+                float across = Vector3.Dot(airVelocity, right);
+                float vertical = Vector3.Dot(airVelocity, up);
+                lastDragForce = -0.5f * airDensity * vMag * (weightOut.CdA * (forward * along + up * vertical) + Mathf.Max(0f, sideCdA) * right * across);
                 body.AddForceAtPosition(lastDragForce, body.worldCenterOfMass + up * aeroCentreHeightOffsetM, ForceMode.Force);
             }
             else lastDragForce = Vector3.zero;
+            lastLiftForce = Vector3.zero;
+            if (aerodynamicLift && vMag > 0.1f && Mathf.Abs(spec.liftCoefficient) > 1e-6f)
+            {
+                // Design §6.8: a lift (+) or downforce (−, winglets) term at the front; it changes the front load, so it
+                // steadies the front and makes wheelies harder at speed only through the real moment balance.
+                float along = Vector3.Dot(airVelocity, forward);
+                lastLiftForce = up * (0.5f * airDensity * spec.liftCoefficient * along * Mathf.Abs(along));
+                Vector3 liftPoint = body.worldCenterOfMass + forward * (liftPointWheelbaseFraction * Mathf.Max(0.5f, spec.wheelbaseM) * (1f - Mathf.Clamp01(spec.cgRearFraction)));
+                body.AddForceAtPosition(lastLiftForce, liftPoint, ForceMode.Force);
+            }
             if (rollingResistance && anyGrounded)
             {
                 float fade = Mathf.Clamp01(Mathf.Abs(speed) / Mathf.Max(0.05f, rollingResistanceFadeMs));
@@ -391,11 +520,9 @@ namespace NoHesi
                 body.AddForce(-forward * (Mathf.Sign(speed) * rr), ForceMode.Force);
             }
 
-            // ---- 11. External pitch torque and optional wheelie assist (no artificial pitch damping otherwise) ----
+            // ---- 11. External pitch torque (the single hook for outside systems; no artificial pitch damping here) ----
             float pitchNm = pitchTorqueBuffer;
             pitchTorqueBuffer = 0f;
-            if (wheelieAssist && !frontGrounded && rearGrounded && Mathf.Abs(pitchDeg - wheelieBalancePointDeg) <= wheelieAssistWindowDeg)
-                pitchNm -= wheelieAssistDamping * pitchRate;
             if (!crashed && Mathf.Abs(pitchNm) > 1e-4f)
                 body.AddRelativeTorque(-pitchNm, 0f, 0f, ForceMode.Force);   // Core: + nose up; Unity: +X pitches nose down
 
@@ -450,6 +577,56 @@ namespace NoHesi
                 Mathf.MoveTowards(riderOffset.z, z, rate));
         }
 
+        /// <summary>Feeds a wheel the torque that brings its rim speed to the road speed within one step (I = ½·m·r²), capped.</summary>
+        void SpinUp(WheelCollider wheel, float speedMs, float radius, float dt)
+        {
+            float targetRadS = speedMs / radius;
+            float currentRadS = wheel.rpm * Units.RpmToRadS;
+            float inertia = 0.5f * Mathf.Max(1f, wheel.mass) * radius * radius;
+            float torque = inertia * (targetRadS - currentRadS) / Mathf.Max(1e-4f, dt);
+            wheel.brakeTorque = 0f;
+            wheel.motorTorque = Mathf.Clamp(torque, -Mathf.Abs(spinUpMaxTorqueNm), Mathf.Abs(spinUpMaxTorqueNm));
+        }
+
+        /// <summary>Decaying steer oscillation after a hard landing (deg this step).</summary>
+        float LandingJitterDeg(float dt)
+        {
+            if (landingJitterTimer <= 0f) return 0f;
+            float envelope = landingJitterDuration > 1e-4f ? Mathf.Clamp01(landingJitterTimer / landingJitterDuration) : 0f;
+            landingJitterPhase += 2f * Mathf.PI * Mathf.Max(0f, landingJitterHz) * dt;
+            landingJitterTimer -= dt;
+            return landingJitterAmplitudeDeg * envelope * Mathf.Sin(landingJitterPhase);
+        }
+
+        /// <summary>Crosswind for this step (world m/s): on bridges a slow noise drives strength and side; fades in and out.</summary>
+        Vector3 UpdateCrosswind(float dt)
+        {
+            bool onBridge = false;
+            Vector3 lateral = cachedTransform.right;
+            if (crosswind && crosswindMaxMs > 0f)
+            {
+                var road = GameServices.Road;
+                if (road != null)
+                {
+                    var sample = road.Sample(cachedTransform.position);
+                    if (sample.Valid)
+                    {
+                        onBridge = sample.OnBridge;
+                        if (sample.Right.sqrMagnitude > 0.5f) lateral = sample.Right;
+                    }
+                }
+            }
+            float fadeRate = dt / Mathf.Max(0.05f, crosswindFadeS);
+            windBlend = Mathf.MoveTowards(windBlend, onBridge ? 1f : 0f, fadeRate);
+            if (windBlend <= 0f) { windMs = 0f; return Vector3.zero; }
+            windNoiseTime += dt * Mathf.Max(0f, crosswindNoiseHz);
+            // Two incommensurate sines: slow gusts that change side now and then, never a step.
+            float noise = 0.6f * Mathf.Sin(windNoiseTime * 2f * Mathf.PI) + 0.4f * Mathf.Sin(windNoiseTime * 2f * Mathf.PI * 0.37f + 1.3f);
+            windMs = crosswindMaxMs * Mathf.Clamp(noise, -1f, 1f);
+            windDirection = lateral;
+            return windDirection * (windMs * windBlend);
+        }
+
         static void ApplyFriction(WheelCollider wheel, in WheelGrip grip)
         {
             var f = wheel.forwardFriction;
@@ -493,6 +670,8 @@ namespace NoHesi
             Gizmos.DrawLine(com, com + (cachedTransform != null ? cachedTransform.up : Vector3.up) * 0.8f);
             Gizmos.color = Color.magenta;
             Gizmos.DrawLine(com, com + lastDragForce * gizmoForceScale);
+            Gizmos.color = Color.blue;
+            Gizmos.DrawLine(com, com + lastLiftForce * gizmoForceScale);
             if (frontGrounded) { Gizmos.color = Color.green; Gizmos.DrawLine(frontHit.point, frontHit.point + frontHit.normal * frontHit.force * gizmoForceScale); }
             if (rearGrounded) { Gizmos.color = Color.green; Gizmos.DrawLine(rearHit.point, rearHit.point + rearHit.normal * rearHit.force * gizmoForceScale); }
             Gizmos.color = Color.red;

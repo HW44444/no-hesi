@@ -28,6 +28,28 @@ namespace NoHesi.Tests.Physics
         }
 
         [Test]
+        public void Wetness_IsCountedOnce_SurfaceTypeGripStripsTheWeatherFactor()
+        {
+            var spec = Spec();
+            var t = Warm(spec);
+            float refLoad = t.RearReferenceLoadN;
+            // The surface sample carries BaseGrip(asphalt) = 1 × the weather's wet floor (0.62 at W = 1); the tyre owns wetness.
+            float weatherFloor = 0.62f;
+            float asphaltSample = 1f * weatherFloor;
+            Assert.AreEqual(1f, TireModel.SurfaceTypeGrip(asphaltSample, weatherFloor), 1e-6f, "asphalt in the rain is still asphalt");
+            Assert.AreEqual(0.6f, TireModel.SurfaceTypeGrip(0.6f * weatherFloor, weatherFloor), 1e-6f, "a painted line keeps its own factor");
+            Assert.AreEqual(1f, TireModel.SurfaceTypeGrip(0f, weatherFloor), 1e-6f, "no sample: no surface penalty");
+            Assert.AreEqual(0.8f, TireModel.SurfaceTypeGrip(0.8f, 0f), 1e-6f, "no weather: the sample is used as is");
+
+            float dry = t.FrictionCoefficient(refLoad, refLoad, 0f, 0f, TireModel.SurfaceTypeGrip(1f, 1f));
+            float wet = t.FrictionCoefficient(refLoad, refLoad, 0f, 1f, TireModel.SurfaceTypeGrip(asphaltSample, weatherFloor));
+            float expectedWet = spec.tireGripWet * (1f - t.Config.WetCoolingLoss);
+            Assert.AreEqual(expectedWet, wet, 1e-4f, "design test 7: mu(W=1) = mu_peak × the tyre's wet floor, applied once");
+            Assert.Greater(wet / dry, 0.55f, "wet grip is ~0.65× dry, not 0.42× (the double-counted value)");
+            Assert.Less(wet / dry, 0.75f);
+        }
+
+        [Test]
         public void Grip_IsMonotonicNonIncreasingInWetness()
         {
             var t = Warm(Spec());

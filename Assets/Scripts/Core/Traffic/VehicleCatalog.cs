@@ -55,6 +55,8 @@ namespace NoHesi.Core.Traffic
         public float SprayScale;
         public float SpawnWeight;
         public VehicleColor[] Palette;
+        /// <summary>Rides the lane line between two lanes now and then when held up (design §9.1: motorcycles lane-split occasionally).</summary>
+        public bool LaneSplits;
 
         public float HalfLength => LengthM * 0.5f;
         public float HalfWidth => WidthM * 0.5f;
@@ -73,7 +75,7 @@ namespace NoHesi.Core.Traffic
 
         static readonly VehicleArchetype[] all =
         {
-            Make(VehicleArchetypeId.Motorcycle, "Motorcycle", VehicleClass.Bike, 2.1f, 0.8f, 1.2f, 220f, 100f, 160f, 4.0f, 3.0f, 8.0f, 0.75f, 1.8f, LanePreference.None, 2, 1.6f, 1.3f, 180f, 0.31f, 0.3f, 0.7f, Bike),
+            Make(VehicleArchetypeId.Motorcycle, "Motorcycle", VehicleClass.Bike, 2.1f, 0.8f, 1.2f, 220f, 100f, 160f, 4.0f, 3.0f, 8.0f, 0.75f, 1.8f, LanePreference.None, 2, 1.6f, 1.3f, 180f, 0.31f, 0.3f, 0.7f, Bike, laneSplits: true),
             Make(VehicleArchetypeId.SmartCar, "Smart car", VehicleClass.Car, 2.7f, 1.7f, 1.6f, 950f, 80f, 115f, 2.0f, 2.5f, 7.0f, 0.2f, 2.5f, LanePreference.None, 2, 2.0f, 1.4f, 200f, 0.28f, 0.6f, 0.8f, Pastel),
             Make(VehicleArchetypeId.CompactCar, "Compact", VehicleClass.Car, 4.1f, 1.8f, 1.5f, 1250f, 90f, 130f, 2.5f, 2.5f, 7.5f, 0.4f, 2.5f, LanePreference.None, 2, 2.0f, 1.0f, 220f, 0.31f, 0.8f, 2.2f, Neutral),
             Make(VehicleArchetypeId.Sedan, "Sedan", VehicleClass.Car, 4.8f, 1.85f, 1.45f, 1550f, 95f, 135f, 2.6f, 2.5f, 7.5f, 0.4f, 2.5f, LanePreference.None, 2, 2.0f, 1.0f, 220f, 0.32f, 0.9f, 2.6f, Neutral),
@@ -86,7 +88,7 @@ namespace NoHesi.Core.Traffic
 
         static VehicleArchetype Make(VehicleArchetypeId id, string name, VehicleClass cls, float l, float w, float h, float mass, float minKmh, float maxKmh,
             float accel, float brakeComf, float brakeEmerg, float willingness, float changeDuration, LanePreference pref, int minLanes, float headway,
-            float mistakeScale, float mergeLookahead, float wheelRadius, float spray, float weight, VehicleColor[] palette)
+            float mistakeScale, float mergeLookahead, float wheelRadius, float spray, float weight, VehicleColor[] palette, bool laneSplits = false)
         {
             float minMs = Units.KmhToMs(minKmh), maxMs = Units.KmhToMs(maxKmh);
             return new VehicleArchetype
@@ -97,7 +99,8 @@ namespace NoHesi.Core.Traffic
                 MaxAccelMs2 = accel, ComfortBrakeMs2 = brakeComf, EmergencyBrakeMs2 = brakeEmerg,
                 LaneChangeWillingness = willingness, LaneChangeDurationS = changeDuration, PreferredLane = pref,
                 MinLanesForVoluntaryChange = minLanes, FollowHeadwayS = headway, MistakeProbabilityScale = mistakeScale,
-                MergeLookaheadM = mergeLookahead, WheelRadiusM = wheelRadius, SprayScale = spray, SpawnWeight = weight, Palette = palette
+                MergeLookaheadM = mergeLookahead, WheelRadiusM = wheelRadius, SprayScale = spray, SpawnWeight = weight, Palette = palette,
+                LaneSplits = laneSplits
             };
         }
 

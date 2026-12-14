@@ -4,10 +4,11 @@ namespace NoHesi.Core.Police
 {
     /// <summary>
     /// Tunables of the run's fail rules (design §10.2 / §2.4 and the Police brief). All SI.
-    /// The defaults are the shipping values: a 20 s grace period, a 12 m/s starting minimum that
-    /// climbs gradually with run time and distance toward a hard cap, a slow timer whose limit
-    /// tightens as the run goes on, a stationary rule and the crash resolution delay.
-    /// <see cref="Design"/> reproduces the raw design-document curve (80 → 200 km/h, τ = 240 s).
+    /// The field defaults are a gentle reference curve (20 s grace, 12 m/s rising with run time and
+    /// distance toward 45 m/s) used by the EditMode tests; the Runtime's RunRulesTuning ships the
+    /// design curve (10 s grace, 80 → 200 km/h, τ = 240 s, no distance term), which
+    /// <see cref="Design"/> reproduces without the grace shift. The slow timer, stationary rule and
+    /// crash resolution delay are the same in both.
     /// </summary>
     [Serializable]
     public sealed class RunRulesSettings

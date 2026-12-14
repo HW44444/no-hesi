@@ -64,7 +64,7 @@ namespace NoHesi
         [Tooltip("Linear part of the progressive self-righting term at max lean.")] public float selfRightingLinear = LeanModel.Settings.Default.SelfRightingLinear;
         [Tooltip("Cubic part of the progressive self-righting term at max lean.")] public float selfRightingCubic = LeanModel.Settings.Default.SelfRightingCubic;
         [Tooltip("Extra righting stiffness beyond the lean limit (per rad past the limit).")] public float overLeanStiffness = LeanModel.Settings.Default.OverLeanStiffness;
-        [Tooltip("Gravity-like fall torque at standstill (x sin(lean)). The bike must be balanced with the bars below lowSpeedStabilityMs.")] public float lowSpeedInstability = LeanModel.Settings.Default.LowSpeedInstability;
+        [Tooltip("Difficulty knob: extra fall torque at standstill (x sin(lean)) on top of the real gravity the rigid body already feels. 0 = physical fall rate; the bike must still be balanced with the bars below lowSpeedStabilityMs.")] public float lowSpeedInstability = LeanModel.Settings.Default.LowSpeedInstability;
         [Tooltip("Roll torque per unit steer at standstill; steering right pushes the bike left so the rider can catch a fall.")] public float lowSpeedSteerTorque = LeanModel.Settings.Default.LowSpeedSteerTorque;
         [Tooltip("Fraction of the lean controller kept active at standstill (0 = expert: balance by hand; 1 = never falls).")] [Range(0f, 1f)] public float lowSpeedAssist = LeanModel.Settings.Default.LowSpeedAssist;
         [Tooltip("The controller starts fading in at lowSpeedStabilityMs times this.")] public float stabilityStartSpeedMultiple = LeanModel.Settings.Default.StabilityStartSpeedMultiple;
@@ -72,6 +72,13 @@ namespace NoHesi
         [Tooltip("Lean-rate limit falls with speed: leanRateDegPerS * ratePeakFactor / (1 + value * v / highSpeedStabilityMs).")] public float rateSpeedGain = LeanModel.Settings.Default.RateSpeedGain;
         [Tooltip("Peak roll rate as a multiple of spec.leanRateDegPerS.")] public float ratePeakFactor = LeanModel.Settings.Default.RatePeakFactor;
         [Tooltip("Fraction of the roll torque applied while both wheels are in the air.")] [Range(0f, 1f)] public float airborneAuthority = LeanModel.Settings.Default.AirborneAuthority;
+        [Tooltip("Combined tyre slip (1 = friction peak) from which the roll and yaw controllers start losing authority: sliding tyres cannot right the bike, so gravity wins (low-side).")] public float gripFadeSlipStart = LeanModel.Settings.Default.GripFadeSlipStart;
+        [Tooltip("Combined tyre slip at which the roll and yaw controllers have no authority left (the sliding asymptote is at ~2.4).")] public float gripFadeSlipEnd = LeanModel.Settings.Default.GripFadeSlipEnd;
+
+        [Header("Expert mode")]
+        [Tooltip("Invert the bar input above expertInvertSpeedMs so the player pushes the bar themselves (design §6.3). The lean model is unchanged; only the input mapping flips.")] public bool expertInvertSteer = LeanModel.Settings.Default.InvertSteerAtSpeed;
+        [Tooltip("Speed (m/s) above which expert mode inverts the bar (design: 30 km/h).")] public float expertInvertSpeedMs = LeanModel.Settings.Default.InvertSteerSpeedMs;
+        [Tooltip("Width (m/s) of the blend between direct and inverted input around expertInvertSpeedMs.")] public float expertInvertBlendMs = LeanModel.Settings.Default.InvertSteerBlendMs;
 
         [Header("Countersteer")]
         [Tooltip("Lean-target pulse (rad) per unit of steer step, opposite to the step (x spec.countersteerGain). 0 disables the counter-lean.")] public float countersteerLeanRad = LeanModel.Settings.Default.CountersteerLeanRad;
@@ -118,6 +125,11 @@ namespace NoHesi
             RateSpeedGain = rateSpeedGain,
             RatePeakFactor = ratePeakFactor,
             AirborneAuthority = airborneAuthority,
+            GripFadeSlipStart = gripFadeSlipStart,
+            GripFadeSlipEnd = gripFadeSlipEnd,
+            InvertSteerAtSpeed = expertInvertSteer,
+            InvertSteerSpeedMs = expertInvertSpeedMs,
+            InvertSteerBlendMs = expertInvertBlendMs,
             CountersteerLeanRad = countersteerLeanRad,
             CountersteerTimeConstantS = countersteerTimeConstantS,
             CountersteerSteerDeg = countersteerSteerDeg,

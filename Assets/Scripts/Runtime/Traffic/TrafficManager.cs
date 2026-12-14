@@ -29,6 +29,7 @@ namespace NoHesi.Traffic
         [Tooltip("Seed of every traffic decision (lane, speed, colour, brains). Same seed and inputs = same traffic.")] public int seed = 1234;
         [Tooltip("Overrides the run clock's difficulty when ≥ 0 (tests, debug). −1 = use GameServices.Run (0 when absent).")] public float difficultyOverride = -1f;
         [Tooltip("Also populate the oncoming carriageway (visual pressure only).")] public bool oncomingEnabled = true;
+        [Tooltip("Spawn oncoming traffic only where the road archetype carries it (design §9.2: city streets and boulevards; highways are median-separated). Off = every segment, as long as the road exposes an oncoming carriageway.")] public bool oncomingOnStreetsOnly = true;
 
         [Header("Policy (design §9.7 / §11)")]
         public SpawnTuning spawn = new SpawnTuning();
@@ -43,6 +44,10 @@ namespace NoHesi.Traffic
         [Tooltip("Length of a lane-drop taper; must match the road network's taper length (m). The integer lane count switches at its midpoint.")] public float laneDropTaperM = 60f;
         [Tooltip("Length of the player's bike as seen by followers (m).")] public float playerLengthM = 2.1f;
         [Tooltip("Register the player's bike as an obstacle so traffic behind it keeps a headway.")] public bool playerIsObstacle = true;
+
+        [Header("Crash debris")]
+        [Tooltip("After a crash, register the released rider ragdoll (Crash area's RiderRagdoll) as a stopped obstacle so the traffic behind brakes for it (design §9.3 Brake state).")] public bool ragdollIsObstacle = true;
+        [Tooltip("Length of the fallen rider along the road as seen by followers (m).")] public float debrisLengthM = 1.8f;
 
         readonly List<TrafficVehicle>[] pools = new List<TrafficVehicle>[VehicleCatalog.Count];
         readonly List<TrafficVehicle> active = new List<TrafficVehicle>(128);
@@ -65,6 +70,7 @@ namespace NoHesi.Traffic
         float playerSpeed;
         bool hasPlayer;
         int laneCountAtPlayer = 3;
+        bool playerCrashed;
 
         /// <summary>All active vehicles (both directions). Rows are reused; never cache across frames.</summary>
         public IReadOnlyList<TrafficVehicle> Active => active;
@@ -83,10 +89,25 @@ namespace NoHesi.Traffic
             Initialise();
         }
 
+        void OnEnable()
+        {
+            RunEvents.Crashed += OnCrashed;
+            RunEvents.RunStarted += OnRunStarted;
+        }
+
+        void OnDisable()
+        {
+            RunEvents.Crashed -= OnCrashed;
+            RunEvents.RunStarted -= OnRunStarted;
+        }
+
         void OnDestroy()
         {
             if (ReferenceEquals(GameServices.Get<TrafficManager>(), this)) GameServices.Unregister<TrafficManager>();
         }
+
+        void OnCrashed(CrashInfo c) { playerCrashed = true; }
+        void OnRunStarted() { playerCrashed = false; }
 
         void Initialise()
         {
@@ -277,8 +298,23 @@ namespace NoHesi.Traffic
             {
                 registry.Add(new LaneEntry { Id = -1, Lane = playerLane, TargetLane = playerLane, Distance = playerDistance, Speed = Mathf.Max(0f, playerSpeed), Length = playerLengthM });
             }
+            if (ragdollIsObstacle && playerCrashed) RegisterDebris(GameServices.Road);
             registry.Build();
             oncomingRegistry.Build();
+        }
+
+        /// <summary>The released rider on the road is a stopped obstacle (id −2) for the vehicles behind it; the bike itself stays registered as the player.</summary>
+        void RegisterDebris(IRoadNetwork road)
+        {
+            if (road == null) return;
+            var crash = GameServices.Get<CrashSystem>();
+            var ragdoll = crash != null ? crash.Ragdoll : null;
+            if (ragdoll == null || !ragdoll.IsReleased || ragdoll.Pelvis == null) return;
+            var pelvis = ragdoll.Pelvis;
+            var s = road.Sample(pelvis.position);
+            if (!s.Valid || Mathf.Abs(s.LateralOffset) > s.LaneCount * Mathf.Max(0.1f, s.LaneWidth) * 0.5f + 1f) return;   // thrown clear of the carriageway
+            float speed = Mathf.Max(0f, Vector3.Dot(pelvis.GetPointVelocity(pelvis.worldCenterOfMass), s.Forward));
+            registry.Add(new LaneEntry { Id = -2, Lane = s.NearestLane, TargetLane = s.NearestLane, Distance = s.DistanceAlong, Speed = speed, Length = debrisLengthM });
         }
 
         void SpawnToTarget(IRoadNetwork road)
@@ -292,7 +328,7 @@ namespace NoHesi.Traffic
                 budget--;
                 if (TrySpawnSameDirection(road)) same++;
             }
-            if (oncomingEnabled && OppositeCarriageway.Available(road))
+            if (oncomingEnabled && OppositeCarriageway.Available(road) && (!oncomingOnStreetsOnly || OppositeCarriageway.HasOncomingTraffic(road, playerDistance)))
             {
                 int targetOnc = policy.OncomingTargetCount(Difficulty, laneCountAtPlayer);
                 while (oncoming < targetOnc && budget > 0)
