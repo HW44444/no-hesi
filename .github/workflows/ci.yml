@@ -1,0 +1,23 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  compile-and-test:
+    name: Compile check (UnityEngine refs) + Core tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+      - name: Compile all assemblies against UnityEngine reference assemblies
+        run: Tools/CompileCheck/compile.sh
+      - name: Run engine-independent tests (NUnit)
+        run: Tools/CoreTests/test.sh
+      - name: Verify every asset has a .meta file
+        run: |
+          python3 Tools/gen-meta.py | tee /tmp/meta.txt
+          grep -q "created 0 .meta files" /tmp/meta.txt || { echo "Missing .meta files were generated; commit them."; git status --short; exit 1; }
