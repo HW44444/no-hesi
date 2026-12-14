@@ -1,0 +1,126 @@
+using System;
+using NoHesi.Core;
+using NoHesi.Progression;
+using UnityEngine;
+
+namespace NoHesi.Scenes
+{
+    /// <summary>Small helpers shared by the scene bootstraps: configured component creation, input, start poses, showcase bikes.</summary>
+    public static class BootstrapUtil
+    {
+        /// <summary>Creates a GameObject, adds the component while the object is inactive so Inspector-style fields can be set before Awake, then activates it.</summary>
+        public static T AddConfigured<T>(string name, Transform parent, Action<T> configure) where T : Component
+        {
+            var go = new GameObject(name);
+            go.SetActive(false);
+            if (parent != null) go.transform.SetParent(parent, false);
+            var c = go.AddComponent<T>();
+            configure?.Invoke(c);
+            go.SetActive(true);
+            return c;
+        }
+
+        /// <summary>Bindings asset from Resources (written by the editor AssetGenerator) or the code defaults.</summary>
+        public static InputBindings LoadBindings(string resourceName)
+        {
+            InputBindings b = null;
+            if (!string.IsNullOrEmpty(resourceName)) b = Resources.Load<InputBindings>(resourceName);
+            return b != null ? b : InputBindings.CreateDefault();
+        }
+
+        /// <summary>Creates the legacy input source with bindings and the saved sensitivity/inversion.</summary>
+        public static LegacyInputSource CreateInput(Transform parent, string bindingsResource, GameSettingsData settings)
+        {
+            var bindings = LoadBindings(bindingsResource);
+            return AddConfigured<LegacyInputSource>("Input", parent, i =>
+            {
+                i.bindings = bindings;
+                if (settings != null)
+                {
+                    i.steerSensitivity = settings.steerSensitivity;
+                    i.invertRiderWeight = settings.invertRiderWeight;
+                }
+            });
+        }
+
+        /// <summary>Finds or creates the persistent SaveSystem and makes sure it has loaded.</summary>
+        public static SaveSystem EnsureSave()
+        {
+            var save = SaveSystem.EnsureExists();
+            if (save != null && !save.IsLoaded) save.Load();
+            RearmPersistentListeners(save);
+            return save;
+        }
+
+        /// <summary>
+        /// BootstrapBase.OnDestroy clears every RunEvents subscription when a scene unloads, which also drops the
+        /// persistent SaveSystem's RunEnded handler (it subscribes in OnEnable). Toggling the component re-runs
+        /// OnDisable/OnEnable so the run payout is credited and written in every gameplay scene that follows.
+        /// </summary>
+        public static void RearmPersistentListeners(SaveSystem save)
+        {
+            if (save == null || !save.enabled || !save.gameObject.activeInHierarchy) return;
+            save.enabled = false;
+            save.enabled = true;
+        }
+
+        /// <summary>Pose on the road at a distance along it; lane -1 = rightmost, -2 = centre lane.</summary>
+        public static bool TryStartPose(IRoadNetwork road, float distanceAlong, int lane, float liftM, out Vector3 position, out Quaternion rotation)
+        {
+            position = new Vector3(0f, liftM, distanceAlong);
+            rotation = Quaternion.identity;
+            if (road == null) return false;
+            var s = road.SampleAt(distanceAlong);
+            if (!s.Valid) return false;
+            int lanes = Mathf.Max(1, s.LaneCount);
+            int idx = lane >= 0 ? Mathf.Min(lane, lanes - 1) : (lane == -1 ? lanes - 1 : (lanes - 1) / 2);
+            Vector3 up = s.Up.sqrMagnitude > 0.5f ? s.Up : Vector3.up;
+            Vector3 fwd = s.Forward.sqrMagnitude > 0.5f ? s.Forward : Vector3.forward;
+            position = s.LaneCenter(idx) + up * liftM;
+            rotation = Quaternion.LookRotation(fwd, up);
+            return true;
+        }
+
+        /// <summary>Turns a built bike into a static showcase: no control, no physics, just the visuals.</summary>
+        public static void MakeStatic(MotorcycleController bike)
+        {
+            if (bike == null) return;
+            bike.enabled = false;
+            var body = bike.Body;
+            if (body != null)
+            {
+                body.collisionDetectionMode = CollisionDetectionMode.Discrete;
+                body.isKinematic = true;
+            }
+        }
+
+        /// <summary>Resolved run seed: the Inspector value, or a time-derived one when it is 0.</summary>
+        public static int ResolveSeed(int inspectorSeed)
+        {
+            if (inspectorSeed != 0) return inspectorSeed;
+            unchecked
+            {
+                int s = System.Environment.TickCount ^ (int)(DateTime.UtcNow.Ticks & 0x7fffffff);
+                return s == 0 ? 1 : s;
+            }
+        }
+
+        /// <summary>Camera object with the components a showcase scene needs (no RiderCamera).</summary>
+        public static Camera CreateShowcaseCamera(string name, Transform parent, Color background, float fovDeg)
+        {
+            var go = new GameObject(name);
+            if (parent != null) go.transform.SetParent(parent, false);
+            var cam = go.AddComponent<Camera>();
+            cam.clearFlags = RenderSettings.skybox != null ? CameraClearFlags.Skybox : CameraClearFlags.SolidColor;
+            cam.backgroundColor = background;
+            cam.fieldOfView = fovDeg;
+            cam.nearClipPlane = 0.1f;
+            cam.farClipPlane = 2500f;
+            cam.allowHDR = true;
+            cam.cullingMask = ~(1 << Layers.Minimap);
+            go.tag = "MainCamera";
+            go.AddComponent<AudioListener>();
+            return cam;
+        }
+    }
+}
