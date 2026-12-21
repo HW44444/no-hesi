@@ -37,8 +37,9 @@ namespace NoHesi.Scenes
         {
             Save = BootstrapUtil.EnsureSave();
             var settings = Save != null && Save.Data != null ? Save.Data.settings : new GameSettingsData();
-            AppliedPlan = DisplaySettings.Resolve(settings, QualitySettings.names != null ? QualitySettings.names.Length : 0);
-            if (applyDisplaySettings) ApplyDisplay(AppliedPlan);
+            AppliedPlan = applyDisplaySettings
+                ? BootstrapUtil.ApplySavedDisplay(Save)
+                : DisplaySettings.Resolve(settings, QualitySettings.names != null ? QualitySettings.names.Length : 0);
             if (applyAudioSettings) AudioListener.volume = AppliedPlan.MasterVolume;
             if (warmAudioClips) ProceduralAudio.WarmAll();
 
@@ -46,7 +47,7 @@ namespace NoHesi.Scenes
             cam.clearFlags = CameraClearFlags.SolidColor;
         }
 
-        /// <summary>Pushes a resolved plan into the engine (also used by tests and the settings screen's boot path).</summary>
+        /// <summary>Pushes a resolved plan into the engine (also used by tests and, through BootstrapUtil.ApplySavedDisplay, by every scene bootstrap).</summary>
         public static void ApplyDisplay(DisplaySettingsPlan plan)
         {
             int levels = QualitySettings.names != null ? QualitySettings.names.Length : 0;

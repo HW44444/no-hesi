@@ -1,7 +1,11 @@
 #!/usr/bin/env bash
 # Compile-checks the Unity assemblies against real UnityEngine reference assemblies using dotnet.
-#   Tools/CompileCheck/compile.sh                 # Core + all Runtime + PlayMode tests
+#   Tools/CompileCheck/compile.sh                 # Core + Runtime + Scenes + Editor + PlayMode tests
 #   Tools/CompileCheck/compile.sh Physics Wheelie # Core + Runtime/Shared + Runtime/Physics + Runtime/Wheelie only
+#   Tools/CompileCheck/compile.sh Scenes          # Core + all Runtime + the NoHesi.Scenes assembly (add Editor for NoHesi.Editor)
+# The projects mirror the Unity assembly definitions: Runtime/Scenes is its own assembly (NoHesi.Scenes) on top of
+# NoHesi.Runtime, and NoHesi.Scenes / NoHesi.Editor are compiled with UNITY_RENDER_PIPELINE_UNIVERSAL against the
+# URP API shim in UrpShim/.
 # Builds are serialised with a lock (closed before the build runs so compiler servers cannot inherit it).
 set -uo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
@@ -20,19 +24,44 @@ build() {
   echo "$out" | grep -E "error CS|warning CS" | sed "s#$HERE/##" | sort -u | head -80
   if [ $rc -ne 0 ]; then echo "FAILED: $proj"; status=1; else echo "OK: $proj"; fi
 }
+build_editor() {
+  if [ -f "$HERE/refs/editor/UnityEditor.dll" ]; then
+    build NoHesi.Editor
+  else
+    echo "SKIPPED: NoHesi.Editor (refs/editor/UnityEditor.dll is missing; fetch-refs.sh could not download it)"
+  fi
+}
+# Scenes and Editor are assemblies of their own, not folders of NoHesi.Runtime: asking for either builds the whole
+# runtime (they reference all of it) and then the assembly itself.
+runtime_areas=""
+want_scenes=0
+want_editor=0
+for a in $AREAS; do
+  case "$a" in
+    Scenes) want_scenes=1 ;;
+    Editor) want_scenes=1; want_editor=1 ;;
+    *) runtime_areas="$runtime_areas $a" ;;
+  esac
+done
 build NoHesi.Core
-if [ -n "$AREAS" ]; then
+if [ -n "$AREAS" ] && [ $want_scenes -eq 0 ]; then
   props="$HERE/areas.generated.props"
   {
     echo '<Project><ItemGroup>'
     echo "  <Compile Include=\"$HERE/../../Assets/Scripts/Runtime/Shared/**/*.cs\" />"
-    for a in $AREAS; do echo "  <Compile Include=\"$HERE/../../Assets/Scripts/Runtime/$a/**/*.cs\" />"; done
+    for a in $runtime_areas; do echo "  <Compile Include=\"$HERE/../../Assets/Scripts/Runtime/$a/**/*.cs\" />"; done
     echo '</ItemGroup></Project>'
   } > "$props"
   build NoHesi.Runtime -p:AreaBuild=true
   rm -f "$props"
+elif [ -n "$AREAS" ]; then
+  build NoHesi.Runtime
+  build NoHesi.Scenes
+  if [ $want_editor -eq 1 ]; then build_editor; fi
 else
   build NoHesi.Runtime
+  build NoHesi.Scenes
+  build_editor
   build NoHesi.PlayModeTests
 fi
 exit $status

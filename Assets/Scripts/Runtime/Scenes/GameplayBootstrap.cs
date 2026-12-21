@@ -26,6 +26,7 @@ namespace NoHesi.Scenes
         [Tooltip("Distance along the road of the spawn (m).")] public float startDistanceM = 0f;
         [Tooltip("Build the bike's primitive visuals.")] public bool bikeVisuals = true;
         [Tooltip("Resources name of the InputBindings asset.")] public string inputBindingsResource = "InputBindings";
+        [Tooltip("Apply the saved graphics tier, v-sync and frame cap (the boot scene does this too; a scene opened directly never went through it).")] public bool applyDisplaySettings = true;
 
         [Header("Conditions")]
         [Tooltip("Weights of Day / Sunset / Night / Sunrise when rolling the time of day.")] public float[] timeOfDayWeights = { 1f, 1.5f, 1.2f, 0.8f };
@@ -82,6 +83,7 @@ namespace NoHesi.Scenes
         public PoliceSystem Police { get; private set; }
         public RiderCamera RiderCam { get; private set; }
         public MotionBlurVolumeBinder MotionBlurBinder { get; private set; }
+        public AudioListener Listener { get; private set; }
         public HudController Hud { get; private set; }
         public PlayerTracker Tracker { get; private set; }
         public bool RunStarted { get; private set; }
@@ -93,6 +95,7 @@ namespace NoHesi.Scenes
 
             // 1. Save and input
             Save = BootstrapUtil.EnsureSave();
+            if (applyDisplaySettings) BootstrapUtil.ApplySavedDisplay(Save);
             var settings = Save != null && Save.Data != null ? Save.Data.settings : null;
             InputSource = BootstrapUtil.CreateInput(null, inputBindingsResource, settings);
 
@@ -141,6 +144,8 @@ namespace NoHesi.Scenes
                     t.seed = roller.DeriveSeed(4);
                     t.prewarmVehicles = Mathf.Max(0, prewarmVehicles);
                     t.maxVehicles = Mathf.Max(1, maxVehicles);
+                    // Traffic decides where a closing lane ends from the taper length; it must be the road's own value.
+                    t.laneDropTaperM = Road.taperLengthM;
                 });
                 var detectors = Child("Detectors");
                 detectors.AddComponent<NearMissDetector>();
@@ -167,6 +172,9 @@ namespace NoHesi.Scenes
                 camGo.SetActive(true);
                 if (enableMotionBlurVolume) MotionBlurBinder = camGo.AddComponent<MotionBlurVolumeBinder>();
             }
+            // The audio rig was created before any camera existed, so the listener is settled here: the rider camera's
+            // own, or one on the bike when the camera subsystem is off.
+            Listener = BootstrapUtil.EnsureAudioListener(Bike.transform);
 
             // 8. UI
             if (enableUi)

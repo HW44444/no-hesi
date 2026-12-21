@@ -100,7 +100,7 @@ namespace NoHesi.Tests.PlayMode
             Assert.Greater(minDot, 0.8f, $"camera stayed behind the bike (min dot {minDot:0.00})");
             Assert.Greater(minDist, 2f, $"never closer than 2 m (min {minDist:0.00})");
             Assert.Less(maxDist, 7f, $"never further than 7 m (max {maxDist:0.00})");
-            Assert.GreaterOrEqual(rider.Camera.fieldOfView, 60f - 0.01f);
+            Assert.GreaterOrEqual(rider.Camera.fieldOfView, 65f - 0.01f, "design §4.2: 65° base");
             Assert.LessOrEqual(rider.Camera.fieldOfView, 78f + 0.01f);
         }
 
@@ -191,6 +191,44 @@ namespace NoHesi.Tests.PlayMode
         }
 
         [UnityTest]
+        public IEnumerator FirstPerson_EyeRidesTheMountedRidersHead_AndTheHeadIsHiddenFromTheView()
+        {
+            // The crash system builds and mounts the rider ragdoll on the bike (design §4.1: the anchor is the head bone).
+            var crash = bike.gameObject.AddComponent<CrashSystem>();
+            yield return new WaitForFixedUpdate();
+            var ragdoll = crash.Ragdoll;
+            Assert.IsNotNull(ragdoll);
+            try
+            {
+                yield return Frames(0.3f, 0.3f);
+                Assert.IsTrue(ragdoll.IsMounted);
+                var headRenderers = ragdoll.Head.GetComponentsInChildren<Renderer>(true);
+                Assert.Greater(headRenderers.Length, 0);
+                var modeBefore = headRenderers[0].shadowCastingMode;
+
+                rider.SetMode(CameraMode.FirstPerson, instant: true);
+                yield return Frames(0.3f, 0.3f);
+                Assert.IsTrue(rider.EyeOnRiderHead, "the eye follows the ragdoll head while the rider is mounted");
+                var sphere = (SphereCollider)ragdoll.GetCollider(RiderRagdoll.Part.Head);
+                Vector3 headCentre = ragdoll.Head.TransformPoint(sphere.center);
+                float dist = Vector3.Distance(cameraGo.transform.position, headCentre);
+                Assert.Less(dist, 0.12f, $"camera within 0.12 m of the centre of the head (was {dist:0.000})");
+                foreach (var r in headRenderers) Assert.AreEqual(UnityEngine.Rendering.ShadowCastingMode.ShadowsOnly, r.shadowCastingMode, "the helmet cannot block the helmet view");
+                Assert.AreEqual(CameraMode.FirstPerson, GameServices.Get<NoHesi.Audio.ICameraViewSource>().Mode, "the audio wind mix reads the live view mode");
+                Assert.Greater(rider.Tuck01, 0.5f, "weight forward counts as tucked");
+
+                rider.SetMode(CameraMode.ThirdPerson, instant: true);
+                yield return Frames(0.2f, 0.3f);
+                Assert.IsFalse(rider.EyeOnRiderHead);
+                Assert.AreEqual(modeBefore, headRenderers[0].shadowCastingMode, "the head is drawn again in third person");
+            }
+            finally
+            {
+                if (ragdoll != null) BikeTestRig.Destroy(ragdoll.gameObject);
+            }
+        }
+
+        [UnityTest]
         public IEnumerator VisorDroplets_FollowTheWeatherService()
         {
             var weather = BikeTestRig.TestWeather.Wet();
@@ -201,7 +239,18 @@ namespace NoHesi.Tests.PlayMode
             Assert.AreEqual(0.45f, rider.VisorDropletAmount, 1e-4f);
             Assert.AreEqual(0.45f, rider.Overlay.DropletAmount, 1e-4f);
             Assert.IsNotNull(rider.Overlay.DropletTexture);
-            Assert.IsNotNull(rider.Overlay.VignetteTexture);
+            // The overlay is UI Toolkit: a visor frame element and a droplet element in the HUD layer of the UiRoot.
+            Assert.IsTrue(rider.Overlay.IsAttached, "the overlay joined the UI panel");
+            Assert.IsNotNull(rider.Overlay.VisorElement);
+            Assert.IsNotNull(rider.Overlay.DropletElement);
+            Assert.AreSame(NoHesi.UI.UiRoot.Current.HudLayer, rider.Overlay.VisorElement.parent.parent, "below the HUD in the HUD layer");
+            Assert.AreEqual(0, NoHesi.UI.UiRoot.Current.HudLayer.IndexOf(rider.Overlay.VisorElement.parent));
+            // Individual droplets accumulate with the rain, bounded by the design's peak coverage.
+            yield return Frames(1.5f, 0.3f);
+            Assert.Greater(rider.Overlay.Droplets.Count, 5, "droplets landed on the visor");
+            Assert.LessOrEqual(rider.Overlay.Droplets.Coverage, 0.20f * 0.45f + 0.01f, "coverage follows the rain amount");
+            Assert.AreEqual(1f, rider.Overlay.Aperture, 1e-4f, "the default helmet has the standard aperture");
+            Assert.Less(rider.Overlay.VisorElement.HalfHeight, rider.Overlay.VisorElement.HalfWidth, "visor openings are wider than tall");
             GameServices.Unregister<IWeatherState>();
         }
     }

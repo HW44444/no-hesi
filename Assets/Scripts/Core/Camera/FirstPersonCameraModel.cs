@@ -9,12 +9,12 @@ namespace NoHesi.Core
         public float FovSpeedMaxMs;          // speed at which the FOV saturates (83.3 = 300 km/h)
         // Roll
         public float LeanFollow;             // head rolls with this fraction of the bike lean (1.0)
-        public float CounterLean;            // rider counter-rotates by this fraction (0.2 → horizon tilts 80 %)
+        public float CounterLean;            // rider counter-rotates by this fraction (0.6 → horizon tilts 40 %, design §4.1)
         public float RollDampLambda;         // 1/s
         // Pitch / yaw head movement
         public float NodPerAccelDeg;         // degrees of pitch per m/s² (brake = negative accel = nod forward/down)
         public float MaxNodDeg;
-        public float LeadYawPerLeanDeg;      // head turns into the corner per degree of lean
+        public float LeadYawPerLeanDeg;      // head turns into the corner per degree of lean (0.35, design §4.1)
         public float MaxLeadYawDeg;
         public float HeadOmega;              // rad/s of the pitch/yaw springs
         public float LookBackBlendS;         // 0.15 s to flip 180°
@@ -30,9 +30,9 @@ namespace NoHesi.Core
 
         public static FirstPersonSettings Default => new FirstPersonSettings
         {
-            EyeForwardOffsetM = 0.04f, FovMinDeg = 75f, FovMaxDeg = 88f, FovSpeedMaxMs = 83.3f,
-            LeanFollow = 1f, CounterLean = 0.2f, RollDampLambda = 14f,
-            NodPerAccelDeg = 0.6f, MaxNodDeg = 7f, LeadYawPerLeanDeg = 0.1f, MaxLeadYawDeg = 8f, HeadOmega = 12f, LookBackBlendS = 0.15f,
+            EyeForwardOffsetM = 0.05f, FovMinDeg = 75f, FovMaxDeg = 88f, FovSpeedMaxMs = 83.3f,
+            LeanFollow = 1f, CounterLean = 0.6f, RollDampLambda = 14f,
+            NodPerAccelDeg = 0.6f, MaxNodDeg = 7f, LeadYawPerLeanDeg = 0.35f, MaxLeadYawDeg = 22f, HeadOmega = 12f, LookBackBlendS = 0.15f,
             BumpGainM = -0.4f, BumpOmega = 18f, BumpMaxM = 0.06f,
             ShakeStartMs = 40f, ShakeFullMs = 80f, ShakeMaxM = 0.006f, ShakeHz = 11f,
         };
@@ -67,8 +67,9 @@ namespace NoHesi.Core
     }
 
     /// <summary>
-    /// First-person (helmet) camera: eye at the head anchor, helmet roll = 100 % lean − 20 % counter-lean,
-    /// nod from longitudinal acceleration, head lead into corners, a damped bob from suspension-travel
+    /// First-person (helmet) camera: eye at the head anchor, helmet roll = 100 % lean − 60 % counter-lean
+    /// (residual horizon tilt 40 % of the lean), nod from longitudinal acceleration, head lead into corners by
+    /// 35 % of the lean, a damped bob from suspension-travel
     /// deltas, a bounded high-speed shake and a 0.15 s look-back flip. Allocation-free.
     /// </summary>
     public sealed class FirstPersonCameraModel

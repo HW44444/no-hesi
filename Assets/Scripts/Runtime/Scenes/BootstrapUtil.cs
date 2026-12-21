@@ -1,5 +1,7 @@
 using System;
+using NoHesi.Audio;
 using NoHesi.Core;
+using NoHesi.Core.Scenes;
 using NoHesi.Progression;
 using UnityEngine;
 
@@ -50,6 +52,31 @@ namespace NoHesi.Scenes
             if (save != null && !save.IsLoaded) save.Load();
             RearmPersistentListeners(save);
             return save;
+        }
+
+        /// <summary>
+        /// Resolves the saved display settings (default settings without a save) and pushes quality level, v-sync and
+        /// frame cap into the engine. Every scene bootstrap calls this after <see cref="EnsureSave"/>, so the player's
+        /// choice holds in every scene and also when a scene is started directly in the Editor without the boot scene.
+        /// </summary>
+        public static DisplaySettingsPlan ApplySavedDisplay(SaveSystem save)
+        {
+            var settings = save != null && save.Data != null ? save.Data.settings : new GameSettingsData();
+            var plan = DisplaySettings.Resolve(settings, QualitySettings.names != null ? QualitySettings.names.Length : 0);
+            BootBootstrap.ApplyDisplay(plan);
+            return plan;
+        }
+
+        /// <summary>
+        /// Makes sure the scene has an AudioListener once its cameras exist: the one already there (the RiderCamera
+        /// adds its own), else one on the main camera, else one on the fallback object (the bike when the camera
+        /// subsystem is switched off), so audio is never silent and Unity does not warn about a missing listener.
+        /// </summary>
+        public static AudioListener EnsureAudioListener(Transform fallback)
+        {
+            var listener = AudioRig.EnsureListener();
+            if (listener == null && fallback != null) listener = fallback.gameObject.AddComponent<AudioListener>();
+            return listener;
         }
 
         /// <summary>

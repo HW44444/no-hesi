@@ -130,6 +130,7 @@ namespace NoHesi.Core.Audio
         float stutterPhase;
         float lowpassHz;
         float intakeGain;
+        float overallLevel, smoothLevel;
         float fundamentalHz;
         float throttleWasHigh = -1f;     // time since throttle last exceeded PopThrottleFrom (negative = never)
         int popsPending;
@@ -160,6 +161,11 @@ namespace NoHesi.Core.Audio
         /// <summary>Gain 0..1 for a layer (already includes shift dip and limiter stutter).</summary>
         public float LayerGain(int layer) => gain[layer];
         public float IntakeGain => intakeGain;
+        /// <summary>
+        /// Overall engine level 0..1 for a single-voice renderer (the real-time EngineSynth): the throttle level
+        /// (closed throttle is quieter, never silent), smoothed, times the shift dip and the limiter stutter.
+        /// </summary>
+        public float OverallLevel => overallLevel;
         public float LowpassCutoffHz => lowpassHz;
         public float FundamentalHz => fundamentalHz;
         public float ShiftDip => shiftDip;
@@ -186,7 +192,7 @@ namespace NoHesi.Core.Audio
         {
             for (int i = 0; i < LayerCount; i++) { pitch[i] = 1f; gain[i] = 0f; targetGain[i] = 0f; smoothGain[i] = 0f; }
             shiftDip = 1f; wasShifting = false; lastGear = 0; stutterPhase = 0f;
-            lowpassHz = cfg.LowpassClosedHz; intakeGain = 0f; fundamentalHz = Fundamental(idleRpm);
+            lowpassHz = cfg.LowpassClosedHz; intakeGain = 0f; overallLevel = 0f; smoothLevel = 0f; fundamentalHz = Fundamental(idleRpm);
             throttleWasHigh = -1f; popsPending = 0; popTimer = 0f; popSpacing = 0.1f;
             events = default;
         }
@@ -238,6 +244,8 @@ namespace NoHesi.Core.Audio
             targetGain[LayerIntake] = MathUtil.Clamp01(cfg.IntakeGainMax * throttle * (0.3f + 0.7f * r));
 
             float mod = shiftDip * stutter;
+            smoothLevel = MathUtil.Damp(smoothLevel, level, cfg.GainSmoothing, dt);
+            overallLevel = MathUtil.Clamp01(smoothLevel * mod);
             for (int i = 0; i < LayerCount; i++)
             {
                 smoothGain[i] = MathUtil.Damp(smoothGain[i], targetGain[i], cfg.GainSmoothing, dt);

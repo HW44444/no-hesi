@@ -33,6 +33,10 @@ namespace NoHesi.Audio
         public const string BodyThud = "body_thud";
         public const string Horn = "horn";
         public const string UiBlip = "ui_blip";
+        public const string Thunder = "thunder";
+        public const string DropletTick = "droplet_tick";
+        /// <summary>Silent loop that keeps the real-time engine generator's AudioSource running (never audible).</summary>
+        public const string EngineSynthCarrier = "engine_synth_carrier";
     }
 
     /// <summary>
@@ -129,6 +133,9 @@ namespace NoHesi.Audio
         public static AudioClip BodyThud() => CreateOneShot(AudioClipNames.BodyThud, (b, sr) => SynthClips.BodyThud(b, sr), 0.25f, defaultSampleRate);
         public static AudioClip Horn() => CreateOneShot(AudioClipNames.Horn, SynthClips.Horn, 0.4f, defaultSampleRate);
         public static AudioClip UiBlip() => CreateOneShot(AudioClipNames.UiBlip, SynthClips.UiBlip, 0.06f, defaultSampleRate);
+        public static AudioClip Thunder() => CreateOneShot(AudioClipNames.Thunder, (b, sr) => SynthClips.Thunder(b, sr), 4.5f, defaultSampleRate);
+        public static AudioClip DropletTick() => CreateOneShot(AudioClipNames.DropletTick, (b, sr) => SynthClips.DropletTick(b, sr), 0.03f, defaultSampleRate);
+        public static AudioClip EngineSynthCarrier() => CreateLoop(AudioClipNames.EngineSynthCarrier, (b, sr) => Synth.Fill(b, 0f), 0.25f, defaultSampleRate);
 
         /// <summary>Generates every standard clip now (call from the bootstrap so gameplay never pays the synthesis cost).</summary>
         public static void WarmAll()
@@ -139,6 +146,7 @@ namespace NoHesi.Audio
             Wind(); TyreRoll(); Squeal(); Hiss(); Rain();
             TrafficHum(); VehicleDrone(); SirenWail(); SirenYelp(); Scrape();
             Whoosh(); Impact(); GearClack(); ExhaustPop(); SuspensionBump(); BodyThud(); Horn(); UiBlip();
+            Thunder(); DropletTick(); EngineSynthCarrier();
         }
     }
 

@@ -100,15 +100,23 @@ against real `UnityEngine` reference assemblies with the dotnet SDK, and `Tools/
 under NUnit:
 
 ```bash
-Tools/CompileCheck/compile.sh                 # Core + Runtime + PlayMode tests
+Tools/CompileCheck/compile.sh                 # Core + Runtime + Scenes + Editor + PlayMode tests
 Tools/CompileCheck/compile.sh Physics Wheelie # Core + Runtime/Shared + the listed areas only
 Tools/CoreTests/test.sh                       # all EditMode tests
 Tools/CoreTests/test.sh --filter Name~Wheelie
 ```
 
-Both scripts need the dotnet 8 SDK and serialise concurrent callers with a lock. `Tools/gen-meta.py` writes
-deterministic `.meta` files (GUID = md5 of the asset path) for every asset that does not have one, so scene and
-settings YAML can reference scripts by GUID before Unity ever opens the project.
+Both scripts need the dotnet 8 SDK and serialise concurrent callers with a lock. The compile check mirrors the
+assembly definitions (`NoHesi.Scenes` and `NoHesi.Editor` are separate projects, compiled with the URP define against
+a small URP API shim and, for the editor, a `UnityEditor.dll` reference downloaded next to the engine references).
+
+`Tools/gen-meta.py` writes a `.meta` for every asset that does not have one (GUID = md5 of the asset path) so scene
+and settings YAML can reference scripts by GUID before Unity ever opens the project. It never rewrites an existing
+meta, and most metas in the repository were created with other GUIDs, so do not delete metas expecting the script to
+reproduce them. Only the GUIDs that something references are pinned and reproducible: the five bootstrap scripts
+(md5), the five scenes (`1a0b...3c01..05`) and the URP assets under `Assets/Settings`.
+`python3 Tools/gen-meta.py --check` verifies those, every GUID reference in the scene and settings YAML, duplicates
+and orphaned metas.
 
 ## Building
 
@@ -124,16 +132,19 @@ Unity -batchmode -quit -projectPath . -executeMethod NoHesi.EditorTools.BuildScr
 Output goes to `Builds/<Platform>/NoHesi(.exe|.x86_64|.app)`. The build always uses the five scenes in
 `AssetGenerator.Scenes` order (Boot first). Materials are created in code with `Shader.Find`, so the shaders they
 need (`Universal Render Pipeline/Lit`, `/Unlit`, `/Particles/Unlit`, `Standard`, `Sprites/Default`,
-`Unlit/Transparent`, `Skybox/Procedural`, ...) must be in Always Included Shaders of a player build: `BuildScript`
-calls **No Hesi > Register Always Included Shaders** before every build, and the menu item can be run on its own
-(it adds the entries of `AssetGenerator.RequiredShaders` that exist to `ProjectSettings/GraphicsSettings.asset`).
+`Unlit/Transparent`, `Skybox/Procedural`, ...) must be in Always Included Shaders of a player build. The committed
+`ProjectSettings/GraphicsSettings.asset` lists the URP shaders (Lit, Simple Lit, Unlit, Particles/Unlit,
+Particles/Lit) and `Skybox/Procedural`, and `AlwaysIncludedShadersPreprocessor` runs **No Hesi > Register Always
+Included Shaders** before every player build, File > Build included (it adds the entries of
+`AssetGenerator.RequiredShaders` that exist and are not listed yet, and the built-in pipeline fallbacks only in a
+project without URP). The menu item can also be run on its own.
 
 ### Quality tiers and motion blur
 
 `ProjectSettings/QualitySettings.asset` defines Low / Medium / High, each bound to a URP pipeline asset under
 `Assets/Settings` (`URP-Low`, `URP-Medium`, `URP-High`, sharing `URP-Renderer` in Forward+): 40 / 80 / 150 m shadow
 distance, 1 / 2 / 4 cascades, MSAA off / 2x / 4x, HDR off / on / on, render scale 0.85 / 1 / 1. The saved graphics
-tier selects the level at boot (`BootBootstrap` applies tier, v-sync and frame cap). **No Hesi > Regenerate URP Assets**
+tier selects the level at boot, and every scene bootstrap re-applies tier, v-sync and frame cap after loading the save. **No Hesi > Regenerate URP Assets**
 rebuilds the same assets through the URP API in case the hand-written YAML drifts from the installed URP version.
 
 Motion blur is driven by the Camera area's `MotionBlurDriver.Current` (0..1 from speed, events and the saved
@@ -159,9 +170,9 @@ Assets/
   Tests/EditMode/      NoHesi.Tests.EditMode (NUnit, runs in Unity and under dotnet)
   Tests/PlayMode/      NoHesi.Tests.PlayMode ([UnityTest] physics scenarios)
 Docs/                  design.md, architecture.md, areas/<Area>.md, areas/integration-gaps.md
-Tools/CompileCheck/    dotnet compile against UnityEngine reference assemblies
+Tools/CompileCheck/    dotnet compile against UnityEngine/UnityEditor reference assemblies (one project per asmdef)
 Tools/CoreTests/       dotnet NUnit runner for the EditMode tests
-Tools/gen-meta.py      deterministic .meta generation
+Tools/gen-meta.py      .meta generation for new assets, pinned GUIDs, --check
 ProjectSettings/       tags/layers, input axes, quality tiers, build scene list
 ```
 

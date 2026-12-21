@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Mirrors Assets/Scripts/Runtime/Scenes/NoHesi.Scenes.asmdef: its own assembly on top of NoHesi.Runtime, with the
+       URP define its versionDefines set in Unity (compiled against the URP API shim). -->
+  <PropertyGroup>
+    <AssemblyName>NoHesi.Scenes</AssemblyName>
+    <RootNamespace>NoHesi.Scenes</RootNamespace>
+    <DefineConstants>UNITY_5_3_OR_NEWER;UNITY_2021_3_OR_NEWER;UNITY_6000_0_OR_NEWER;UNITY_STANDALONE;UNITY_RENDER_PIPELINE_UNIVERSAL</DefineConstants>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="$(RepoRoot)Assets/Scripts/Runtime/Scenes/**/*.cs" />
+    <ProjectReference Include="NoHesi.Core.csproj" />
+    <ProjectReference Include="NoHesi.Runtime.csproj" />
+    <ProjectReference Include="NoHesi.UrpShim.csproj" />
+    <Reference Include="$(UnityRefs)UnityEngine.dll" />
+    <Reference Include="$(UnityRefs)UnityEngine.*Module.dll" />
+  </ItemGroup>
+</Project>

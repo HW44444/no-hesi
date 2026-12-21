@@ -9,7 +9,8 @@ This document is the binding contract between the subsystems. Read it before tou
 |---|---|---|---|
 | `NoHesi.Core` | `Assets/Scripts/Core/<Area>/` | nothing (no UnityEngine) | Pure C# simulation models, decision logic, economy, save schema. Deterministic, allocation-free in hot paths, unit-tested. |
 | `NoHesi.Runtime` | `Assets/Scripts/Runtime/<Area>/` | Core, UnityEngine | MonoBehaviours, ScriptableObjects, procedural builders. Applies Core models through Unity physics/rendering/audio. |
-| `NoHesi.Editor` | `Assets/Scripts/Editor/` | Core, Runtime, UnityEditor | Menu items that generate assets/scenes, build script. Not compile-checked outside Unity. |
+| `NoHesi.Scenes` | `Assets/Scripts/Runtime/Scenes/` | Core, Runtime, URP | Scene bootstraps and the URP volume binding. A separate assembly on top of `NoHesi.Runtime`: nothing in `NoHesi.Runtime` may reference it. |
+| `NoHesi.Editor` | `Assets/Scripts/Editor/` | Core, Runtime, Scenes, URP, UnityEditor | Menu items that generate assets/scenes, build script, build preprocessor. Compile-checked against a `UnityEditor.dll` reference (2021.1) and the URP API shim. |
 | `NoHesi.Tests.EditMode` | `Assets/Tests/EditMode/<Area>/` | Core, NUnit | Engine-independent tests. Run in Unity **and** with `Tools/CoreTests/test.sh` (dotnet). |
 | `NoHesi.Tests.PlayMode` | `Assets/Tests/PlayMode/<Area>/` | Core, Runtime, UnityEngine.TestTools | Scene-level physics tests (`[UnityTest]` coroutines). Compile-checked here, executed in Unity. |
 
@@ -19,7 +20,7 @@ Create files only inside your own area folders (plus the matching test folders).
 ## 2. Verification loop (mandatory)
 
 ```bash
-Tools/CompileCheck/compile.sh                # full compile against real UnityEngine reference assemblies
+Tools/CompileCheck/compile.sh                # full compile against real UnityEngine reference assemblies: Core, Runtime, Scenes, Editor, PlayMode tests
 Tools/CompileCheck/compile.sh Physics Wheelie  # Core + Runtime/Shared + the listed areas only (use while others are mid-edit)
 Tools/CoreTests/test.sh                      # all EditMode tests under dotnet + NUnit
 Tools/CoreTests/test.sh --filter Name~Wheelie
@@ -27,7 +28,8 @@ Tools/CoreTests/test.sh --filter Name~Wheelie
 * Both scripts take a lock; concurrent callers wait. Builds take 5–20 s.
 * `warning CS` lines are printed: fix the ones in your files.
 * If the full build fails only in another area's files, use the area build to verify yours and move on.
-* Unity-package APIs that are NOT available to the compile check (and therefore must not be used): Input System package, TextMeshPro, Cinemachine, URP C# API (`UnityEngine.Rendering.Universal`), Addressables. UI Toolkit (`UnityEngine.UIElements`), Particle systems, Audio, WheelCollider, ragdoll joints, `UnityEngine.Rendering` (Volume *not* available), `RenderSettings`, `Light`, `LineRenderer`, `TrailRenderer`, `LOD Group` are available.
+* The compile check mirrors the assembly definitions: `Runtime/Scenes` is compiled as its own `NoHesi.Scenes` assembly after `NoHesi.Runtime` (so a Runtime → Scenes reference fails here as it does in Unity), and `NoHesi.Scenes` / `NoHesi.Editor` are compiled with `UNITY_RENDER_PIPELINE_UNIVERSAL` against `Tools/CompileCheck/UrpShim/UrpShim.cs`, a member-for-member copy (same accessibility) of the few URP 17 / Core RP members those two assemblies use. `compile.sh Scenes` / `compile.sh Editor` build them on their own. Before using another URP member there, add it to the shim from the package source.
+* Unity-package APIs that are NOT available to the compile check (and therefore must not be used): Input System package, TextMeshPro, Cinemachine, Addressables, and the URP C# API (`UnityEngine.Rendering.Universal`, Core RP `Volume`) anywhere outside `NoHesi.Scenes` / `NoHesi.Editor`. UI Toolkit (`UnityEngine.UIElements`), Particle systems, Audio, WheelCollider, ragdoll joints, `UnityEngine.Rendering` (engine types only), `RenderSettings`, `Light`, `LineRenderer`, `TrailRenderer`, `LOD Group` are available.
 * Never ship compile-check shims into `Assets/`.
 
 ## 3. Runtime conventions
@@ -39,7 +41,7 @@ Tools/CoreTests/test.sh --filter Name~Wheelie
 * No `TODO`, no stubs, no `NotImplementedException`. If something cannot be done, implement the functional alternative and document it in your report.
 * Scenes are **built procedurally by a bootstrap** (`BootstrapBase` subclass) – no hand-wired inspector references in scene files. Every object a system needs is created in code from `PrimitiveFactory` primitives or generated meshes. Visual art is therefore replaceable in one place.
 * Materials: `PrimitiveFactory.Lit(color)` / `Emissive(color)`. Shader found by name (URP Lit, fallback Standard).
-* Layers/tags: use `Layers` and `Tags` constants (`Runtime/Shared/Layers.cs`). Bike=3, Rider=6, Road=7, Traffic=8, Police=9, Environment=10, Minimap=11.
+* Layers/tags: use `Layers` and `Tags` constants (`Runtime/Shared/Layers.cs`). Bike=3, Rider=6, Road=7, Traffic=8, Police=9, Environment=10, Minimap=11. Slots 3, 6 and 7 are Unity's reserved "Builtin Layer" slots: the Tags & Layers inspector shows them read-only, so their names exist only in `ProjectSettings/TagManager.asset` and can only be changed by editing that YAML (`LayerMask.LayerToName` honours them). `Player` is a builtin Unity tag and is therefore not listed among the custom tags there.
 * Services: register concrete systems in `Awake` with `GameServices.Register<IFoo>(this)`; unregister in `OnDestroy`. Resolve lazily (`GameServices.Road`), and tolerate `null` (tests may run a subsystem alone).
 * Events: raise through `NoHesi.Core.RunEvents`. Subscribe in `OnEnable`, unsubscribe in `OnDisable`.
 * Units are SI everywhere; convert only in UI via `Units`.

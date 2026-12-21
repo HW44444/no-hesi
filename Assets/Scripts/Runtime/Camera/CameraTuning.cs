@@ -15,10 +15,10 @@ namespace NoHesi
         [Tooltip("Height lost at the reference speed (m); the camera drops to emphasise speed.")] public float heightDropAtSpeedM = 0.25f;
         [Tooltip("Speed at which the speed-driven offsets and the FOV saturate (m/s). 70 m/s = 252 km/h.")] public float speedRefMs = 70f;
         [Header("Field of view")]
-        [Tooltip("FOV at rest (deg).")] public float fovMinDeg = 60f;
-        [Tooltip("FOV at and above the reference speed (deg).")] public float fovMaxDeg = 78f;
+        [Tooltip("FOV at rest (deg). Design: 65.")] public float fovMinDeg = 65f;
+        [Tooltip("FOV at and above the reference speed (deg). Design: 78.")] public float fovMaxDeg = 78f;
         [Header("Lean")]
-        [Tooltip("Camera roll as a fraction of the bike lean (0.35 = 35 %).")] [Range(0f, 1f)] public float leanFollow = 0.35f;
+        [Tooltip("Camera roll as a fraction of the bike lean (design: 0.7 = 70 %).")] [Range(0f, 1f)] public float leanFollow = 0.7f;
         [Tooltip("Exponential smoothing rate of the roll (1/s); higher = snappier.")] public float rollDampLambda = 10f;
         [Tooltip("Look yaw into the corner per degree of lean (deg/deg).")] public float lookYawPerLeanDeg = 0.15f;
         [Tooltip("Cap of the look yaw into the corner (deg). Design: 6.")] public float maxLookYawDeg = 6f;
@@ -58,19 +58,19 @@ namespace NoHesi
     public sealed class FirstPersonTuning
     {
         [Header("Eye")]
-        [Tooltip("Eye point ahead of the HeadAnchor (m).")] public float eyeForwardOffsetM = 0.04f;
+        [Tooltip("Eye point ahead of the rider's head bone / HeadAnchor (m). Design: 0.05.")] public float eyeForwardOffsetM = 0.05f;
         [Tooltip("FOV at rest (deg). Design: 75.")] public float fovMinDeg = 75f;
         [Tooltip("FOV at the reference speed (deg). Design: 88 at 300 km/h.")] public float fovMaxDeg = 88f;
         [Tooltip("Speed at which the FOV saturates (m/s). 83.3 = 300 km/h.")] public float fovSpeedMaxMs = 83.3f;
         [Header("Roll")]
         [Tooltip("Head follows this fraction of the bike lean (1 = 100 %).")] [Range(0f, 1.5f)] public float leanFollow = 1f;
-        [Tooltip("Rider counter-lean fraction subtracted from the roll (0.2 → the horizon tilts 80 % of the lean).")] [Range(0f, 1f)] public float counterLean = 0.2f;
+        [Tooltip("Rider counter-rotation subtracted from the roll (design: 0.6 → the horizon tilts 40 % of the lean, 22° at a 55° lean).")] [Range(0f, 1f)] public float counterLean = 0.6f;
         [Tooltip("Smoothing rate of the roll (1/s).")] public float rollDampLambda = 14f;
         [Header("Head movement")]
         [Tooltip("Pitch per m/s² of longitudinal acceleration (deg); braking nods the head forward.")] public float nodPerAccelDeg = 0.6f;
         [Tooltip("Cap of the nod (deg).")] public float maxNodDeg = 7f;
-        [Tooltip("Head turn into the corner per degree of lean (deg/deg).")] public float leadYawPerLeanDeg = 0.1f;
-        [Tooltip("Cap of the head turn (deg).")] public float maxLeadYawDeg = 8f;
+        [Tooltip("Head turn into the corner per degree of lean (deg/deg). Design: 0.35.")] public float leadYawPerLeanDeg = 0.35f;
+        [Tooltip("Cap of the head turn (deg); 22 leaves the 35 % lead unclipped up to a 62° lean.")] public float maxLeadYawDeg = 22f;
         [Tooltip("Natural frequency of the nod / turn springs (rad/s).")] public float headOmega = 12f;
         [Tooltip("Seconds to flip the view 180° for look-back. Design: 0.15.")] public float lookBackBlendS = 0.15f;
         [Header("Bumps")]

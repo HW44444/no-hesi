@@ -168,7 +168,19 @@ namespace NoHesi.EditorTools
             fresh.renderScale = renderScale;
             fresh.supportsCameraDepthTexture = true;
             fresh.useSRPBatcher = true;
-            fresh.supportsSoftShadows = softShadows;
+            // UniversalRenderPipelineAsset.supportsSoftShadows has an internal setter (URP 12+), so the value goes through
+            // the serialized field; this happens before CreateAsset/CopySerialized so the written asset carries it.
+            var serialized = new SerializedObject(fresh);
+            var soft = serialized.FindProperty("m_SoftShadowsSupported");
+            if (soft != null)
+            {
+                soft.boolValue = softShadows;
+                serialized.ApplyModifiedPropertiesWithoutUndo();
+            }
+            else
+            {
+                Debug.LogWarning("[No Hesi] " + name + ": this URP version has no m_SoftShadowsSupported field; soft shadows keep the package default.");
+            }
             if (existing == null)
             {
                 AssetDatabase.CreateAsset(fresh, path);
@@ -186,22 +198,41 @@ namespace NoHesi.EditorTools
 
         // ------------------------------------------------------------------ shaders
 
-        /// <summary>Shaders that code-created materials look up with Shader.Find; they must be in Always Included Shaders for builds.</summary>
+        /// <summary>
+        /// Shaders that code-created materials look up with Shader.Find under URP; they must be in Always Included Shaders
+        /// for builds. The committed ProjectSettings/GraphicsSettings.asset lists exactly these, so registering them again
+        /// changes nothing.
+        /// </summary>
         public static readonly string[] RequiredShaders =
         {
             "Universal Render Pipeline/Lit",
+            "Universal Render Pipeline/Simple Lit",
             "Universal Render Pipeline/Unlit",
             "Universal Render Pipeline/Particles/Unlit",
             "Universal Render Pipeline/Particles/Lit",
-            "Standard",
             "Sprites/Default",
+            "Skybox/Procedural",
+        };
+
+        /// <summary>
+        /// Built-in pipeline shaders the runtime falls back to when the URP shaders do not exist. They are registered
+        /// only in a project without URP: with URP present they are never selected, and Always Included compiles every
+        /// variant of a shader into the player (very slow for Standard).
+        /// </summary>
+        public static readonly string[] BuiltinFallbackShaders =
+        {
+            "Standard",
             "Unlit/Transparent",
             "Unlit/Color",
-            "Skybox/Procedural",
             "Particles/Standard Unlit",
         };
 
-        /// <summary>Adds every <see cref="RequiredShaders"/> entry that exists to GraphicsSettings' Always Included Shaders (idempotent).</summary>
+        /// <summary>
+        /// Adds every <see cref="RequiredShaders"/> entry that exists to GraphicsSettings' Always Included Shaders (idempotent).
+        /// The committed ProjectSettings/GraphicsSettings.asset already lists them; this keeps the list complete when the
+        /// package layout changes (and adds <see cref="BuiltinFallbackShaders"/> in a project without URP), and
+        /// <see cref="AlwaysIncludedShadersPreprocessor"/> runs it before every player build, including File &gt; Build.
+        /// </summary>
         [MenuItem("No Hesi/Register Always Included Shaders")]
         public static void RegisterAlwaysIncludedShaders()
         {
@@ -219,9 +250,21 @@ namespace NoHesi.EditorTools
                 return;
             }
             int added = 0, missing = 0;
-            for (int i = 0; i < RequiredShaders.Length; i++)
+            RegisterShaders(list, RequiredShaders, ref added, ref missing);
+            if (Shader.Find(RequiredShaders[0]) == null) RegisterShaders(list, BuiltinFallbackShaders, ref added, ref missing);
+            if (added > 0)
             {
-                var shader = Shader.Find(RequiredShaders[i]);
+                so.ApplyModifiedProperties();
+                AssetDatabase.SaveAssets();
+            }
+            Debug.Log("[No Hesi] Always Included Shaders: " + added + " added, " + missing + " not found in this project (fallbacks are used at runtime).");
+        }
+
+        static void RegisterShaders(SerializedProperty list, string[] names, ref int added, ref int missing)
+        {
+            for (int i = 0; i < names.Length; i++)
+            {
+                var shader = Shader.Find(names[i]);
                 if (shader == null) { missing++; continue; }
                 bool present = false;
                 for (int j = 0; j < list.arraySize; j++)
@@ -233,9 +276,6 @@ namespace NoHesi.EditorTools
                 list.GetArrayElementAtIndex(list.arraySize - 1).objectReferenceValue = shader;
                 added++;
             }
-            so.ApplyModifiedProperties();
-            AssetDatabase.SaveAssets();
-            Debug.Log("[No Hesi] Always Included Shaders: " + added + " added, " + missing + " not found in this project (fallbacks are used at runtime).");
         }
 
         // ------------------------------------------------------------------ helpers

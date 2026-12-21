@@ -24,6 +24,7 @@ namespace NoHesi.Scenes
         [Tooltip("Straight after the loop (m).")] public float tailStraightM = 600f;
         [Tooltip("Lanes in the direction of travel (1..4).")] [Range(1, 4)] public int lanes = 3;
         [Tooltip("Road behind the start pose (m).")] public float startBehindM = 150f;
+        [Tooltip("Track meshes built immediately ahead of the start pose (m); the rest streams in as the bike moves.")] public float initialBuildAheadM = 600f;
         [Tooltip("Physics step (s). 0.01 = 100 Hz as the architecture requires.")] public float fixedTimestep = 0.01f;
 
         [Header("Bike")]
@@ -35,6 +36,7 @@ namespace NoHesi.Scenes
         [Tooltip("Resources name of the InputBindings asset.")] public string inputBindingsResource = "InputBindings";
 
         [Header("Presentation")]
+        [Tooltip("Apply the saved graphics tier, v-sync and frame cap (the boot scene does this too; this scene is normally opened directly).")] public bool applyDisplaySettings = true;
         [Tooltip("Time of day of the test scene.")] public TimeOfDayPreset timeOfDay = TimeOfDayPreset.Day;
         [Tooltip("Rider camera (chase/helmet, minimap).")] public bool enableCamera = true;
         [Tooltip("Bind the motion blur driver to a URP volume (no-op without URP).")] public bool enableMotionBlurVolume = true;
@@ -51,6 +53,7 @@ namespace NoHesi.Scenes
         public WheelieSystem Wheelie { get; private set; }
         public CrashSystem Crash { get; private set; }
         public RiderCamera RiderCam { get; private set; }
+        public AudioListener Listener { get; private set; }
         public HudController Hud { get; private set; }
         public ScenarioRunner Runner { get; private set; }
 
@@ -60,6 +63,7 @@ namespace NoHesi.Scenes
             if (fixedTimestep > 0f) Time.fixedDeltaTime = fixedTimestep;
 
             Save = BootstrapUtil.EnsureSave();
+            if (applyDisplaySettings) BootstrapUtil.ApplySavedDisplay(Save);
             var settings = Save != null && Save.Data != null ? Save.Data.settings : null;
             InputSource = BootstrapUtil.CreateInput(null, inputBindingsResource, settings);
 
@@ -86,7 +90,10 @@ namespace NoHesi.Scenes
                 r.seed = 1;
                 r.startBehindM = Track.StartBehindM;
                 r.autoTrackPlayer = true;
-                r.initialAheadM = 600f;
+                // RoadNetwork.Awake plans and builds initialAheadM of its seeded procedural road straight away. The test
+                // track replaces that plan, so Awake is asked for nothing (a request behind the start of the centreline
+                // appends no segment and builds no mesh); the one real build happens in SetPlan below.
+                r.initialAheadM = float.NegativeInfinity;
                 r.keepAheadM = 1500f;
                 r.urgentAheadM = 450f;
                 r.keepBehindM = total + 5000f;   // never release the test track: scenarios teleport back to the start
@@ -94,6 +101,7 @@ namespace NoHesi.Scenes
                 Track.DesignSpeedMs = r.layout.DesignSpeedMs;
                 Track.MaxLeanDeg = r.layout.MaxLeanDeg;
             });
+            Road.initialAheadM = Mathf.Max(0f, initialBuildAheadM);
             Road.SetPlan(PhysicsTestTrack.Build(Track));
 
             var spec = ResolveSpec();
@@ -113,6 +121,8 @@ namespace NoHesi.Scenes
                 camGo.SetActive(true);
                 if (enableMotionBlurVolume) camGo.AddComponent<MotionBlurVolumeBinder>();
             }
+            // The audio rig was created before any camera existed: settle the listener now (rider camera, else the bike).
+            Listener = BootstrapUtil.EnsureAudioListener(Bike.transform);
 
             if (enableHud)
             {

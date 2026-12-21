@@ -5,14 +5,34 @@ using UnityEngine;
 namespace NoHesi.Audio
 {
     /// <summary>
-    /// The player's engine: four looping procedural layers (low saw, mid harmonics, intake noise, exhaust
-    /// rumble) pitched and gained every frame by <see cref="EngineSoundModel"/> from the bike's telemetry,
-    /// behind one AudioLowPassFilter that opens with throttle, plus one-shot gear clacks, exhaust pops and the
-    /// limiter stutter. Non-spatial (spatial blend 0) and doppler-free because it is the listener's own bike.
+    /// The player's engine (design §14). By default it is synthesised in real time: an <see cref="EngineSynthFilter"/>
+    /// streams the Core <see cref="EngineSynth"/> through OnAudioFilterRead (a per-cylinder pulse train with the
+    /// bike's cylinder count and firing order, a resonant airbox band-pass and intake noise), driven every frame by
+    /// <see cref="EngineSoundModel"/> from the bike's telemetry. On the Low quality preset (or when chosen in the
+    /// Inspector) the cheaper fallback plays instead: four pre-rendered looping layers (low saw, mid harmonics,
+    /// intake noise, exhaust rumble) pitched and gained by the same model behind one AudioLowPassFilter.
+    /// Both paths share the one-shot gear clacks, exhaust pops, the limiter stutter and the environment duck.
+    /// Non-spatial (spatial blend 0) and doppler-free because it is the listener's own bike.
     /// Add to the bike (or anywhere): it finds the controller on its parents or GameServices.Player.
     /// </summary>
     public sealed class EngineAudio : MonoBehaviour
     {
+        /// <summary>How the engine tone is produced.</summary>
+        public enum SynthesisMode
+        {
+            /// <summary>Real-time synthesis, except on the Low quality preset where the pre-rendered loops play.</summary>
+            Auto,
+            /// <summary>Always the real-time per-cylinder generator.</summary>
+            RealTime,
+            /// <summary>Always the four pre-rendered pitched loops.</summary>
+            Loops,
+        }
+
+        [Header("Synthesis")]
+        [Tooltip("Auto: real-time per-cylinder synthesis (OnAudioFilterRead), pre-rendered pitched loops on the Low quality preset. RealTime / Loops force one path.")] public SynthesisMode synthesis = SynthesisMode.Auto;
+        [Tooltip("Level of the real-time voice (before the Engine channel volume and masterGain).")] public float synthGain = 1.1f;
+        [Tooltip("Level of the real-time intake noise relative to intakeLayerGain.")] public float synthIntakeGain = 0.8f;
+
         [Header("Levels")]
         [Tooltip("Overall engine level before the Engine channel volume.")] public float masterGain = 0.85f;
         [Tooltip("Multiplier on the low saw layer.")] public float lowLayerGain = 1f;
@@ -35,6 +55,9 @@ namespace NoHesi.Audio
         AudioSource oneShots;
         AudioLowPassFilter lowpass;
         AudioClip clackClip, popClip;
+        EngineSynthFilter synthFilter;
+        AudioSource synthSource;
+        bool usingSynth;
         float idleRpm = 1300f, redlineRpm = 14500f;
         string builtForStyle;
         bool built;
@@ -43,6 +66,9 @@ namespace NoHesi.Audio
         public AudioSource Layer(int index) => layers != null && index >= 0 && index < layers.Length ? layers[index] : null;
         public AudioLowPassFilter Lowpass => lowpass;
         public bool HasPlayer => player != null;
+        /// <summary>True while the real-time generator produces the engine tone (false: the loop layers do).</summary>
+        public bool UsingRealTimeSynthesis => usingSynth;
+        public EngineSynthFilter SynthFilter => synthFilter;
 
         void Awake()
         {
@@ -52,12 +78,41 @@ namespace NoHesi.Audio
         void OnEnable()
         {
             Resolve();
-            if (layers != null) for (int i = 0; i < layers.Length; i++) AudioSourceFactory.EnsurePlaying(layers[i]);
+            usingSynth = WantsRealTime();
+            StartPath();
         }
 
         void OnDisable()
         {
             if (layers != null) for (int i = 0; i < layers.Length; i++) AudioSourceFactory.Stop(layers[i]);
+            if (synthFilter != null) synthFilter.Mute();
+            AudioSourceFactory.Stop(synthSource);
+        }
+
+        /// <summary>Real-time synthesis unless the mode forces the loops or (Auto) the saved quality preset is Low.</summary>
+        bool WantsRealTime()
+        {
+            if (synthesis == SynthesisMode.RealTime) return true;
+            if (synthesis == SynthesisMode.Loops) return false;
+            var save = GameServices.Save;
+            return save == null || save.Data == null || save.Data.settings == null || save.Data.settings.graphicsTier != GraphicsTier.Low;
+        }
+
+        /// <summary>Starts the sources of the active path and stops the other one's.</summary>
+        void StartPath()
+        {
+            if (layers == null) return;
+            if (usingSynth)
+            {
+                for (int i = 0; i < layers.Length; i++) { layers[i].volume = 0f; AudioSourceFactory.Stop(layers[i]); }
+                AudioSourceFactory.EnsurePlaying(synthSource);
+            }
+            else
+            {
+                if (synthFilter != null) synthFilter.Mute();
+                AudioSourceFactory.Stop(synthSource);
+                for (int i = 0; i < layers.Length; i++) AudioSourceFactory.EnsurePlaying(layers[i]);
+            }
         }
 
         void Build()
@@ -74,6 +129,9 @@ namespace NoHesi.Audio
             lowpass = engineGo.AddComponent<AudioLowPassFilter>();
             lowpass.cutoffFrequency = 1000f;
             lowpass.lowpassResonanceQ = 1f;
+            synthSource = AudioSourceFactory.Create(transform, "EngineSynth", ProceduralAudio.EngineSynthCarrier(), true, spatialBlend, 2f, 60f);
+            synthSource.volume = 1f;                 // the generator applies every gain itself
+            synthFilter = synthSource.gameObject.AddComponent<EngineSynthFilter>();
             oneShots = AudioSourceFactory.Create(transform, "EngineOneShots", null, false, spatialBlend, 2f, 60f);
             clackClip = ProceduralAudio.GearClack();
             popClip = ProceduralAudio.ExhaustPop();
@@ -87,6 +145,7 @@ namespace NoHesi.Audio
             var character = EngineSoundModel.CharacterFromStyle(style);
             model = new EngineSoundModel(idleRpm, redlineRpm, tuning.ToSettings(character));
             builtForStyle = style ?? string.Empty;
+            synthFilter.SetCharacter(character);
             // The tonal layers are rendered at the character's reference fundamental (cached per reference).
             float refHz = model.Config.ReferenceHz;
             AssignClip(layers[EngineSoundModel.LayerLow], ProceduralAudio.EngineLow(refHz));
@@ -99,7 +158,7 @@ namespace NoHesi.Audio
             if (src.clip == clip) return;
             bool wasPlaying = src.isPlaying;
             src.clip = clip;
-            if (wasPlaying || isActiveAndEnabled) AudioSourceFactory.EnsurePlaying(src);
+            if (!usingSynth && (wasPlaying || isActiveAndEnabled)) AudioSourceFactory.EnsurePlaying(src);
         }
 
         void Resolve()
@@ -128,11 +187,23 @@ namespace NoHesi.Audio
             model.Step(input, dt);
 
             float channel = AudioMix.Level(AudioChannel.Engine) * masterGain;
-            Apply(EngineSoundModel.LayerLow, lowLayerGain, channel);
-            Apply(EngineSoundModel.LayerMid, midLayerGain, channel);
-            Apply(EngineSoundModel.LayerRumble, rumbleLayerGain, channel);
-            Apply(EngineSoundModel.LayerIntake, intakeLayerGain, channel);
-            lowpass.cutoffFrequency = Mathf.Min(model.LowpassCutoffHz, AudioMix.GlobalLowpassHz);
+            bool wantSynth = WantsRealTime();
+            if (wantSynth != usingSynth) { usingSynth = wantSynth; StartPath(); }
+            float cutoff = Mathf.Min(model.LowpassCutoffHz, AudioMix.GlobalLowpassHz);
+            if (usingSynth)
+            {
+                // One voice: the model's overall level (throttle, shift dip, limiter stutter), its intake gain and its low-pass.
+                synthFilter.Synth.SetTargets(input.Rpm, input.Throttle, model.RpmFraction(input.Rpm),
+                    model.OverallLevel * synthGain * channel, model.IntakeGain * intakeLayerGain * synthIntakeGain * channel, cutoff);
+            }
+            else
+            {
+                Apply(EngineSoundModel.LayerLow, lowLayerGain, channel);
+                Apply(EngineSoundModel.LayerMid, midLayerGain, channel);
+                Apply(EngineSoundModel.LayerRumble, rumbleLayerGain, channel);
+                Apply(EngineSoundModel.LayerIntake, intakeLayerGain, channel);
+                lowpass.cutoffFrequency = cutoff;
+            }
 
             var ev = model.LastEvents;
             if (ev.ShiftClack && clackClip != null)
@@ -162,6 +233,7 @@ namespace NoHesi.Audio
         {
             if (layers == null) return;
             for (int i = 0; i < layers.Length; i++) layers[i].volume = 0f;
+            if (synthFilter != null) synthFilter.Mute();
             AudioMix.EnvironmentDuck = 1f;
         }
     }

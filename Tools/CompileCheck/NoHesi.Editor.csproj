@@ -1,0 +1,19 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Mirrors Assets/Scripts/Editor/NoHesi.Editor.asmdef. UnityEditor.dll comes from fetch-refs.sh (refs/editor);
+       compile.sh skips this project when that reference could not be downloaded. -->
+  <PropertyGroup>
+    <AssemblyName>NoHesi.Editor</AssemblyName>
+    <RootNamespace>NoHesi.EditorTools</RootNamespace>
+    <DefineConstants>UNITY_5_3_OR_NEWER;UNITY_2021_3_OR_NEWER;UNITY_6000_0_OR_NEWER;UNITY_EDITOR;UNITY_RENDER_PIPELINE_UNIVERSAL</DefineConstants>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="$(RepoRoot)Assets/Scripts/Editor/**/*.cs" />
+    <ProjectReference Include="NoHesi.Core.csproj" />
+    <ProjectReference Include="NoHesi.Runtime.csproj" />
+    <ProjectReference Include="NoHesi.Scenes.csproj" />
+    <ProjectReference Include="NoHesi.UrpShim.csproj" />
+    <Reference Include="$(UnityRefs)UnityEngine.dll" />
+    <Reference Include="$(UnityRefs)UnityEngine.*Module.dll" />
+    <Reference Include="$(UnityEditorRefs)UnityEditor.dll" />
+  </ItemGroup>
+</Project>

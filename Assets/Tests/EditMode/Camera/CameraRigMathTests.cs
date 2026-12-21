@@ -8,17 +8,17 @@ namespace NoHesi.Tests.Camera
         // ---------------------------------------------------------------- FOV
 
         [TestCase(-50f)] [TestCase(0f)] [TestCase(10f)] [TestCase(35f)] [TestCase(70f)] [TestCase(120f)] [TestCase(400f)]
-        public void ChaseFov_StaysWithin60And78(float speed)
+        public void ChaseFov_StaysWithin65And78(float speed)
         {
             float f = CameraRigMath.ChaseFov(speed);
-            Assert.GreaterOrEqual(f, 60f - 1e-4f);
+            Assert.GreaterOrEqual(f, 65f - 1e-4f);
             Assert.LessOrEqual(f, 78f + 1e-4f);
         }
 
         [Test]
         public void ChaseFov_EndpointsAndMonotonic()
         {
-            Assert.AreEqual(60f, CameraRigMath.ChaseFov(0f), 1e-5f);
+            Assert.AreEqual(65f, CameraRigMath.ChaseFov(0f), 1e-5f, "design §4.2: 65° base");
             Assert.AreEqual(78f, CameraRigMath.ChaseFov(70f), 1e-5f);
             Assert.AreEqual(78f, CameraRigMath.ChaseFov(150f), 1e-5f, "clamped above the reference speed");
             float prev = CameraRigMath.ChaseFov(0f);
@@ -28,7 +28,7 @@ namespace NoHesi.Tests.Camera
                 Assert.GreaterOrEqual(f, prev - 1e-6f, $"FOV must not shrink with speed at {v} m/s");
                 prev = f;
             }
-            Assert.AreEqual(69f, CameraRigMath.ChaseFov(35f), 1e-4f, "smoothstep midpoint is the mean");
+            Assert.AreEqual(71.5f, CameraRigMath.ChaseFov(35f), 1e-4f, "smoothstep midpoint is the mean");
         }
 
         [Test]
@@ -50,16 +50,44 @@ namespace NoHesi.Tests.Camera
         // ---------------------------------------------------------------- roll fractions
 
         [TestCase(0f)] [TestCase(10f)] [TestCase(-25f)] [TestCase(55f)] [TestCase(-60f)]
-        public void ChaseRoll_Is35PercentOfLean(float lean)
+        public void ChaseRoll_Is70PercentOfLean(float lean)
         {
-            Assert.AreEqual(lean * 0.35f, CameraRigMath.ChaseRollDeg(lean, 0.35f), 1e-5f);
+            Assert.AreEqual(lean * 0.7f, CameraRigMath.ChaseRollDeg(lean, ChaseCameraSettings.Default.LeanFollow), 1e-5f);
         }
 
         [TestCase(0f)] [TestCase(10f)] [TestCase(-25f)] [TestCase(50f)] [TestCase(-60f)]
-        public void HelmetRoll_Is80PercentOfLean_AndRelativeIsMinus20(float lean)
+        public void HelmetRoll_Is40PercentOfLean_AndRelativeIsMinus60(float lean)
         {
-            Assert.AreEqual(lean * 0.8f, CameraRigMath.HelmetRollDeg(lean, 1f, 0.2f), 1e-5f);
-            Assert.AreEqual(-lean * 0.2f, CameraRigMath.HelmetRollRelativeToBikeDeg(lean, 1f, 0.2f), 1e-5f);
+            var d = FirstPersonSettings.Default;
+            Assert.AreEqual(lean * 0.4f, CameraRigMath.HelmetRollDeg(lean, d.LeanFollow, d.CounterLean), 1e-4f);
+            Assert.AreEqual(-lean * 0.6f, CameraRigMath.HelmetRollRelativeToBikeDeg(lean, d.LeanFollow, d.CounterLean), 1e-4f);
+        }
+
+        [Test]
+        public void HelmetRoll_DesignExample_55DegLeanShows22DegHorizonTilt()
+        {
+            var d = FirstPersonSettings.Default;
+            Assert.AreEqual(22f, CameraRigMath.HelmetRollDeg(55f, d.LeanFollow, d.CounterLean), 1e-3f);
+        }
+
+        [Test]
+        public void RiderTuck_ForwardWeightAndHighSpeedTuckFully_BackOnlyPartly()
+        {
+            Assert.AreEqual(0f, CameraRigMath.RiderTuck01(0f, 20f, 40f, 55f, 0.5f), 0f, "upright below the auto-tuck speed");
+            Assert.AreEqual(1f, CameraRigMath.RiderTuck01(1f, 0f, 40f, 55f, 0.5f), 0f, "weight forward over the tank");
+            Assert.AreEqual(0.4f, CameraRigMath.RiderTuck01(0.4f, 10f, 40f, 55f, 0.5f), 1e-6f);
+            Assert.AreEqual(1f, CameraRigMath.RiderTuck01(0f, 60f, 40f, 55f, 0.5f), 0f, "automatic tuck at speed");
+            Assert.AreEqual(0.5f, CameraRigMath.RiderTuck01(0f, 47.5f, 40f, 55f, 0.5f), 1e-5f, "halfway through the auto-tuck band");
+            Assert.AreEqual(0.5f, CameraRigMath.RiderTuck01(-1f, 80f, 40f, 55f, 0.5f), 1e-6f, "weight back: low and back, no auto tuck");
+            Assert.AreEqual(0.25f, CameraRigMath.RiderTuck01(-0.5f, 0f, 40f, 55f, 0.5f), 1e-6f);
+            Assert.AreEqual(1f, CameraRigMath.RiderTuck01(5f, -90f, 40f, 55f, 0.5f), 0f, "clamped, speed sign ignored");
+            Assert.AreEqual(0f, CameraRigMath.RiderTuck01(0f, 90f, 55f, 55f, 0.5f), 0f, "a degenerate band disables the auto tuck");
+            for (float w = -1f; w <= 1f; w += 0.1f)
+                for (float v = 0f; v <= 90f; v += 10f)
+                {
+                    float t = CameraRigMath.RiderTuck01(w, v, 40f, 55f, 0.5f);
+                    Assert.GreaterOrEqual(t, 0f); Assert.LessOrEqual(t, 1f);
+                }
         }
 
         [Test]
@@ -67,7 +95,7 @@ namespace NoHesi.Tests.Camera
         {
             for (float lean = -60f; lean <= 60f; lean += 5f)
             {
-                float helmet = CameraRigMath.HelmetRollDeg(lean, 1f, 0.2f);
+                float helmet = CameraRigMath.HelmetRollDeg(lean, 1f, 0.6f);
                 Assert.LessOrEqual(MathUtil.Abs(helmet), MathUtil.Abs(lean) + 1e-6f);
                 Assert.AreEqual(MathUtil.Sign(lean), MathUtil.Sign(helmet == 0f ? lean : helmet), "same direction as the lean");
             }

@@ -8,6 +8,7 @@
     <Compile Include="Shims/**/*.cs" />
     <ProjectReference Include="NoHesi.Core.csproj" />
     <ProjectReference Include="NoHesi.Runtime.csproj" />
+    <ProjectReference Include="NoHesi.Scenes.csproj" />
     <PackageReference Include="NUnit" Version="3.13.3" />
     <Reference Include="$(UnityRefs)UnityEngine.dll" />
     <Reference Include="$(UnityRefs)UnityEngine.*Module.dll" />

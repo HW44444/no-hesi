@@ -30,6 +30,9 @@ namespace NoHesi.Scenes
         [Header("Input")]
         [Tooltip("Resources name of the InputBindings asset.")] public string inputBindingsResource = "InputBindings";
 
+        [Header("Settings")]
+        [Tooltip("Apply the saved graphics tier, v-sync and frame cap (the boot scene does this too; a scene opened directly never went through it).")] public bool applyDisplaySettings = true;
+
         public SaveSystem Save { get; private set; }
         public ShopService Service { get; private set; }
         public BikeShowcase Showcase { get; private set; }
@@ -39,6 +42,7 @@ namespace NoHesi.Scenes
         {
             Time.timeScale = 1f;
             Save = BootstrapUtil.EnsureSave();
+            if (applyDisplaySettings) BootstrapUtil.ApplySavedDisplay(Save);
             var settings = Save != null && Save.Data != null ? Save.Data.settings : null;
             BootstrapUtil.CreateInput(null, inputBindingsResource, settings);
 

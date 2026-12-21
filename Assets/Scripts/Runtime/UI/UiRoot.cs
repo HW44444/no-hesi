@@ -27,6 +27,7 @@ namespace NoHesi.UI
         [Tooltip("Sort order of the panel among other UI documents.")] public float sortingOrder = 0f;
         [Tooltip("Resources path of the ThemeStyleSheet (the project ships Assets/Resources/UnityDefaultRuntimeTheme.tss). Not found → null theme and a warning; the inline styles keep every control usable.")] public string themeResourcePath = "UnityDefaultRuntimeTheme";
         [Tooltip("Keep the document alive across scene loads (off: each scene bootstrap creates its own).")] public bool persistAcrossScenes = false;
+        [Tooltip("Apply the saved display settings (quality preset incl. the Ultra scales, vsync, frame cap, resolution, fullscreen) when the document is built, so they hold in every scene.")] public bool applySavedDisplaySettings = true;
 
         [Header("Font")]
         [Tooltip("Built-in font tried first (Unity 2022+ ships LegacyRuntime.ttf).")] public string builtinFontPrimary = "LegacyRuntime.ttf";
@@ -119,6 +120,11 @@ namespace NoHesi.UI
                 if (navigation == null) navigation = gameObject.AddComponent<UiNavigation>();
             }
             if (createLegacyEventSystem) TryCreateLegacyEventSystem();
+            if (applySavedDisplaySettings)
+            {
+                var save = GameServices.Save;
+                if (save != null && save.Data != null) DisplaySettingsApplier.Apply(save.Data.settings);
+            }
         }
 
         /// <summary>Creates an absolute full-screen, non-picking container under the parent (or the root).</summary>

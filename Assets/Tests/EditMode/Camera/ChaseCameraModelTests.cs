@@ -30,7 +30,7 @@ namespace NoHesi.Tests.Camera
             Assert.AreEqual(-2.6f, pose.Position.Z, 1e-4f, "2.6 m behind at rest");
             Assert.AreEqual(1.05f, pose.Position.Y, 1e-4f, "1.05 m up at rest");
             Assert.AreEqual(0f, pose.Position.X, 1e-6f);
-            Assert.AreEqual(60f, pose.FovDeg, 1e-4f);
+            Assert.AreEqual(65f, pose.FovDeg, 1e-4f);
             Assert.AreEqual(0f, pose.RollDeg, 1e-6f);
             Assert.Greater(pose.LookTarget.Y, 0f, "looks at a point above the bike origin");
         }
@@ -53,13 +53,13 @@ namespace NoHesi.Tests.Camera
         }
 
         [Test]
-        public void Fov_60To78_BetweenRestAnd70()
+        public void Fov_65To78_BetweenRestAnd70()
         {
             var m = new ChaseCameraModel();
-            Assert.AreEqual(60f, m.Fov(0f), 1e-5f);
+            Assert.AreEqual(65f, m.Fov(0f), 1e-5f);
             Assert.AreEqual(78f, m.Fov(70f), 1e-5f);
             Assert.AreEqual(78f, m.Fov(120f), 1e-5f);
-            for (float v = 0f; v <= 100f; v += 2f) { Assert.GreaterOrEqual(m.Fov(v), 60f); Assert.LessOrEqual(m.Fov(v), 78f); }
+            for (float v = 0f; v <= 100f; v += 2f) { Assert.GreaterOrEqual(m.Fov(v), 65f); Assert.LessOrEqual(m.Fov(v), 78f); }
         }
 
         [Test]
@@ -85,12 +85,12 @@ namespace NoHesi.Tests.Camera
         // ---------------------------------------------------------------- roll
 
         [TestCase(20f)] [TestCase(-45f)] [TestCase(55f)]
-        public void Roll_ConvergesTo35PercentOfLean(float lean)
+        public void Roll_ConvergesTo70PercentOfLean(float lean)
         {
             var m = new ChaseCameraModel();
             CameraPose p = default;
             for (int i = 0; i < 240; i++) p = m.Step(Input(0f, 10f, lean));
-            Assert.AreEqual(lean * 0.35f, p.RollDeg, 0.05f);
+            Assert.AreEqual(lean * 0.7f, p.RollDeg, 0.05f);
         }
 
         [Test]
@@ -230,7 +230,7 @@ namespace NoHesi.Tests.Camera
                 var p = m.Step(Input(z, speed, lean: (float)(rng.NextDouble() * 120.0 - 60.0), pitch: (float)(rng.NextDouble() * 70.0), accel: (float)(rng.NextDouble() * 30.0 - 15.0), dt: dt));
                 Assert.IsTrue(p.Position.IsFinite() && p.LookTarget.IsFinite());
                 Assert.IsFalse(float.IsNaN(p.RollDeg) || float.IsNaN(p.FovDeg));
-                Assert.LessOrEqual(MathUtil.Abs(p.RollDeg), 21f + 1e-3f);
+                Assert.LessOrEqual(MathUtil.Abs(p.RollDeg), 60f * ChaseCameraSettings.Default.LeanFollow + 1e-3f, "never rolls past 70 % of the largest lean fed in");
                 Assert.Less(CamVec3.Distance(p.Position, new CamVec3(0f, 0f, z)), 12f, "never flies away");
             }
         }

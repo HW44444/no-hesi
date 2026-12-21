@@ -1,0 +1,11 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Stand-in for the URP runtime assembly (see UrpShim/UrpShim.cs); referenced by NoHesi.Scenes and NoHesi.Editor only. -->
+  <PropertyGroup>
+    <AssemblyName>Unity.RenderPipelines.Universal.Runtime</AssemblyName>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="UrpShim/**/*.cs" />
+    <Reference Include="$(UnityRefs)UnityEngine.dll" />
+    <Reference Include="$(UnityRefs)UnityEngine.*Module.dll" />
+  </ItemGroup>
+</Project>

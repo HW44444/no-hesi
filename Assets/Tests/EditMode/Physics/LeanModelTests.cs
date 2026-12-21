@@ -187,8 +187,9 @@ namespace NoHesi.Tests.Physics
                 sim.Step(steer);
                 if (t45 < 0f && sim.LeanDeg >= 44.5f) t45 = sim.Time;
             }
-            Assert.Greater(t45, 0.4f, "too snappy");
-            Assert.Less(t45, 0.65f, "too slow");
+            // Design §16.1 scenario 5: 0.45–0.60 s.
+            Assert.GreaterOrEqual(t45, 0.45f, "too snappy");
+            Assert.LessOrEqual(t45, 0.60f, "too slow");
         }
 
         [Test]

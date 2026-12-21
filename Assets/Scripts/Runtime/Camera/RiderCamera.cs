@@ -1,4 +1,5 @@
 using System;
+using NoHesi.Audio;
 using NoHesi.Core;
 using NoHesi.Environment;
 using UnityEngine;
@@ -14,7 +15,9 @@ namespace NoHesi
     /// Self-contained: add it to an empty GameObject and it configures the Camera (near 0.05, far 2500,
     /// HDR), tags it MainCamera, adds the AudioListener, the HelmetOverlay, the MotionBlurDriver and
     /// (optionally) the MinimapCamera. The player is resolved from GameServices lazily, so the camera
-    /// tolerates being created before or after the bike.
+    /// tolerates being created before or after the bike. In first person the eye rides the mounted rider's
+    /// head bone (design §4.1) when a RiderRagdoll is registered, else the bike's HeadAnchor.
+    /// Registers itself as the Audio area's <see cref="ICameraViewSource"/> (live view mode and rider tuck).
     ///
     /// Sign conventions: Core angles use telemetry signs (lean/roll + right, pitch + up); Unity's local
     /// Z/X rotations are the opposite, so the conversion happens in ApplyPose and nowhere else.
@@ -22,7 +25,7 @@ namespace NoHesi
     [DefaultExecutionOrder(300)]
     [RequireComponent(typeof(Camera))]
     [DisallowMultipleComponent]
-    public sealed class RiderCamera : MonoBehaviour
+    public sealed class RiderCamera : MonoBehaviour, ICameraViewSource
     {
         [Header("Mode")]
         [Tooltip("Mode used when no saved setting is available (or loading from settings is off).")] public CameraMode startMode = CameraMode.ThirdPerson;
@@ -32,15 +35,26 @@ namespace NoHesi
         [Tooltip("Largest frame delta fed to the models (s); protects the springs from hitches.")] public float maxFrameDtS = 0.1f;
 
         [Header("Camera setup")]
-        [Tooltip("Near clip plane (m). 0.05 so the helmet overlay at 0.12 m renders.")] public float nearClip = 0.05f;
+        [Tooltip("Near clip plane (m). 0.05 so the rider's arms and the tank stay visible from the helmet.")] public float nearClip = 0.05f;
         [Tooltip("Far clip plane (m).")] public float farClip = 2500f;
         [Tooltip("Allow HDR rendering on this camera.")] public bool allowHdr = true;
         [Tooltip("Tag the GameObject MainCamera so Camera.main finds it.")] public bool tagAsMainCamera = true;
         [Tooltip("Add an AudioListener when the scene has none.")] public bool addAudioListener = true;
         [Tooltip("Clear to the WeatherSystem background colour when no skybox is set.")] public bool useWeatherBackground = true;
-        [Tooltip("Create the helmet overlay (visor vignette + droplets) as a child.")] public bool createHelmetOverlay = true;
+        [Tooltip("Create the helmet overlay (UI Toolkit visor frame + individual droplets) as a child.")] public bool createHelmetOverlay = true;
         [Tooltip("Add the MotionBlurDriver (static blur value + speed-line fallback) to this camera.")] public bool createMotionBlurDriver = true;
-        [Tooltip("Create the minimap camera when none exists.")] public bool createMinimapCamera = true;
+        [Tooltip("Create the top-down MinimapCamera (a second camera rendering a 256×256 RenderTexture every frame) when none exists. Off by default: the HUD draws its minimap from the road centreline, so nothing displays that texture; turn it on only for a view that shows MinimapCamera.Instance.Texture.")] public bool createMinimapCamera = false;
+
+        [Header("First-person eye")]
+        [Tooltip("Ride the mounted rider's head bone (RiderRagdoll.Head) instead of the bike-fixed HeadAnchor. Design §4.1.")] public bool anchorToRiderHead = true;
+        [Tooltip("Eye point relative to the centre of the rider's head, in the bike frame (m): x right, y up, z forward. The model adds its own forward offset on top.")] public Vector3 riderHeadEyeOffset = new Vector3(0f, 0.02f, 0f);
+        [Tooltip("While the camera sits inside the rider's head, draw the head, helmet and visor as shadows only so they cannot block the view (they are restored in third person).")] public bool hideRiderHeadInFirstPerson = true;
+
+        [Header("Rider tuck (published to the audio wind mix)")]
+        [Tooltip("Speed from which the mounted rider tucks on their own (m/s); matches the rider pose model.")] public float autoTuckStartMs = 40f;
+        [Tooltip("Speed at which the automatic tuck is complete (m/s).")] public float autoTuckFullMs = 55f;
+        [Tooltip("Tuck reported with the rider weight fully back (low and back, but not behind the screen).")] [Range(0f, 1f)] public float tuckWhenWeightBack = 0.5f;
+        [Tooltip("Smoothing rate of the published tuck (1/s).")] public float tuckDampLambda = 6f;
 
         [Header("Chase collision")]
         [Tooltip("Sphere-cast from the bike to the camera and pull it in front of obstacles.")] public bool collisionEnabled = true;
@@ -92,7 +106,14 @@ namespace NoHesi
         // velocity
         Vector3 prevPos, camVelocity;
         bool hasPrevPos;
-        float lastFov;
+        // first-person eye / tuck
+        RiderRagdoll ragdoll;
+        Transform riderHeadBone;
+        SphereCollider riderHeadSphere;
+        Renderer[] riderHeadRenderers;
+        UnityEngine.Rendering.ShadowCastingMode[] riderHeadShadowModes;
+        bool riderHeadHidden;
+        float tuck;
 
         // ---- public surface ----
         public CameraMode Mode => mode;
@@ -110,6 +131,10 @@ namespace NoHesi
         public Vector3 CrashFocus { get; private set; }
         public Vector3 Velocity => camVelocity;
         public float CurrentSpeedMs => hasTelemetry ? Mathf.Abs(telemetry.SpeedMs) : (player != null ? player.Velocity.magnitude : 0f);
+        /// <summary>0..1 how far the rider is tucked out of the wind (weight forward or the high-speed tuck), smoothed.</summary>
+        public float Tuck01 => tuck;
+        /// <summary>True while the first-person eye rides the mounted rider's head bone (false: the bike's HeadAnchor).</summary>
+        public bool EyeOnRiderHead { get; private set; }
 
         // ------------------------------------------------------------------ lifecycle
 
@@ -128,8 +153,7 @@ namespace NoHesi
             fpModel = new FirstPersonCameraModel(firstPerson.ToSettings());
             crashModel = new CrashCameraModel(crash.ToSettings());
             mode = startMode;
-            lastFov = chase.fovMinDeg;
-            cam.fieldOfView = lastFov;
+            cam.fieldOfView = chase.fovMinDeg;
 
             if (createHelmetOverlay)
             {
@@ -149,6 +173,7 @@ namespace NoHesi
 
         void OnEnable()
         {
+            GameServices.Register<ICameraViewSource>(this);
             RunEvents.Crashed += OnCrashed;
             RunEvents.RunStarted += OnRunStarted;
             if (loadModeFromSettings)
@@ -165,6 +190,8 @@ namespace NoHesi
             RunEvents.Crashed -= OnCrashed;
             RunEvents.RunStarted -= OnRunStarted;
             DetachController();
+            SetRiderHeadHidden(false);
+            if (ReferenceEquals(GameServices.Get<ICameraViewSource>(), this)) GameServices.Unregister<ICameraViewSource>();
         }
 
         void OnDestroy()
@@ -338,6 +365,7 @@ namespace NoHesi
             }
 
             Vector3 pos; Quaternion rot; float fov;
+            if (player == null || crashView || mode != CameraMode.FirstPerson) EyeOnRiderHead = false;
             if (player == null)
             {
                 pos = cachedTransform.position; rot = cachedTransform.rotation; fov = cam.fieldOfView;
@@ -363,7 +391,9 @@ namespace NoHesi
 
             cachedTransform.SetPositionAndRotation(pos, rot);
             cam.fieldOfView = fov;
-            lastFov = fov;
+            // The camera is inside the rider's head in the helmet view (mounted eye, or riding the head after a crash).
+            bool onHead = mode == CameraMode.FirstPerson && player != null && (crashView ? riderHead != null : EyeOnRiderHead);
+            SetRiderHeadHidden(hideRiderHeadInFirstPerson && onHead);
 
             if (hasPrevPos && dt > 0f) camVelocity = (pos - prevPos) / dt;
             prevPos = pos;
@@ -422,11 +452,56 @@ namespace NoHesi
             fov = pose.FovDeg;
         }
 
+        /// <summary>
+        /// The eye point: the mounted rider's head bone (it moves with the rider's tuck, weight shift and hang-off,
+        /// posed earlier in this LateUpdate by the ragdoll), else the bike-fixed HeadAnchor, else seat + 0.75 m.
+        /// </summary>
         Vector3 HeadAnchorPosition(Transform bikeT)
         {
+            EyeOnRiderHead = false;
+            if (anchorToRiderHead)
+            {
+                ResolveRagdoll();
+                if (ragdoll != null && riderHeadBone != null && ragdoll.IsMounted && (controller == null || ReferenceEquals(ragdoll.Controller, controller)))
+                {
+                    EyeOnRiderHead = true;
+                    // The head bone sits at the neck; the head's sphere collider gives the centre of the head.
+                    Vector3 centre = riderHeadSphere != null ? riderHeadBone.TransformPoint(riderHeadSphere.center) : riderHeadBone.position;
+                    return centre + bikeT.rotation * riderHeadEyeOffset;
+                }
+            }
             if (controller != null && controller.HeadAnchor != null) return controller.HeadAnchor.position;
             float seat = player.Spec != null ? player.Spec.seatHeightM : 0.83f;
             return bikeT.TransformPoint(new Vector3(0f, seat + 0.75f, 0.1f));
+        }
+
+        /// <summary>Follows the registered RiderRagdoll (one lookup per frame; the head's renderers are collected once per ragdoll).</summary>
+        void ResolveRagdoll()
+        {
+            var r = GameServices.Get<RiderRagdoll>();
+            if (ReferenceEquals(r, ragdoll) && (r == null || riderHeadBone != null)) return;
+            SetRiderHeadHidden(false);
+            ragdoll = r;
+            riderHeadBone = null; riderHeadSphere = null; riderHeadRenderers = null; riderHeadShadowModes = null;
+            if (r == null || !r.IsBuilt || r.Head == null) return;
+            riderHeadBone = r.Head;
+            riderHeadSphere = r.GetCollider(RiderRagdoll.Part.Head) as SphereCollider;
+            riderHeadRenderers = riderHeadBone.GetComponentsInChildren<Renderer>(true);
+            riderHeadShadowModes = new UnityEngine.Rendering.ShadowCastingMode[riderHeadRenderers.Length];
+        }
+
+        /// <summary>Head, helmet and visor renderers as shadows only (hidden from every camera, still casting) or back to how they were.</summary>
+        void SetRiderHeadHidden(bool hidden)
+        {
+            if (hidden == riderHeadHidden || riderHeadRenderers == null) { if (riderHeadRenderers == null) riderHeadHidden = false; return; }
+            riderHeadHidden = hidden;
+            for (int i = 0; i < riderHeadRenderers.Length; i++)
+            {
+                var r = riderHeadRenderers[i];
+                if (r == null) continue;
+                if (hidden) { riderHeadShadowModes[i] = r.shadowCastingMode; r.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.ShadowsOnly; }
+                else r.shadowCastingMode = riderHeadShadowModes[i];
+            }
         }
 
         void CrashOrbitPose(float dt, out Vector3 pos, out Quaternion rot, out float fov)
@@ -476,6 +551,8 @@ namespace NoHesi
         void UpdateEffects(float dt)
         {
             float speed = CurrentSpeedMs;
+            float tuckTarget = player != null && !crashView && hasTelemetry ? CameraRigMath.RiderTuck01(telemetry.RiderWeight, speed, autoTuckStartMs, autoTuckFullMs, tuckWhenWeightBack) : 0f;
+            tuck = MathUtil.Damp(tuck, tuckTarget, tuckDampLambda, dt);
             bool enabled = motionBlur.ignoreSettings || BlurAllowedBySettings();
             float scale = mode == CameraMode.FirstPerson ? 1f : motionBlur.thirdPersonScale;
             float blur = CameraRigMath.MotionBlurIntensity(speed, motionBlur.startMs, motionBlur.fullMs, motionBlur.maxIntensity, scale, enabled, crashView);
@@ -498,8 +575,6 @@ namespace NoHesi
             {
                 overlay.DropletAmount = drops;
                 overlay.SpeedMs = speed;
-                overlay.FovDeg = lastFov;
-                overlay.Aspect = cam.aspect;
             }
         }
 

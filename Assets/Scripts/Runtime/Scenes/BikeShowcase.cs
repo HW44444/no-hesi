@@ -7,6 +7,8 @@ namespace NoHesi.Scenes
     /// <summary>
     /// Builds the player's selected bike as a static display (menu/shop) and rebuilds it when the selection or
     /// its upgrades change (ShopService.Changed, plus a slow poll of the save in case the service is absent).
+    /// The bike object is replaced on every rebuild, so cameras and other followers must target this component's
+    /// own transform (which never changes), not <see cref="BikeTransform"/>.
     /// </summary>
     public sealed class BikeShowcase : MonoBehaviour
     {
@@ -29,7 +31,9 @@ namespace NoHesi.Scenes
 
         void Start()
         {
-            Rebuild();
+            // The bootstrap normally builds the bike during its own Awake (Rebuild); building it again here would
+            // destroy that bike one frame later and construct the whole rigidbody/collider/visual hierarchy twice.
+            if (bike == null) Rebuild();
             service = GameServices.Get<ShopService>();
             if (service != null) service.Changed += OnChanged;
         }

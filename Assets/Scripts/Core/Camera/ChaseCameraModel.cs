@@ -39,8 +39,8 @@ namespace NoHesi.Core
         public static ChaseCameraSettings Default => new ChaseCameraSettings
         {
             BaseDistanceM = 2.6f, DistanceGainAtSpeedM = 0.7f, BaseHeightM = 1.05f, HeightDropAtSpeedM = 0.25f, SpeedRefMs = 70f,
-            FovMinDeg = 60f, FovMaxDeg = 78f,
-            LeanFollow = 0.35f, RollDampLambda = 10f, LookYawPerLeanDeg = 0.15f, MaxLookYawDeg = 6f,
+            FovMinDeg = 65f, FovMaxDeg = 78f,
+            LeanFollow = 0.7f, RollDampLambda = 10f, LookYawPerLeanDeg = 0.15f, MaxLookYawDeg = 6f,
             LookHeightM = 0.7f, LookAheadS = 0.08f, LookAheadMaxM = 4f,
             OmegaAtRest = 10f, OmegaPerSpeed = 0.8f, VelocityFeedForward = 0.85f,
             LagPerAccelM = 0.06f, LagMaxAccelM = 0.6f, LagMaxBrakeM = 0.3f, LagDampLambda = 6f,

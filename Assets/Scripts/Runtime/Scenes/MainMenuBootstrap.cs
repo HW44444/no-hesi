@@ -33,6 +33,9 @@ namespace NoHesi.Scenes
         [Header("Input")]
         [Tooltip("Resources name of the InputBindings asset (falls back to the code defaults).")] public string inputBindingsResource = "InputBindings";
 
+        [Header("Settings")]
+        [Tooltip("Apply the saved graphics tier, v-sync and frame cap (the boot scene does this too; a scene opened directly never went through it).")] public bool applyDisplaySettings = true;
+
         public SaveSystem Save { get; private set; }
         public RoadNetwork Road { get; private set; }
         public WeatherSystem Weather { get; private set; }
@@ -44,6 +47,7 @@ namespace NoHesi.Scenes
         {
             Time.timeScale = 1f;
             Save = BootstrapUtil.EnsureSave();
+            if (applyDisplaySettings) BootstrapUtil.ApplySavedDisplay(Save);
             var settings = Save != null && Save.Data != null ? Save.Data.settings : null;
             BootstrapUtil.CreateInput(null, inputBindingsResource, settings);
 
@@ -78,16 +82,19 @@ namespace NoHesi.Scenes
                 floor.transform.SetParent(transform, true);
             }
 
+            // The camera orbits the showcase object itself, placed at the parking spot: the bike under it is destroyed
+            // and rebuilt whenever the selection changes, so its transform is not a stable target.
             Transform target = null;
             if (showBike)
             {
                 Showcase = BootstrapUtil.AddConfigured<BikeShowcase>("Showcase", null, s =>
                 {
+                    s.transform.position = bikePos;
                     s.position = bikePos;
                     s.yawDeg = bikeRot.eulerAngles.y;
                 });
                 Showcase.Rebuild();
-                target = Showcase.BikeTransform;
+                target = Showcase.transform;
             }
 
             var cam = BootstrapUtil.CreateShowcaseCamera("MenuCamera", null, new Color(0.05f, 0.05f, 0.09f), fieldOfViewDeg);

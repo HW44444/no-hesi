@@ -19,20 +19,20 @@ namespace NoHesi.Core
             return MathUtil.Lerp(fovMin, fovMax, t);
         }
 
-        /// <summary>Chase camera FOV: 60° at rest widening to 78° at 70 m/s (design §4.2 / camera brief).</summary>
-        public static float ChaseFov(float speedMs) => FovBySpeed(speedMs, 60f, 78f, 70f);
+        /// <summary>Chase camera FOV: 65° at rest widening to 78° at 70 m/s (design §4.2).</summary>
+        public static float ChaseFov(float speedMs) => FovBySpeed(speedMs, 65f, 78f, 70f);
 
         /// <summary>Helmet camera FOV: 75° at rest widening to 88° at 300 km/h (design §4.1).</summary>
         public static float FirstPersonFov(float speedMs) => FovBySpeed(speedMs, 75f, 88f, 83.3f);
 
         // ------------------------------------------------------------------ roll fractions
 
-        /// <summary>Chase camera roll: a fraction of the bike lean (35 % by default). Same sign as the lean.</summary>
+        /// <summary>Chase camera roll: a fraction of the bike lean (70 % by default, design §4.2). Same sign as the lean.</summary>
         public static float ChaseRollDeg(float leanDeg, float leanFollow) => leanDeg * leanFollow;
 
         /// <summary>
         /// Helmet roll: the head follows 'leanFollow' (100 %) of the bike lean minus the 'counterLean'
-        /// the rider applies (20 %), so a 50° lean shows a 40° horizon tilt.
+        /// the rider applies (60 %, design §4.1), so a 55° lean shows a 22° horizon tilt.
         /// </summary>
         public static float HelmetRollDeg(float leanDeg, float leanFollow, float counterLean) => leanDeg * (leanFollow - counterLean);
 
@@ -68,6 +68,19 @@ namespace NoHesi.Core
         {
             float w = time * hz * MathUtil.TwoPi;
             return 0.62f * MathUtil.Sin(w + phase) + 0.38f * MathUtil.Sin(w * 1.731f + phase * 2.3f + 1.1f);
+        }
+
+        /// <summary>
+        /// How far the rider is tucked out of the wind, 0..1 (the Audio area's wind mix reads it): fully with the
+        /// weight forward over the tank, fully in the automatic high-speed tuck (which the mounted rider pose only
+        /// takes with the weight neutral or forward), and 'backFraction' when sitting low and back.
+        /// </summary>
+        public static float RiderTuck01(float riderWeight, float speedMs, float autoTuckStartMs, float autoTuckFullMs, float backFraction)
+        {
+            float w = MathUtil.Clamp(riderWeight, -1f, 1f);
+            if (w < 0f) return MathUtil.Clamp01(-w * MathUtil.Clamp01(backFraction));
+            float auto = autoTuckFullMs > autoTuckStartMs ? MathUtil.InverseLerp(autoTuckStartMs, autoTuckFullMs, MathUtil.Abs(speedMs)) : 0f;
+            return MathUtil.Clamp01(MathUtil.Max(w, auto));
         }
 
         /// <summary>Helmet-aperture narrowing (0..1) above 'startMs' (design: 8 % above 200 km/h).</summary>

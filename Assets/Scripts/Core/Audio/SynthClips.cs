@@ -276,6 +276,68 @@ namespace NoHesi.Core.Audio
             Synth.Normalize(buffer, 0.95f);
         }
 
+        /// <summary>
+        /// Thunder: a sharp broadband crack, then a long low rumble (brown noise under 160 Hz) that swells a few
+        /// times as the sound arrives from different parts of the channel, decaying over the clip. The playback
+        /// low-pass turns it into a distant roll.
+        /// </summary>
+        public static void Thunder(float[] buffer, int sampleRate, int seed = 1515)
+        {
+            int n = buffer.Length;
+            var rng = new NoiseRng(seed);
+            // Crack: white noise through a 1.8 kHz low-pass with a fast decay, plus two later, weaker reports.
+            var crack = new float[n];
+            Synth.WhiteNoise(crack, seed);
+            var crackLp = Biquad.Create(BiquadType.LowPass, 1800f, 0.7f, sampleRate);
+            crackLp.Process(crack);
+            float seconds = n / (float)sampleRate;
+            float r1 = 0.12f + 0.1f * rng.Next01(), r2 = 0.3f + 0.2f * rng.Next01();
+            for (int i = 0; i < n; i++)
+            {
+                float t = i / (float)sampleRate;
+                float e = MathUtil.Exp(-t / 0.06f);
+                if (t > r1) e += 0.55f * MathUtil.Exp(-(t - r1) / 0.09f);
+                if (t > r2) e += 0.35f * MathUtil.Exp(-(t - r2) / 0.14f);
+                crack[i] *= e;
+            }
+            // Rumble: brown noise, low-passed, with slow random swells and an overall decay.
+            var rumble = new float[n];
+            Synth.BrownNoise(rumble, seed + 1);
+            var rumbleLp = Biquad.Create(BiquadType.LowPass, 160f, 0.8f, sampleRate);
+            rumbleLp.Process(rumble);
+            var rumbleHp = Biquad.Create(BiquadType.HighPass, 28f, 0.7f, sampleRate);
+            rumbleHp.Process(rumble);
+            Synth.Normalize(rumble, 1f);
+            float f1 = 0.7f + 0.5f * rng.Next01(), f2 = 1.9f + 0.9f * rng.Next01(), ph1 = rng.Next01() * MathUtil.TwoPi, ph2 = rng.Next01() * MathUtil.TwoPi;
+            float tau = seconds * 0.38f;
+            for (int i = 0; i < n; i++)
+            {
+                float t = i / (float)sampleRate;
+                float swell = 0.6f + 0.25f * MathUtil.Sin(MathUtil.TwoPi * f1 * t + ph1) + 0.15f * MathUtil.Sin(MathUtil.TwoPi * f2 * t + ph2);
+                float build = MathUtil.Clamp01(t / 0.08f);
+                buffer[i] = crack[i] * 0.9f + rumble[i] * swell * build * MathUtil.Exp(-t / tau) * 0.8f;
+            }
+            Synth.AttackRelease(buffer, 0.002f, seconds * 0.3f, sampleRate);
+            Synth.SoftClip(buffer, 1.2f);
+            Synth.Normalize(buffer, 0.95f);
+        }
+
+        /// <summary>One rain droplet on the visor: a 1 ms click through a bright band-pass with a short ring of the helmet shell.</summary>
+        public static void DropletTick(float[] buffer, int sampleRate, int seed = 1616)
+        {
+            Synth.Fill(buffer, 0f);
+            var click = new float[buffer.Length];
+            Synth.WhiteNoise(click, seed);
+            var bp = Biquad.Create(BiquadType.BandPass, 4200f, 1.4f, sampleRate);
+            bp.Process(click);
+            Synth.ExpDecay(click, 0.0025f, sampleRate);
+            Resonance(buffer, sampleRate, 2300f, 0.5f, 0.006f);
+            Resonance(buffer, sampleRate, 5200f, 0.25f, 0.003f);
+            for (int i = 0; i < buffer.Length; i++) buffer[i] += click[i] * 1.2f;
+            Synth.AttackRelease(buffer, 0.0003f, 0.004f, sampleRate);
+            Synth.Normalize(buffer, 0.9f);
+        }
+
         /// <summary>Metal scrape bed: bright band-passed noise with fast flutter; seamless.</summary>
         public static void ScrapeLoop(float[] buffer, int sampleRate, int seed = 1010)
         {

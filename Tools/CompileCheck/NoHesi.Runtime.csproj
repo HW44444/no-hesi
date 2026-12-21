@@ -4,9 +4,11 @@
     <RootNamespace>NoHesi</RootNamespace>
     <DefineConstants>UNITY_5_3_OR_NEWER;UNITY_2021_3_OR_NEWER;UNITY_6000_0_OR_NEWER;UNITY_STANDALONE</DefineConstants>
   </PropertyGroup>
-  <!-- Full build: every runtime source. Area build: compile.sh writes areas.generated.props listing Shared + the requested area folders. -->
+  <!-- Full build: every runtime source except Runtime/Scenes, which is its own assembly in Unity (NoHesi.Scenes.asmdef)
+       and is compiled by NoHesi.Scenes.csproj, so a Runtime -> Scenes reference fails here as it does in Unity.
+       Area build: compile.sh writes areas.generated.props listing Shared + the requested area folders. -->
   <ItemGroup Condition="'$(AreaBuild)' != 'true'">
-    <Compile Include="$(RepoRoot)Assets/Scripts/Runtime/**/*.cs" />
+    <Compile Include="$(RepoRoot)Assets/Scripts/Runtime/**/*.cs" Exclude="$(RepoRoot)Assets/Scripts/Runtime/Scenes/**/*.cs" />
   </ItemGroup>
   <Import Project="areas.generated.props" Condition="'$(AreaBuild)' == 'true' And Exists('areas.generated.props')" />
   <ItemGroup>

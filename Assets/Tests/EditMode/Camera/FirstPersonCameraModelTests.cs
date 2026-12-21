@@ -18,7 +18,7 @@ namespace NoHesi.Tests.Camera
         {
             var m = new FirstPersonCameraModel();
             var p = m.Step(Input(0f));
-            Assert.AreEqual(0.04f, p.LocalOffset.Z, 1e-6f);
+            Assert.AreEqual(0.05f, p.LocalOffset.Z, 1e-6f, "design §4.1: 0.05 m forward of the eye point");
             Assert.AreEqual(0f, p.LocalOffset.X, 1e-6f);
             Assert.AreEqual(0f, p.LocalOffset.Y, 1e-6f);
             Assert.AreEqual(75f, p.FovDeg, 1e-5f);
@@ -27,13 +27,13 @@ namespace NoHesi.Tests.Camera
         }
 
         [TestCase(10f)] [TestCase(-30f)] [TestCase(50f)]
-        public void HelmetRoll_ConvergesTo80PercentOfLean(float lean)
+        public void HelmetRoll_ConvergesTo40PercentOfLean(float lean)
         {
             var m = new FirstPersonCameraModel();
             FirstPersonPose p = default;
             for (int i = 0; i < 200; i++) p = m.Step(Input(20f, lean));
-            Assert.AreEqual(lean * 0.8f, p.HelmetRollDeg, 0.02f);
-            Assert.AreEqual(-lean * 0.2f, p.RollRelativeToBikeDeg, 0.02f);
+            Assert.AreEqual(lean * 0.4f, p.HelmetRollDeg, 0.02f, "residual roll = lean × 0.4");
+            Assert.AreEqual(-lean * 0.6f, p.RollRelativeToBikeDeg, 0.02f, "the head counter-rotates 60 %");
         }
 
         [Test]
@@ -55,9 +55,11 @@ namespace NoHesi.Tests.Camera
             var m = new FirstPersonCameraModel();
             FirstPersonPose p = default;
             for (int i = 0; i < 300; i++) p = m.Step(Input(30f, lean: 40f));
-            Assert.AreEqual(4f, p.YawOffsetDeg, 0.05f);
+            Assert.AreEqual(14f, p.YawOffsetDeg, 0.05f, "the head leads by 35 % of the lean");
+            for (int i = 0; i < 300; i++) p = m.Step(Input(30f, lean: 55f));
+            Assert.AreEqual(19.25f, p.YawOffsetDeg, 0.05f, "a 55° lean is not clipped by the cap");
             for (int i = 0; i < 300; i++) p = m.Step(Input(30f, lean: -100f));
-            Assert.AreEqual(-8f, p.YawOffsetDeg, 0.05f);
+            Assert.AreEqual(-22f, p.YawOffsetDeg, 0.05f);
         }
 
         [Test]
@@ -163,8 +165,8 @@ namespace NoHesi.Tests.Camera
                 });
                 Assert.IsTrue(p.LocalOffset.IsFinite());
                 Assert.LessOrEqual(MathUtil.Abs(p.PitchOffsetDeg), 7f + 1e-3f);
-                Assert.LessOrEqual(MathUtil.Abs(p.YawOffsetDeg), 188f + 1e-3f);
-                Assert.LessOrEqual(MathUtil.Abs(p.RollRelativeToBikeDeg), 14f + 1e-3f);
+                Assert.LessOrEqual(MathUtil.Abs(p.YawOffsetDeg), 180f + FirstPersonSettings.Default.MaxLeadYawDeg + 1e-3f);
+                Assert.LessOrEqual(MathUtil.Abs(p.RollRelativeToBikeDeg), 70f * FirstPersonSettings.Default.CounterLean + 1e-3f, "never counter-rotates past 60 % of the largest lean fed in");
                 Assert.LessOrEqual(MathUtil.Abs(p.LocalOffset.Y), 0.066f + 1e-6f);
             }
         }
