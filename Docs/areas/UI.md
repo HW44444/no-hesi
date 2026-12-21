@@ -191,8 +191,8 @@ and a capture suspends navigation; the units action flips the saved unit.
   the player (resolved by reflection; the package is not available to the compile check). Without it UI Toolkit's
   `DefaultEventSystem` handles input, and `UiNavigation` polls the legacy Input Manager for gamepad/keyboard focus.
 * The design's "Minimal HUD" is an Inspector/runtime toggle on `HudController` (`minimalHud`), not a persisted setting.
-* Rebinding covers one keyboard key per action (the alternate keys of `InputBindings`, e.g. the arrow keys, keep
-  their defaults) and one gamepad control per action. Gamepad axis capture reads the ten generic `JoyAxisN` entries
+* Rebinding covers one keyboard key per action and one gamepad control per action. The fixed alternate keys of
+  `InputBindings` (arrow keys, left shift) are not rebindable; an alternate gives way when its key is bound to an action. Gamepad axis capture reads the ten generic `JoyAxisN` entries
   of the Input Manager (joystick axes 1–10 of any pad).
 * The Ultra preset shares the High quality level (the project ships three URP assets): it adds LOD bias and the
   largest rain budget; under URP the shadow distance belongs to the pipeline asset and stays at High's 150 m.

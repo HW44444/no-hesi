@@ -230,7 +230,11 @@ namespace NoHesi.UI
             {
                 if (p is ScrollView scroll)
                 {
-                    if (scroll.contentContainer != null && scroll.contentContainer.Contains(e)) scroll.ScrollTo(e);
+                    // Only once both have been laid out: before the first layout pass their rectangles are NaN.
+                    var view = scroll.contentViewport != null ? scroll.contentViewport.layout : default;
+                    var item = e.layout;
+                    bool laidOut = view.height > 0f && item.height > 0f && !float.IsNaN(view.height) && !float.IsNaN(item.y);
+                    if (laidOut && scroll.contentContainer != null && scroll.contentContainer.Contains(e)) scroll.ScrollTo(e);
                     break;
                 }
             }

@@ -148,7 +148,25 @@ namespace NoHesi
             }
         }
 
+        /// <summary>
+        /// Binds an action's key. The fixed alternate keys (arrows, left shift) give way: an alternate that uses the
+        /// same key is cleared, so a key the player binds never drives a second action through an alternate.
+        /// </summary>
         public bool SetKey(string action, KeyCode key)
+        {
+            if (!SetPrimaryKey(action, key)) return false;
+            if (key != KeyCode.None)
+            {
+                if (steerLeftAlt == key) steerLeftAlt = KeyCode.None;
+                if (steerRightAlt == key) steerRightAlt = KeyCode.None;
+                if (throttleAlt == key) throttleAlt = KeyCode.None;
+                if (frontBrakeAlt == key) frontBrakeAlt = KeyCode.None;
+                if (rearBrakeAlt == key) rearBrakeAlt = KeyCode.None;
+            }
+            return true;
+        }
+
+        bool SetPrimaryKey(string action, KeyCode key)
         {
             switch (action)
             {
