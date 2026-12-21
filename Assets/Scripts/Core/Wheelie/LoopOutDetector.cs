@@ -13,7 +13,8 @@ namespace NoHesi.Core
         {
             /// <summary>Pitch past the balance angle (deg) from which the confirmation timer runs (design: 12).</summary>
             public float OffsetDeg;
-            /// <summary>Seconds past the offset with a nose-up pitch rate before the loop-out is called (design: 0.2).</summary>
+            /// <summary>Seconds past the offset with a nose-up pitch rate before the loop-out is called (design: 0.2).
+            /// Zero (or less) calls it on the first step past the offset; it never fires below the offset.</summary>
             public float ConfirmS;
 
             public static Settings Default => new Settings { OffsetDeg = 12f, ConfirmS = 0.2f };
@@ -46,9 +47,12 @@ namespace NoHesi.Core
             dt = MathUtil.Max(0f, dt);
             if (model.IsLoopOut(pitchDeg, pitchRateDegS, riderWeight)) { loopedOut = true; return true; }
             float balance = model.BalanceAngleDeg(riderWeight);
-            if (pitchDeg > balance + cfg.OffsetDeg && pitchRateDegS > 0f) overS += dt;
-            else overS = 0f;
-            if (overS >= cfg.ConfirmS && cfg.ConfirmS >= 0f) { loopedOut = true; return true; }
+            bool past = pitchDeg > balance + cfg.OffsetDeg && pitchRateDegS > 0f;
+            if (!past) { overS = 0f; return false; }
+            overS += dt;
+            // Only a bike that is past the offset right now can be called: a zero confirm time means 'on the first step
+            // past it', never 'always'.
+            if (overS >= MathUtil.Max(0f, cfg.ConfirmS)) { loopedOut = true; return true; }
             return false;
         }
     }

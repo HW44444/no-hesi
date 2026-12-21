@@ -104,9 +104,12 @@ namespace NoHesi.Core
         // ---- Wheelie character ----
         public float wheelieEase = 1.0f;              // 1 = stock litre bike, >1 lifts easier
         public float balancePointDeg = 42f;           // natural wheelie balance angle (bike only, rider neutral)
-        public float riderWeightShiftM = 0.25f;       // how far the rider can move the CoG fore/aft
+        public float riderWeightShiftM = 0.25f;       // how far the rider can move the CoG back (and forward, unless riderWeightShiftForwardM is set)
         public float riderWeightShiftHeightM = 0.08f; // how much the rider can lower the CoG when tucked
-        public float wheelieControlAuthority = 1.0f;
+        public float wheelieControlAuthority = 1.0f;  // how quickly the rider can move their weight: full travel takes riderShiftTimeS / this (1 = stock, >1 = quicker corrections)
+        /// <summary>How far the rider can move the CoG forward (m; appended by Wheelie). The tank and the bars stop the rider
+        /// sooner than the seat does (design §6.4: +0.14 m forward against −0.16 m back). 0 or less = the same as riderWeightShiftM.</summary>
+        public float riderWeightShiftForwardM = 0.22f;
 
         // ---- Gameplay ratings (for shop display; 0..10) ----
         public float ratingAcceleration = 8f;

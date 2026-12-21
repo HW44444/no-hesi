@@ -8,7 +8,9 @@ namespace NoHesi.Core
     /// the real work.
     ///
     /// Frame: pivot P = rear contact patch. In the bike's own frame the CoM is 'a' metres ahead of P and
-    /// 'h' metres above it. With the bike rotated nose-up by theta about P:
+    /// 'h' metres above it. 'h' is the height with the whole weight on the rear wheel: the spec's static height
+    /// minus what the rear spring gives under the extra load (WheelieRearSquatM), because that is the geometry the
+    /// Rigidbody really has once the front is up. With the bike rotated nose-up by theta about P:
     ///   x(theta) = a·cos(theta) − h·sin(theta) = d·sin(theta_b − theta)   (forward distance of the CoM from P)
     ///   y(theta) = a·sin(theta) + h·cos(theta) = d·cos(theta_b − theta)   (height of the CoM above P)
     /// with d = sqrt(a² + h²) and the balance angle tan(theta_b) = a / h.
@@ -18,6 +20,8 @@ namespace NoHesi.Core
     ///   rear brake −F_rb·y(theta)                     the tyre pulls the pivot back; F_rb capped by brake and grip
     ///   aero       +D·c_aero·cos(theta)               drag acting c_aero above the CoM
     ///   damping    −c·thetaDot                        the Rigidbody's angular drag
+    /// Not modelled: the design's transient rider-motion moment (M_rider_rate, §7.2). The rider's weight shift acts only
+    /// through the position of the CoM, exactly as the Rigidbody applies it (see Docs/areas/Wheelie.md §5).
     /// All units SI; angles in the public API are degrees.
     /// </summary>
     public sealed class BalancePointModel
@@ -26,6 +30,9 @@ namespace NoHesi.Core
         {
             /// <summary>Multiplier on the rider's fore/aft and height range (on top of spec.wheelieEase).</summary>
             public float RiderRangeScale;
+            /// <summary>How much of the predicted rear-suspension squat in a wheelie lowers the described CoM (1 = the linear
+            /// spring estimate (weight − static rear load) / rearSpringN, 0 = rigid suspension, the design's bare geometry).</summary>
+            public float RearSquatScale;
             /// <summary>Extra nose-up moment at full throttle per unit of (wheelieEase − 1), as a fraction of m·g·a0. Fades out with pitch so it only helps (or hinders) the initial lift.</summary>
             public float LiftBiasFraction;
             /// <summary>Pitch (deg) at which the lift bias has faded to zero.</summary>
@@ -57,6 +64,7 @@ namespace NoHesi.Core
             public static Settings Default => new Settings
             {
                 RiderRangeScale = 1f,
+                RearSquatScale = 1f,
                 LiftBiasFraction = 0.35f,
                 LiftBiasFadeAngleDeg = 10f,
                 PitchInertiaPer275Kg = 60f,
@@ -98,8 +106,14 @@ namespace NoHesi.Core
         public float NeutralCgHeightM => MathUtil.Max(cfg.MinCgHeightM, spec.cgHeightM);
         /// <summary>m·g·h for the neutral geometry: the natural unit for pitch moments.</summary>
         public float MghNm => WeightN * NeutralCgHeightM;
-        /// <summary>Full fore/aft rider travel from neutral (m), after the ease and range scaling.</summary>
+        /// <summary>How far back the rider can move the CoM from neutral (m), after the ease and range scaling.</summary>
         public float RiderShiftRangeM => MathUtil.Max(0f, spec.riderWeightShiftM) * Ease * MathUtil.Max(0f, cfg.RiderRangeScale);
+        /// <summary>How far forward the rider can move the CoM from neutral (m), after the ease and range scaling. The tank
+        /// and the bars stop the rider sooner than the seat does (design §6.4); a spec without its own forward range uses
+        /// the rearward one.</summary>
+        public float RiderShiftForwardRangeM => spec.riderWeightShiftForwardM > 0f
+            ? spec.riderWeightShiftForwardM * Ease * MathUtil.Max(0f, cfg.RiderRangeScale)
+            : RiderShiftRangeM;
         /// <summary>How far the rider can lower the CoM when fully back (m), after the ease and range scaling.</summary>
         public float RiderShiftHeightRangeM => MathUtil.Max(0f, spec.riderWeightShiftHeightM) * Ease * MathUtil.Max(0f, cfg.RiderRangeScale);
 
@@ -108,7 +122,7 @@ namespace NoHesi.Core
         public void RiderOffset(float riderWeight, out float offsetY, out float offsetZ)
         {
             riderWeight = MathUtil.Clamp(riderWeight, -1f, 1f);
-            offsetZ = RiderShiftRangeM * riderWeight;
+            offsetZ = (riderWeight >= 0f ? RiderShiftForwardRangeM : RiderShiftRangeM) * riderWeight;
             offsetY = -RiderShiftHeightRangeM * MathUtil.Clamp01(-riderWeight);
         }
 
@@ -120,25 +134,54 @@ namespace NoHesi.Core
             return MathUtil.Clamp(NeutralCgFromRearM + z, MathUtil.Max(0.01f, cfg.MinCgFromRearM), 0.95f * wb);
         }
 
-        /// <summary>CoM height above the contact patch for a rider position (m).</summary>
+        /// <summary>CoM height above the ground for a rider position with the bike at its static sag (m): the spec's
+        /// geometry, and the height the lift threshold is computed with.</summary>
         public float CgHeightM(float riderWeight)
         {
             RiderOffset(riderWeight, out float y, out _);
             return MathUtil.Max(cfg.MinCgHeightM, spec.cgHeightM + y);
         }
 
-        /// <summary>Straight-line distance from the contact patch to the CoM (m).</summary>
+        /// <summary>Load on the rear wheel at rest with a neutral rider (N): what the builder sets the static sag for.</summary>
+        public float StaticRearLoadN => WeightN * (1f - MathUtil.Clamp01(spec.cgRearFraction));
+        /// <summary>Rear suspension sag at rest (m), by the builder's rule (load / spring, at most 80 % of the travel).</summary>
+        public float StaticRearSagM => MathUtil.Clamp(StaticRearLoadN / MathUtil.Max(1000f, spec.rearSpringN), 0f, 0.8f * MathUtil.Max(0f, spec.rearTravelM));
+        /// <summary>How much further the rear suspension compresses once the front is up and the rear carries the whole
+        /// weight (m): (weight − static rear load) / spring, limited by the travel that is left, times RearSquatScale.
+        /// The rear contact patch moves this much closer to the CoM, which raises the balance angle by about a degree.</summary>
+        public float WheelieRearSquatM
+        {
+            get
+            {
+                float scale = MathUtil.Max(0f, cfg.RearSquatScale);
+                if (scale <= 0f) return 0f;
+                float extra = (WeightN - StaticRearLoadN) / MathUtil.Max(1000f, spec.rearSpringN);
+                float left = MathUtil.Max(0f, spec.rearTravelM) - StaticRearSagM;
+                return scale * MathUtil.Clamp(extra, 0f, MathUtil.Max(0f, left));
+            }
+        }
+
+        /// <summary>CoM height above the rear contact patch in a wheelie (m): the static height less the rear squat. Every
+        /// pitch-dependent quantity (balance angle, x(θ), y(θ), the moments) uses this height.</summary>
+        public float WheelieCgHeightM(float riderWeight) => MathUtil.Max(cfg.MinCgHeightM, CgHeightM(riderWeight) - WheelieRearSquatM);
+
+        /// <summary>Straight-line distance from the contact patch to the CoM in a wheelie (m).</summary>
         public float ComDistanceM(float riderWeight)
         {
-            float a = CgFromRearM(riderWeight), h = CgHeightM(riderWeight);
+            float a = CgFromRearM(riderWeight), h = WheelieCgHeightM(riderWeight);
             return MathUtil.Sqrt(a * a + h * h);
         }
+
+        /// <summary>Seconds the rider needs to cross the whole back-to-front range on this bike: the base time divided by
+        /// spec.wheelieControlAuthority (roomier ergonomics let the rider correct with body weight faster).</summary>
+        public float RiderShiftTimeS(float baseTimeS) => MathUtil.Max(0.02f, baseTimeS) / MathUtil.Clamp(spec.wheelieControlAuthority, 0.25f, 4f);
 
         /// <summary>The pitch at which the CoM is vertically above the rear contact patch: atan2(a, h).</summary>
         public static float BalanceAngleFromGeometryDeg(float cgFromRearM, float cgHeightM)
             => MathUtil.Atan2(MathUtil.Max(0f, cgFromRearM), MathUtil.Max(1e-3f, cgHeightM)) * MathUtil.Rad2Deg;
 
-        public float BalanceAngleRad(float riderWeight) => MathUtil.Atan2(CgFromRearM(riderWeight), CgHeightM(riderWeight));
+        /// <summary>The balance angle of the bike in a wheelie: atan2(a, h) with h = WheelieCgHeightM.</summary>
+        public float BalanceAngleRad(float riderWeight) => MathUtil.Atan2(CgFromRearM(riderWeight), WheelieCgHeightM(riderWeight));
         public float BalanceAngleDeg(float riderWeight) => BalanceAngleRad(riderWeight) * MathUtil.Rad2Deg;
 
         /// <summary>Balance angle minus pitch; negative once the CoM is behind the contact patch.</summary>
@@ -148,17 +191,18 @@ namespace NoHesi.Core
         public float HorizontalOffsetM(float pitchDeg, float riderWeight)
         {
             float t = pitchDeg * MathUtil.Deg2Rad;
-            return CgFromRearM(riderWeight) * MathUtil.Cos(t) - CgHeightM(riderWeight) * MathUtil.Sin(t);
+            return CgFromRearM(riderWeight) * MathUtil.Cos(t) - WheelieCgHeightM(riderWeight) * MathUtil.Sin(t);
         }
 
         /// <summary>Height of the CoM above the pivot at a pitch (m): d·cos(theta_b − theta).</summary>
         public float HeightAbovePivotM(float pitchDeg, float riderWeight)
         {
             float t = pitchDeg * MathUtil.Deg2Rad;
-            return CgFromRearM(riderWeight) * MathUtil.Sin(t) + CgHeightM(riderWeight) * MathUtil.Cos(t);
+            return CgFromRearM(riderWeight) * MathUtil.Sin(t) + WheelieCgHeightM(riderWeight) * MathUtil.Cos(t);
         }
 
-        /// <summary>Forward acceleration (m/s²) at which the front wheel unloads completely: g·a/h.</summary>
+        /// <summary>Forward acceleration (m/s²) at which the front wheel unloads completely: g·a/h with the static
+        /// geometry (design §7.2; both wheels are still on the ground, so the bike sits at its static sag).</summary>
         public float LiftAccelMs2(float riderWeight) => MathUtil.Gravity * CgFromRearM(riderWeight) / CgHeightM(riderWeight);
         public float LiftAccelG(float riderWeight) => CgFromRearM(riderWeight) / CgHeightM(riderWeight);
         /// <summary>Rear-tyre force (N) needed to unload the front wheel: m·g·a/h.</summary>

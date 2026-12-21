@@ -9,6 +9,7 @@ namespace NoHesi
     public sealed class BalanceTuning
     {
         [Tooltip("Multiplier on the rider's fore/aft and height range, on top of spec.wheelieEase (1 = spec values × ease).")] public float riderRangeScale = BalancePointModel.Settings.Default.RiderRangeScale;
+        [Tooltip("How much of the predicted rear-suspension squat in a wheelie lowers the described centre of mass: 1 = (weight − static rear load) / spec.rearSpringN, 0 = rigid suspension (the design's bare geometry). Raise it if the editor shows the real bike balancing higher than the HUD tick.")] public float rearSquatScale = BalancePointModel.Settings.Default.RearSquatScale;
         [Tooltip("Extra nose-up moment at full throttle per unit of (wheelieEase − 1), as a fraction of m·g·a0. Only acts near zero pitch.")] public float liftBiasFraction = BalancePointModel.Settings.Default.LiftBiasFraction;
         [Tooltip("Pitch (deg) by which the lift bias has faded to nothing, so it can never hold a wheelie.")] public float liftBiasFadeAngleDeg = BalancePointModel.Settings.Default.LiftBiasFadeAngleDeg;
         [Tooltip("Pitch inertia about the CoM for 275 kg (kg·m²), scaled by mass. Keep equal to MotorcycleBuilder.BuildSettings.pitchInertia.")] public float pitchInertiaPer275Kg = BalancePointModel.Settings.Default.PitchInertiaPer275Kg;
@@ -19,7 +20,7 @@ namespace NoHesi
         [Tooltip("A wheelie counts as recoverable while pitch is below balance + this (deg).")] public float recoverableMarginDeg = BalancePointModel.Settings.Default.RecoverableMarginDeg;
         [Tooltip("...and the nose-up pitch rate is below this (deg/s).")] public float recoverableRateLimitDegS = BalancePointModel.Settings.Default.RecoverableRateLimitDegS;
         [Tooltip("Loop-out timer (design §7.5): pitch past balance + this (deg) while still rotating nose-up starts the confirmation timer.")] public float loopOutOffsetDeg = LoopOutDetector.Settings.Default.OffsetDeg;
-        [Tooltip("Seconds past the offset with a nose-up rate before the loop-out is called (design: 0.2). A rider already bringing the nose down is never crashed by the angle alone.")] public float loopOutConfirmS = LoopOutDetector.Settings.Default.ConfirmS;
+        [Tooltip("Seconds past the offset with a nose-up rate before the loop-out is called (design: 0.2). A rider already bringing the nose down is never crashed by the angle alone. 0 = on the first step past the offset.")] [Min(0f)] public float loopOutConfirmS = LoopOutDetector.Settings.Default.ConfirmS;
         [Tooltip("Absolute pitch (deg) that is always a loop-out (design: 75).")] public float loopOutHardAngleDeg = BalancePointModel.Settings.Default.LoopOutHardAngleDeg;
         [Tooltip("Also call the loop-out the moment the model's moment balance says the full rear brake can no longer reverse the nose-up rotation.")] public bool loopOutWhenBrakeCannotRecover = BalancePointModel.Settings.Default.LoopOutWhenBrakeCannotRecover;
         [Tooltip("Lower clamp on the CoM distance ahead of the rear contact patch (m).")] public float minCgFromRearM = BalancePointModel.Settings.Default.MinCgFromRearM;
@@ -28,6 +29,7 @@ namespace NoHesi
         public BalancePointModel.Settings ToSettings() => new BalancePointModel.Settings
         {
             RiderRangeScale = riderRangeScale,
+            RearSquatScale = rearSquatScale,
             LiftBiasFraction = liftBiasFraction,
             LiftBiasFadeAngleDeg = liftBiasFadeAngleDeg,
             PitchInertiaPer275Kg = pitchInertiaPer275Kg,
@@ -54,11 +56,12 @@ namespace NoHesi
     [Serializable]
     public sealed class TrackerTuning
     {
-        [Tooltip("The front wheel must be airborne this long (s) before a wheelie counts.")] public float startAirborneS = WheelieTracker.Settings.Default.StartAirborneS;
+        [Tooltip("The front wheel must be airborne this long (s) before a wheelie counts (design §7.9: 0.5).")] public float startAirborneS = WheelieTracker.Settings.Default.StartAirborneS;
         [Tooltip("...and the pitch must exceed this (deg) at that moment.")] public float startPitchDeg = WheelieTracker.Settings.Default.StartPitchDeg;
-        [Tooltip("The front must be back on the ground this long (s) before the wheelie ends; shorter touches are hops.")] public float endGroundedS = WheelieTracker.Settings.Default.EndGroundedS;
+        [Tooltip("The front must be back on the ground this long (s) before the wheelie (or a lift that has not counted yet) ends; shorter touches are hops.")] public float endGroundedS = WheelieTracker.Settings.Default.EndGroundedS;
         [Tooltip("Balance error is only averaged while pitch exceeds this (deg).")] public float balanceErrorMinPitchDeg = WheelieTracker.Settings.Default.BalanceErrorMinPitchDeg;
-        [Tooltip("Nose-down rate at touchdown (deg/s) at which the landing quality reaches zero.")] public float landingRateScaleDegS = WheelieTracker.Settings.Default.LandingRateScaleDegS;
+        [Tooltip("Nose-down rate at touchdown (deg/s) up to which the landing is Clean: landing quality 0.75 (design §7.6: 60). Keep equal to the Crash area's LandingModel hard rate.")] public float landingCleanRateDegS = WheelieTracker.Settings.Default.LandingCleanRateDegS;
+        [Tooltip("Nose-down rate at touchdown (deg/s) above which the landing is a Slam: landing quality 0.25, the wheelie pays half (design §7.6: 140). Keep equal to the Crash area's LandingModel slam rate.")] public float landingSlamRateDegS = WheelieTracker.Settings.Default.LandingSlamRateDegS;
         [Tooltip("Speed lost at touchdown (m/s) at which the speed term of the landing quality bottoms out.")] public float landingSpeedDeltaScaleMs = WheelieTracker.Settings.Default.LandingSpeedDeltaScaleMs;
         [Tooltip("How much of the landing quality the speed loss can remove (0..1).")] [Range(0f, 1f)] public float landingSpeedDeltaWeight = WheelieTracker.Settings.Default.LandingSpeedDeltaWeight;
 
@@ -68,7 +71,8 @@ namespace NoHesi
             StartPitchDeg = startPitchDeg,
             EndGroundedS = endGroundedS,
             BalanceErrorMinPitchDeg = balanceErrorMinPitchDeg,
-            LandingRateScaleDegS = landingRateScaleDegS,
+            LandingCleanRateDegS = landingCleanRateDegS,
+            LandingSlamRateDegS = landingSlamRateDegS,
             LandingSpeedDeltaScaleMs = landingSpeedDeltaScaleMs,
             LandingSpeedDeltaWeight = landingSpeedDeltaWeight,
         };
@@ -87,7 +91,7 @@ namespace NoHesi
         [Tooltip("Seconds per duration block.")] public float durationBlockS = WheelieScorer.Settings.Default.DurationBlockS;
         [Tooltip("Money per full duration block.")] public long durationBonusPerBlock = WheelieScorer.Settings.Default.DurationBonusPerBlock;
         [Tooltip("Cap on the duration bonus.")] public long durationBonusMax = WheelieScorer.Settings.Default.DurationBonusMax;
-        [Tooltip("Landing quality at or below which the landing is a slam.")] [Range(0f, 1f)] public float slamLandingQuality = WheelieScorer.Settings.Default.SlamLandingQuality;
+        [Tooltip("Landing quality at or below which the landing is a slam. The tracker puts quality 0.25 at tracking.landingSlamRateDegS, so leave this at 0.25 and tune the rate instead (and keep it equal to the economy's).")] [Range(0f, 1f)] public float slamLandingQuality = WheelieScorer.Settings.Default.SlamLandingQuality;
         [Tooltip("Payout multiplier for a slam landing.")] [Range(0f, 1f)] public float slamPayoutScale = WheelieScorer.Settings.Default.SlamPayoutScale;
         [Tooltip("Payout multiplier while the wheelie assist is on (design: 0.6).")] [Range(0f, 1f)] public float assistPayoutScale = WheelieScorer.Settings.Default.AssistPayoutScale;
         [Tooltip("Balance point assumed when a result carries none.")] public float defaultBalancePointDeg = WheelieScorer.Settings.Default.DefaultBalancePointDeg;
@@ -112,19 +116,41 @@ namespace NoHesi
         };
     }
 
+    /// <summary>Inspector mirror of TankSlapperRule.Settings (design §7.4: landing on a stopped front wheel shakes the bars).</summary>
+    [Serializable]
+    public sealed class TankSlapperTuning
+    {
+        [Tooltip("Shake the bars when a wheelie lands on a front wheel that has stopped turning (front brake held in the air, or a long wheelie).")] public bool enabled = true;
+        [Tooltip("The front wheel counts as stopped when its rim speed is below this fraction of the ground speed.")] [Range(0f, 1f)] public float stoppedSpeedFraction = TankSlapperRule.Settings.Default.StoppedSpeedFraction;
+        [Tooltip("No tank-slapper below this ground speed (m/s).")] [Min(0f)] public float minGroundSpeedMs = TankSlapperRule.Settings.Default.MinGroundSpeedMs;
+        [Tooltip("Seconds the bars shake (design: 0.3). The amplitude and frequency are MotorcycleController.landingJitterAmplitudeDeg / landingJitterHz.")] [Min(0f)] public float jitterS = TankSlapperRule.Settings.Default.JitterS;
+
+        public TankSlapperRule.Settings ToSettings() => new TankSlapperRule.Settings
+        {
+            StoppedSpeedFraction = stoppedSpeedFraction,
+            MinGroundSpeedMs = minGroundSpeedMs,
+            JitterS = jitterS,
+        };
+    }
+
     /// <summary>Inspector mirror of WheelieAssistModel.Settings (design §7.8: rear brake + throttle cut, no hidden torque).</summary>
     [Serializable]
     public sealed class AssistTuning
     {
-        [Tooltip("The assist starts applying rear brake at this fraction of the balance angle (design: 0.9).")] [Range(0f, 1f)] public float startFraction = WheelieAssistModel.Settings.Default.StartFraction;
+        [Tooltip("The assist starts applying rear brake at this fraction of the balance angle (design: 0.9). The pitch it compares is the anticipated one, see leadS.")] [Range(0f, 1f)] public float startFraction = WheelieAssistModel.Settings.Default.StartFraction;
         [Tooltip("Largest rear brake the assist applies, reached at the balance point (design: 0.6). The player's own rear brake still adds on top through max().")] [Range(0f, 1f)] public float maxBrake = WheelieAssistModel.Settings.Default.MaxBrake;
         [Tooltip("The throttle is multiplied by (1 − this × brake); 1 = cut by the same fraction as the brake (design).")] [Range(0f, 1f)] public float throttleCutFraction = WheelieAssistModel.Settings.Default.ThrottleCutFraction;
+
+        [Tooltip("Anticipation (s): the assist acts on the pitch the bike will reach this far ahead at its present nose-up rate, so the brake arrives before the bike has the momentum to go over. 0 = the bare design formula, which only delays a loop-out. Raise it if the assist overshoots in the editor (weak rear brake, rear ABS), lower it if it holds the nose too low.")] [Min(0f)] public float leadS = WheelieAssistModel.Settings.Default.LeadS;
+        [Tooltip("Rider throttle above which the anticipation fades out (gone at full throttle): keeping the throttle pinned defeats the assist, a safety net and not an autopilot (design: 0.95). 1 = the anticipation never fades.")] [Range(0f, 1f)] public float pinnedThrottle = WheelieAssistModel.Settings.Default.PinnedThrottle;
 
         public WheelieAssistModel.Settings ToSettings() => new WheelieAssistModel.Settings
         {
             StartFraction = startFraction,
             MaxBrake = maxBrake,
             ThrottleCutFraction = throttleCutFraction,
+            LeadS = leadS,
+            PinnedThrottle = pinnedThrottle,
         };
     }
 }

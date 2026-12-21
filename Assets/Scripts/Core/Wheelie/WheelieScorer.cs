@@ -6,8 +6,9 @@ namespace NoHesi.Core
     ///   angleFactor = lerp(1, 2, (avgAngle − 15°) / (balance − 15°))      clamped
     ///   speedFactor = lerp(1, 1.5, (avgSpeed − 60 km/h) / 140 km/h)       clamped
     ///   durationBonus = 50 per full 5 s, max 400
-    /// A loop-out forfeits everything, a slam landing (quality at or below SlamLandingQuality) halves it, and
-    /// the wheelie assist pays 60 % (§7.8). The defaults equal the Progression Economy's so both agree.
+    /// A loop-out forfeits everything, and so does a wheelie that ended in any other crash (it was never landed); a
+    /// slam landing (quality at or below SlamLandingQuality, which the tracker maps to the design's 140°/s) halves it,
+    /// and the wheelie assist pays 60 % (§7.8). The defaults equal the Progression Economy's so both agree.
     /// </summary>
     public sealed class WheelieScorer
     {
@@ -55,6 +56,8 @@ namespace NoHesi.Core
         public struct Breakdown
         {
             public bool LoopedOut;
+            /// <summary>Ended by a crash that was not a loop-out: nothing is paid.</summary>
+            public bool Crashed;
             public float AngleFactor;
             public float SpeedFactor;
             public long DurationBonus;
@@ -91,12 +94,13 @@ namespace NoHesi.Core
             return bonus < cfg.DurationBonusMax ? bonus : cfg.DurationBonusMax;
         }
 
-        public bool IsSlam(in WheelieResult r) => r.LandingQuality <= cfg.SlamLandingQuality;
+        /// <summary>A landed wheelie whose touchdown was a slam. Loop-outs and crashes were never landed and are not slams.</summary>
+        public bool IsSlam(in WheelieResult r) => !r.LoopedOut && !r.Crashed && r.LandingQuality <= cfg.SlamLandingQuality;
 
         public Breakdown Score(in WheelieResult r, bool assistOn = false)
         {
-            var b = new Breakdown { LoopedOut = r.LoopedOut, LandingScale = 1f, AssistScale = 1f };
-            if (r.LoopedOut) return b;
+            var b = new Breakdown { LoopedOut = r.LoopedOut, Crashed = r.Crashed, LandingScale = 1f, AssistScale = 1f };
+            if (r.LoopedOut || r.Crashed) return b;
             float avgAngle = r.AverageAngleDeg > 0f ? r.AverageAngleDeg : r.MaxAngleDeg * cfg.AverageFromMaxFraction;
             float balance = r.BalancePointDeg > 0f ? r.BalancePointDeg : cfg.DefaultBalancePointDeg;
             b.AngleFactor = AngleFactor(avgAngle, balance);

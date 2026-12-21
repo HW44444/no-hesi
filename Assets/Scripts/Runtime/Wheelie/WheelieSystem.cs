@@ -8,12 +8,15 @@ namespace NoHesi
     /// step, after the controller has integrated and published its telemetry, it:
     ///   1. smooths the rider-weight input and moves the centre of mass through ApplyRiderOffset
     ///      (range scaled by spec.wheelieEase, briefly nudged forward after a hard landing);
-    ///   2. computes the balance point and margin from the BalancePointModel and publishes them with SetWheelieInfo;
+    ///   2. computes the balance point and margin from the BalancePointModel and publishes them with SetWheelieInfo
+    ///      (telemetry WheelieActive = a counted wheelie, not merely an unloaded front wheel);
     ///   3. detects loop-outs (LoopOutDetector: design §7.5 timed rule, hard angle, or the moment balance saying the rear
     ///      brake can no longer win) and raises RunEvents.Crashed(LoopOut) once;
-    ///   4. feeds the WheelieTracker and raises RunEvents.WheelieStarted / WheelieEnded with the WheelieScorer's money;
+    ///   4. feeds the WheelieTracker with its own ground speed and distance (the controller's are measured along the
+    ///      pitched-up bike) and raises RunEvents.WheelieStarted / WheelieEnded with the WheelieScorer's money;
     ///   5. shapes the rider's input for the optional assist (design §7.8: rear brake added and throttle cut through
-    ///      MotorcycleController.ApplyAssistInput, consumed by the controller's next step; no hidden torque).
+    ///      MotorcycleController.ApplyAssistInput, consumed by the controller's next step; no hidden torque);
+    ///   6. shakes the bars when the wheelie lands on a front wheel that has stopped turning (design §7.4).
     /// The ease-driven lift bias (BalancePointModel.LiftBiasMomentNm) is a debug aid only, off by default: nothing in the
     /// code produces a wheelie, the moment balance does (design §7.1).
     /// </summary>
@@ -26,14 +29,14 @@ namespace NoHesi
         const string LoopOutTag = "LoopOut";
 
         [Header("Rider weight")]
-        [Tooltip("Seconds the rider takes to move across the full back-to-front range (weight input −1 to +1).")] public float riderShiftTimeS = 0.3f;
+        [Tooltip("Seconds the rider takes to move across the full back-to-front range (weight input −1 to +1; design §6.4: 0.35). Divided by spec.wheelieControlAuthority per bike.")] public float riderShiftTimeS = 0.35f;
         [Tooltip("Return the rider to neutral once the bike has crashed.")] public bool neutralWhenCrashed = true;
 
         [Header("Balance point & loop-out")]
         public BalanceTuning balance = new BalanceTuning();
         [Tooltip("Raise RunEvents.Crashed with Cause = LoopOut when the loop-out condition is met (once per wheelie).")] public bool raiseCrashOnLoopOut = true;
         [Tooltip("Also call MotorcycleController.SetCrashed(true) on a loop-out so the drive stops even without a Crash system (harmless if it does the same).")] public bool setControllerCrashedOnLoopOut = true;
-        [Tooltip("Only call a loop-out while the rear wheel is on the ground (ignores pitched-up jumps).")] public bool requireRearGroundedForLoopOut = false;
+        [Tooltip("Only call a loop-out while the rear wheel is on the ground (ignores pitched-up jumps: nothing is decided or remembered while the rear is in the air).")] public bool requireRearGroundedForLoopOut = false;
 
         [Header("Tracking")]
         public TrackerTuning tracking = new TrackerTuning();
@@ -55,6 +58,7 @@ namespace NoHesi
         [Tooltip("Nose-down pitch rate (deg/s) at which the nudge reaches its full size.")] public float landingNudgeFullRateDegS = 140f;
         [Tooltip("Forward CoM nudge at a full-rate landing (m); the suspension does the rest.")] public float landingNudgeM = 0.08f;
         [Tooltip("Seconds the landing nudge takes to fade out.")] public float landingNudgeDurationS = 0.3f;
+        public TankSlapperTuning tankSlapper = new TankSlapperTuning();
 
         // ---- wiring ----
         MotorcycleController controller;
@@ -64,7 +68,6 @@ namespace NoHesi
         WheelieTracker tracker;
         WheelieScorer scorer;
         WheelieAssistModel assistModel;
-        readonly WheelieStats stats = new WheelieStats();
 
         // ---- state ----
         float riderWeightApplied;
@@ -72,9 +75,14 @@ namespace NoHesi
         bool loopOutRaised;
         bool raisingCrash;
         bool externalCrash;
+        bool externalLoopOutPending;
         bool wasCrashed;
         bool assistUsedThisWheelie;
+        bool startRaised;
         float lastDistance;
+        float groundSpeed, groundDistance;
+        float frontRimSpeedAirMs;
+        float lastTankSlapperS;
         float balanceDeg, marginDeg, loopOutDeg;
         float lastLiftBias;
         WheelieAssistModel.Output lastAssist = new WheelieAssistModel.Output { ThrottleScale = 1f };
@@ -88,15 +96,18 @@ namespace NoHesi
         public WheelieTracker Tracker => tracker;
         public WheelieScorer Scorer => scorer;
         public WheelieAssistModel Assist => assistModel;
-        /// <summary>Run statistics (count, longest, total distance, loop-outs, money) for the RunDirector.</summary>
-        public WheelieStats Stats => stats;
         public bool AssistEnabled => assistEnabled;
         /// <summary>Rider weight (−1..1) after smoothing, as applied to the centre of mass.</summary>
         public float RiderWeightApplied => riderWeightApplied;
         public float BalanceAngleDeg => balanceDeg;
         public float MarginDeg => marginDeg;
         public float LoopOutAngleDeg => loopOutDeg;
-        /// <summary>True once the current lift has counted as a wheelie.</summary>
+        /// <summary>Speed over the ground (m/s): the horizontal speed of the centre of mass, whatever the pitch. Telemetry.SpeedMs
+        /// is measured along the bike and reads v·cos(pitch) in a wheelie.</summary>
+        public float GroundSpeedMs => groundSpeed;
+        /// <summary>Seconds of steer shake the last touchdown on a stopped front wheel asked the controller for (0 = none).</summary>
+        public float LastTankSlapperS => lastTankSlapperS;
+        /// <summary>True once the current lift has counted as a wheelie (also what Telemetry.WheelieActive reports).</summary>
         public bool WheelieActive => tracker != null && tracker.IsActive;
         /// <summary>True while the front wheel is off the ground (counted or not).</summary>
         public bool FrontUp => tracker != null && tracker.FrontUp;
@@ -174,13 +185,18 @@ namespace NoHesi
             assistModel.Config = assist.ToSettings();
         }
 
-        /// <summary>Clears the per-wheelie state (after a ResetTo or a respawn). Run statistics are kept.</summary>
+        /// <summary>Clears the per-wheelie state (after a ResetTo or a respawn). The last result is kept.</summary>
         public void ResetState()
         {
             tracker.Reset();
             loopOutDetector.Reset();
             loopOutRaised = false;
             externalCrash = false;
+            externalLoopOutPending = false;
+            startRaised = false;
+            groundDistance = 0f;
+            frontRimSpeedAirMs = 0f;
+            lastTankSlapperS = 0f;
             landingNudgeAmplitude = landingNudgeTimer = landingNudgeNow = 0f;
             assistUsedThisWheelie = false;
             riderWeightApplied = 0f;
@@ -188,11 +204,10 @@ namespace NoHesi
             lastAssist = new WheelieAssistModel.Output { RearBrake = 0f, ThrottleScale = 1f };
         }
 
-        /// <summary>Clears everything including the run statistics (new run).</summary>
+        /// <summary>Clears everything including the last result (new run).</summary>
         public void ResetRun()
         {
             ResetState();
-            stats.Reset();
             hasResult = false;
             lastResult = default;
         }
@@ -236,7 +251,12 @@ namespace NoHesi
         {
             if (raisingCrash) return;                 // our own loop-out
             externalCrash = true;
-            if (info.Cause == CrashCause.LoopOut) loopOutRaised = true;   // another system called it first
+            if (info.Cause == CrashCause.LoopOut && !loopOutRaised)
+            {
+                // Another system called the loop-out first: the wheelie in progress ends as one (forfeited, counted as a loop-out).
+                loopOutRaised = true;
+                externalLoopOutPending = true;
+            }
         }
 
         void OnRunStarted() => ResetRun();
@@ -266,12 +286,19 @@ namespace NoHesi
             wasCrashed = controller.IsCrashed;
             bool crashed = controller.IsCrashed || externalCrash;
 
+            // ---- ground speed and distance ----
+            // Telemetry.SpeedMs and DistanceM are measured along the bike's forward axis, so in a wheelie they read
+            // v·cos(pitch): 15–33 % short between 32° and the balance point, exactly where a wheelie is worth most.
+            Vector3 velocity = controller.Velocity;
+            groundSpeed = Mathf.Sqrt(velocity.x * velocity.x + velocity.z * velocity.z);
+            groundDistance += groundSpeed * dt;
+
             // ---- assist toggle ----
             if (input.WheelieAssistToggle) ToggleAssist();
 
             // ---- rider weight: the rider needs riderShiftTimeS to cross the whole range ----
             float targetWeight = crashed && neutralWhenCrashed ? 0f : input.RiderWeight;
-            float weightRate = 2f / Mathf.Max(0.02f, riderShiftTimeS) * dt;
+            float weightRate = 2f / balanceModel.RiderShiftTimeS(riderShiftTimeS) * dt;
             riderWeightApplied = Mathf.MoveTowards(riderWeightApplied, targetWeight, weightRate);
 
             // ---- landing nudge decay ----
@@ -292,14 +319,23 @@ namespace NoHesi
 
             // ---- loop-out (timed design rule, hard angle, or unrecoverable by the moment balance) ----
             bool loopOutNow = false;
-            bool loopOutDecided = !crashed && !loopOutRaised && loopOutDetector.Step(t.PitchDeg, t.PitchRateDegS, riderWeightApplied, dt);
-            if (loopOutDecided && (!requireRearGroundedForLoopOut || t.RearGrounded))
+            if (!crashed && !loopOutRaised)
             {
+                // A pitched-up jump with the option on: nothing is decided in the air, and nothing is remembered for the
+                // touchdown either (the detector latches, so it must not be stepped).
+                if (requireRearGroundedForLoopOut && !t.RearGrounded) loopOutDetector.Reset();
+                else if (loopOutDetector.Step(t.PitchDeg, t.PitchRateDegS, riderWeightApplied, dt))
+                {
+                    loopOutNow = true;
+                    loopOutRaised = true;
+                    RaiseLoopOut(in t);
+                    crashed = true;
+                }
+            }
+            if (externalLoopOutPending)
+            {
+                externalLoopOutPending = false;
                 loopOutNow = true;
-                loopOutRaised = true;
-                if (!tracker.IsActive) stats.RecordUncountedLoopOut();
-                RaiseLoopOut(in t);
-                crashed = true;
             }
 
             // ---- tracking ----
@@ -308,8 +344,8 @@ namespace NoHesi
                 FrontGrounded = t.FrontGrounded,
                 PitchDeg = t.PitchDeg,
                 PitchRateDegS = t.PitchRateDegS,
-                SpeedMs = t.SpeedMs,
-                DistanceM = t.DistanceM,
+                SpeedMs = groundSpeed,
+                DistanceM = groundDistance,
                 BalanceAngleDeg = balanceDeg,
                 LoopOut = loopOutNow,
                 Crashed = crashed && !loopOutNow,
@@ -319,17 +355,20 @@ namespace NoHesi
             {
                 case WheelieTracker.Event.Started:
                     assistUsedThisWheelie = assistEnabled;
+                    startRaised = true;
                     RunEvents.RaiseWheelieStarted();
                     break;
                 case WheelieTracker.Event.Ended:
                     {
+                        // A loop-out before the lift had counted ends as a wheelie too: listeners always get the pair.
+                        if (!startRaised) RunEvents.RaiseWheelieStarted();
+                        startRaised = false;
                         var r = tracker.LastResult;
                         r.Reward = scorer.Reward(in r, assistUsedThisWheelie);
-                        stats.Record(in r);
                         lastResult = r;
                         hasResult = true;
-                        RunEvents.RaiseWheelieEnded(r);
                         assistUsedThisWheelie = false;
+                        RunEvents.RaiseWheelieEnded(r);
                         break;
                     }
             }
@@ -345,13 +384,27 @@ namespace NoHesi
                     landingNudgeAmplitude = landingNudgeM * Mathf.Clamp01((noseDownRate - landingNudgeRateDegS) / span);
                     landingNudgeTimer = landingNudgeDurationS;
                 }
+                // ...and a front wheel that stopped turning in the air shakes the bars while the tyre catches up (design §7.4).
+                lastTankSlapperS = 0f;
+                if (tankSlapper.enabled && !crashed)
+                {
+                    float jitterS = TankSlapperRule.JitterS(frontRimSpeedAirMs, groundSpeed, tankSlapper.ToSettings());
+                    if (jitterS > controller.LandingJitterLeftS)     // never cut a longer shake short (the crash system's Slam)
+                    {
+                        controller.ApplyLanding(jitterS, 0f);
+                        lastTankSlapperS = jitterS;
+                    }
+                }
             }
+            // The front wheel's own speed is taken while it is in the air: on the touchdown step the road has already begun to spin it up.
+            if (!t.FrontGrounded && controller.FrontWheel != null)
+                frontRimSpeedAirMs = Mathf.Abs(controller.FrontWheel.rpm) * Units.RpmToRadS * Mathf.Max(0.05f, balanceModel.Spec.wheelRadiusM);
 
             // ---- assist: input shaping for the controller's next step (only with the front up and the rear down) ----
             lastAssist = new WheelieAssistModel.Output { RearBrake = 0f, ThrottleScale = 1f };
             if (assistEnabled && !crashed && !t.FrontGrounded && t.RearGrounded)
             {
-                lastAssist = assistModel.Shape(t.PitchDeg, balanceDeg, true);
+                lastAssist = assistModel.Shape(t.PitchDeg, t.PitchRateDegS, balanceDeg, input.Throttle, true);
                 if (lastAssist.Active) controller.ApplyAssistInput(lastAssist.RearBrake, lastAssist.ThrottleScale);
             }
 
@@ -364,7 +417,9 @@ namespace NoHesi
             }
 
             // ---- publish for the HUD / telemetry consumers ----
-            controller.SetWheelieInfo(balanceDeg, marginDeg, tracker.IsActive || tracker.FrontUp);
+            // WheelieActive is the counted wheelie (money: the near-miss wheelie bonus, crash records). A front wheel that is
+            // merely unloaded is Telemetry.FrontGrounded == false, which is what the HUD gauge fades in on.
+            controller.SetWheelieInfo(balanceDeg, marginDeg, tracker.IsActive);
         }
 
         void RaiseLoopOut(in MotorcycleTelemetry t)
@@ -374,13 +429,13 @@ namespace NoHesi
             var info = new CrashInfo
             {
                 Cause = CrashCause.LoopOut,
-                SpeedMs = t.SpeedMs,
+                SpeedMs = groundSpeed,
                 ImpulseNs = 0f,
                 ImpactAngleDeg = 0f,
                 LeanDeg = t.LeanDeg,
                 PitchDeg = t.PitchDeg,
                 WasWheelie = true,
-                Severity = Mathf.Clamp01(0.5f + Mathf.Abs(t.SpeedMs) / 40f),
+                Severity = Mathf.Clamp01(0.5f + groundSpeed / 40f),
                 ObjectTag = LoopOutTag,
             };
             raisingCrash = true;

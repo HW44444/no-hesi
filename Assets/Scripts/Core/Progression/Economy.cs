@@ -145,7 +145,7 @@ namespace NoHesi.Core
         /// </summary>
         public long Reward(in WheelieResult w)
         {
-            if (w.LoopedOut) return 0;
+            if (w.LoopedOut || w.Crashed) return 0;   // looped out, or ended by a crash before it was ever landed
             float avgAngle = w.AverageAngleDeg > 0f ? w.AverageAngleDeg : w.MaxAngleDeg * s.WheelieAverageFromMaxFraction;
             float balance = w.BalancePointDeg > 0f ? w.BalancePointDeg : s.WheelieDefaultBalancePointDeg;
             float speedFactor = w.AverageSpeedMs > 0f ? WheelieSpeedFactor(w.AverageSpeedMs) : 1f;

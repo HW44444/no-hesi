@@ -86,6 +86,8 @@ namespace NoHesi.Core
         public float AverageAngleDeg;          // mean pitch angle while the front wheel was up (θ_avg in design §7.9)
         public float AverageSpeedMs;           // mean ground speed during the wheelie (v_avg in design §7.9)
         public float BalancePointDeg;          // the bike's balance point at the time (θ_b in design §7.9)
+        // ---- Added by Wheelie ----
+        public bool Crashed;                   // ended by a crash that was not a loop-out (never landed): pays nothing
     }
 
     /// <summary>

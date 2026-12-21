@@ -510,7 +510,9 @@ namespace NoHesi.UI
         void UpdateWheelieGauge(in MotorcycleTelemetry tel, float dt)
         {
             if (gauge == null) return;
-            bool active = player != null && tel.WheelieActive && !tel.IsCrashed;
+            // Design §7.7: visible while the front wheel is off the ground (rear still down). WheelieActive is the counted
+            // wheelie (0.5 s up), so the gauge does not wait for it.
+            bool active = player != null && (tel.WheelieActive || (!tel.FrontGrounded && tel.RearGrounded)) && !tel.IsCrashed;
             gaugeAlpha = WheelieGaugeMath.StepVisibility(gaugeAlpha, active, dt, gaugeFadeInS, gaugeFadeOutS);
             gauge.style.opacity = gaugeAlpha;
             if (gaugeAlpha <= 0f) return;
@@ -799,6 +801,7 @@ namespace NoHesi.UI
         {
             if (!showRewardPopups) return;
             if (w.LoopedOut) toasts.Push("LOOP OUT", Time.unscaledTime, ToastKind.Warning);
+            else if (w.Crashed) return;     // ended by a crash: nothing was landed, nothing is paid
             else toasts.Push("WHEELIE", Time.unscaledTime, ToastKind.Wheelie, w.Reward);
         }
 

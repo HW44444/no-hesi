@@ -2,26 +2,34 @@ namespace NoHesi.Core
 {
     /// <summary>
     /// Pure state machine that turns per-step telemetry into wheelie events and a WheelieResult.
-    /// Idle → Lifting (front wheel airborne) → Active (airborne longer than StartAirborneS with pitch above
-    /// StartPitchDeg: Started) → ... (Updated each step) → Ended when the front has been back on the ground for
-    /// EndGroundedS (a shorter touch is a hop and the wheelie continues), or at once on a loop-out or a crash.
-    /// Short hops that never reach Active produce nothing. Distance and duration count from the moment the front
-    /// lifted; the landing is measured at the first grounded step.
+    /// Idle → Lifting (front wheel airborne) → Active (airborne for StartAirborneS in total with pitch above
+    /// StartPitchDeg: Started, design §7.9) → ... (Updated each step) → Ended when the front has been back on the
+    /// ground for EndGroundedS (a shorter touch is a hop and the lift or the wheelie continues), or at once on a
+    /// loop-out or a crash. Lifts that never reach Active produce nothing, except a loop-out: going over backwards is a
+    /// wheelie however short it was, so it ends as a counted, looped-out one (Ended without a Started). Distance and
+    /// duration count from the moment the front lifted; the landing is measured at touchdown.
+    ///
+    /// Landing quality maps the design's §7.6 pitch-rate bands onto 0..1: 1 at no rate, CleanLandingQuality (0.75) at
+    /// LandingCleanRateDegS (60°/s), SlamLandingQuality (0.25) at LandingSlamRateDegS (140°/s) and on down to 0, so
+    /// 'quality ≤ 0.25' in the scorer and the economy is exactly the design's Slam (> 140°/s).
     /// </summary>
     public sealed class WheelieTracker
     {
         public struct Settings
         {
-            /// <summary>The front must be airborne this long (s) before a wheelie counts.</summary>
+            /// <summary>The front must be airborne this long (s) before a wheelie counts (design §7.9: 0.5).</summary>
             public float StartAirborneS;
             /// <summary>...and the pitch must exceed this (deg) at that moment.</summary>
             public float StartPitchDeg;
-            /// <summary>The front must be back on the ground this long (s) for the wheelie to end.</summary>
+            /// <summary>The front must be back on the ground this long (s) for the wheelie (or a lift that has not counted
+            /// yet) to end; a shorter touch is a hop.</summary>
             public float EndGroundedS;
             /// <summary>Balance error is only averaged while pitch exceeds this (deg).</summary>
             public float BalanceErrorMinPitchDeg;
-            /// <summary>Nose-down rate at touchdown (deg/s) at which the landing quality reaches zero.</summary>
-            public float LandingRateScaleDegS;
+            /// <summary>Nose-down rate at touchdown (deg/s) up to which the landing is Clean (design §7.6: 60).</summary>
+            public float LandingCleanRateDegS;
+            /// <summary>Nose-down rate at touchdown (deg/s) above which the landing is a Slam (design §7.6: 140).</summary>
+            public float LandingSlamRateDegS;
             /// <summary>Speed lost at touchdown (m/s) at which the speed term of the landing quality bottoms out.</summary>
             public float LandingSpeedDeltaScaleMs;
             /// <summary>How much of the landing quality the speed loss can remove (0..1).</summary>
@@ -29,11 +37,12 @@ namespace NoHesi.Core
 
             public static Settings Default => new Settings
             {
-                StartAirborneS = 0.15f,
+                StartAirborneS = 0.5f,
                 StartPitchDeg = 8f,
                 EndGroundedS = 0.1f,
                 BalanceErrorMinPitchDeg = 15f,
-                LandingRateScaleDegS = 60f,
+                LandingCleanRateDegS = 60f,
+                LandingSlamRateDegS = 140f,
                 LandingSpeedDeltaScaleMs = 5f,
                 LandingSpeedDeltaWeight = 0.5f,
             };
@@ -50,6 +59,12 @@ namespace NoHesi.Core
             public bool LoopOut;              // the loop-out detector fired this step
             public bool Crashed;              // any other crash
         }
+
+        /// <summary>Landing quality at the Clean / Hard boundary (LandingCleanRateDegS).</summary>
+        public const float CleanLandingQuality = 0.75f;
+        /// <summary>Landing quality at the Hard / Slam boundary (LandingSlamRateDegS). Equals the scorer's and the economy's
+        /// slam threshold, so a landing pays half exactly when it is a design Slam.</summary>
+        public const float SlamLandingQuality = 0.25f;
 
         public enum Event { None, Started, Updated, Ended }
         public enum Phase { Idle, Lifting, Active }
@@ -75,7 +90,7 @@ namespace NoHesi.Core
         float durationS, sumPitch, sumSpeed, sumBalance, sumErr, errTime, maxAngle;
         bool wasGrounded;
         bool touchedDown;
-        float touchdownRate, touchdownSpeed, minSpeedSinceTouchdown;
+        float touchdownRate, touchdownSpeed, minSpeedSinceTouchdown, lastAirRate;
         float touchdownDistance, touchdownDuration;
         WheelieResult lastResult;
         bool hasResult;
@@ -90,7 +105,8 @@ namespace NoHesi.Core
         public bool FrontUp => phase != Phase.Idle && !wasGrounded;
         /// <summary>True for exactly the step in which the front wheel first regained contact during an active wheelie.</summary>
         public bool TouchedDownThisStep { get; private set; }
-        /// <summary>Pitch rate (deg/s, + nose up) at the last touchdown.</summary>
+        /// <summary>Pitch rate (deg/s, + nose up) at the last touchdown: the more nose-down of the last airborne step and the
+        /// first grounded one (the contact has already slowed the rotation by the time it is reported).</summary>
         public float TouchdownPitchRateDegS => touchdownRate;
         public WheelieResult LastResult => lastResult;
         public bool HasResult => hasResult;
@@ -140,7 +156,7 @@ namespace NoHesi.Core
             durationS = sumPitch = sumSpeed = sumBalance = sumErr = errTime = maxAngle = 0f;
             wasGrounded = true;
             touchedDown = false;
-            touchdownRate = touchdownSpeed = minSpeedSinceTouchdown = 0f;
+            touchdownRate = touchdownSpeed = minSpeedSinceTouchdown = lastAirRate = 0f;
             touchdownDistance = touchdownDuration = 0f;
         }
 
@@ -153,7 +169,7 @@ namespace NoHesi.Core
             switch (phase)
             {
                 case Phase.Idle:
-                    if (i.FrontGrounded || i.Crashed) return Event.None;
+                    if (i.FrontGrounded || i.Crashed || i.LoopOut) return Event.None;
                     ClearAccumulators();
                     liftDistance = i.DistanceM;
                     wasGrounded = false;
@@ -162,8 +178,24 @@ namespace NoHesi.Core
                     return Event.None;
 
                 case Phase.Lifting:
-                    if (i.Crashed || i.LoopOut) { phase = Phase.Idle; return Event.None; }   // a crash before the wheelie counted
-                    if (i.FrontGrounded) { phase = Phase.Idle; return Event.None; }          // short hop: not a wheelie
+                    if (i.LoopOut)
+                    {
+                        // Going over backwards before the lift had counted: still a wheelie, and a looped-out one.
+                        Accumulate(i, dt);
+                        count++;
+                        Finalize(i, true, true);
+                        return Event.Ended;
+                    }
+                    if (i.Crashed) { phase = Phase.Idle; return Event.None; }                // any other crash before the wheelie counted
+                    if (i.FrontGrounded)
+                    {
+                        // A touch shorter than EndGroundedS is a hop (the unloaded front skips as it comes up); a longer one ends the lift.
+                        wasGrounded = true;
+                        groundedS += dt;
+                        if (groundedS >= cfg.EndGroundedS) phase = Phase.Idle;
+                        return Event.None;
+                    }
+                    if (wasGrounded) { wasGrounded = false; groundedS = 0f; }
                     Accumulate(i, dt);
                     if (airborneS >= cfg.StartAirborneS && i.PitchDeg > cfg.StartPitchDeg)
                     {
@@ -187,7 +219,7 @@ namespace NoHesi.Core
                             // Touchdown: freeze the scoring numbers here; the grounded timer confirms the end.
                             touchedDown = true;
                             TouchedDownThisStep = true;
-                            touchdownRate = i.PitchRateDegS;
+                            touchdownRate = MathUtil.Min(lastAirRate, i.PitchRateDegS);
                             touchdownSpeed = i.SpeedMs;
                             minSpeedSinceTouchdown = i.SpeedMs;
                             touchdownDistance = i.DistanceM - liftDistance;
@@ -217,6 +249,7 @@ namespace NoHesi.Core
             sumPitch += i.PitchDeg * dt;
             sumSpeed += i.SpeedMs * dt;
             sumBalance += i.BalanceAngleDeg * dt;
+            lastAirRate = i.PitchRateDegS;
             if (i.PitchDeg > maxAngle) maxAngle = i.PitchDeg;
             if (i.PitchDeg > cfg.BalanceErrorMinPitchDeg)
             {
@@ -225,9 +258,22 @@ namespace NoHesi.Core
             }
         }
 
+        /// <summary>The pitch-rate part of the landing quality: 1 at rest, CleanLandingQuality at the clean rate,
+        /// SlamLandingQuality at the slam rate, and on down the same slope to 0.</summary>
+        public float LandingRateQuality(float landingRateNoseDownDegS)
+        {
+            float rate = MathUtil.Max(0f, landingRateNoseDownDegS);
+            float clean = MathUtil.Max(1f, cfg.LandingCleanRateDegS);
+            float slam = MathUtil.Max(clean + 1f, cfg.LandingSlamRateDegS);
+            if (rate <= clean) return 1f - (1f - CleanLandingQuality) * rate / clean;
+            return MathUtil.Clamp01(CleanLandingQuality - (CleanLandingQuality - SlamLandingQuality) * (rate - clean) / (slam - clean));
+        }
+
+        /// <summary>Landing quality 0..1 from the nose-down rate at touchdown (deg/s) and the speed lost in the confirmation
+        /// window (m/s, the stand-in for the fork bottoming).</summary>
         public float LandingQuality(float landingRateNoseDownDegS, float speedDeltaMs)
         {
-            float rateTerm = MathUtil.Clamp01(1f - MathUtil.Max(0f, landingRateNoseDownDegS) / MathUtil.Max(1f, cfg.LandingRateScaleDegS));
+            float rateTerm = LandingRateQuality(landingRateNoseDownDegS);
             float speedTerm = 1f - MathUtil.Clamp01(cfg.LandingSpeedDeltaWeight) * MathUtil.Clamp01(MathUtil.Max(0f, speedDeltaMs) / MathUtil.Max(0.01f, cfg.LandingSpeedDeltaScaleMs));
             return MathUtil.Clamp01(rateTerm * speedTerm);
         }
@@ -249,6 +295,7 @@ namespace NoHesi.Core
             else r.BalancePointDeg = i.BalanceAngleDeg;
             r.AverageBalanceErrorDeg = errTime > 1e-6f ? sumErr / errTime : 0f;
             r.LoopedOut = loopedOut;
+            r.Crashed = crashed && !loopedOut;
             if (landed)
             {
                 r.LandingPitchRateDegS = MathUtil.Max(0f, -touchdownRate);
