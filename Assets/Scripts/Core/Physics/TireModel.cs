@@ -10,9 +10,9 @@ namespace NoHesi.Core
         public float Stiffness;
 
         /// <summary>
-        /// Friction coefficient at a slip magnitude, the way Unity's WheelFrictionCurve shapes it: a smooth rise from the
-        /// origin to the extremum, a smooth fall to the asymptote, flat beyond (× stiffness). Used by the Core simulators
-        /// and tests that need a tyre force without a WheelCollider.
+        /// Friction coefficient at a slip magnitude, approximating the shape of Unity's WheelFrictionCurve: a smooth rise
+        /// from the origin to the extremum, a smooth fall to the asymptote, flat beyond (× stiffness). For the Core
+        /// simulators and tests that need a tyre force without a WheelCollider; the game's forces are the WheelCollider's.
         /// </summary>
         public float Evaluate(float slip)
         {

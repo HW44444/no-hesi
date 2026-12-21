@@ -195,6 +195,22 @@ namespace NoHesi.Tests.Physics
         }
 
         [Test]
+        public void WalkingMode_IsTheRidersBalance_NotAMagicHand_ADeepLeanAtAStopStillGoesOver()
+        {
+            var spec = Spec();
+            var sim = Sim(spec, out var model);
+            float saveable = MathUtil.Asin(model.Config.LowSpeedTorqueLimit) * MathUtil.Rad2Deg;      // about 37 degrees
+            sim.Reset(0f, saveable - 8f);
+            Assert.AreEqual(0f, sim.Run(0f, 5f), 0.5f, "a moderate lean at a stop is caught");
+            sim.Reset(0f, saveable + 8f);
+            Assert.Greater(sim.Run(0f, 5f), 60f, "past what the rider can hold, the stopped bike falls even in walking mode");
+            var o = model.Step(new LeanModel.Input { SpeedMs = 0f, LeanDeg = 60f, GripMultiplier = 1f, Grounded = true, Dt = 0.01f });
+            Assert.AreEqual(-model.Config.LowSpeedTorqueLimit * model.Mgh, o.RollTorqueNm, 1e-2f, "torque saturates at the low-speed limit at standstill");
+            o = model.Step(new LeanModel.Input { SpeedMs = 30f, LeanDeg = 60f, LeanRateDegS = 200f, GripMultiplier = 1f, Grounded = true, Dt = 0.01f });
+            Assert.AreEqual(-model.Config.TorqueLimit * model.Mgh, o.RollTorqueNm, 1e-2f, "and at the design's 2.2 m·g·h at speed");
+        }
+
+        [Test]
         public void ExpertMode_LowSpeed_DivergesWithoutInput()
         {
             var spec = Spec();

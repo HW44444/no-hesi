@@ -3,7 +3,7 @@ namespace NoHesi.Core
     /// <summary>
     /// Gamepad rumble intensity from telemetry (design §3.2): a low-frequency motor driven by engine load (rpm fraction ×
     /// throttle) and the road (suspension compression changes), a high-frequency motor driven by tyre slip, plus short
-    /// pulses for near misses and police threat. Everything is scaled by the player's intensity slider. The Runtime
+    /// pulses for gear changes, near misses and police threat. Everything is scaled by the player's intensity slider. The Runtime
     /// RumbleDriver samples this every frame and hands the two motor values to whatever input backend can vibrate.
     /// </summary>
     public sealed class RumbleModel
@@ -22,6 +22,8 @@ namespace NoHesi.Core
             /// <summary>Pulse amplitude and duration (s) for a near miss and for a police threat above ThreatPulseLevel.</summary>
             public float NearMissPulse, NearMissPulseS;
             public float ThreatPulse, ThreatPulseS, ThreatPulseLevel;
+            /// <summary>Pulse amplitude and duration (s) of a gear change (design §3.2: a short pulse on gear change).</summary>
+            public float ShiftPulse, ShiftPulseS;
             /// <summary>Exponential smoothing rate (1/s) of the continuous terms.</summary>
             public float Smoothing;
 
@@ -35,6 +37,7 @@ namespace NoHesi.Core
                 BumpGain = 0.25f,
                 NearMissPulse = 0.6f, NearMissPulseS = 0.12f,
                 ThreatPulse = 0.5f, ThreatPulseS = 0.25f, ThreatPulseLevel = 0.7f,
+                ShiftPulse = 0.3f, ShiftPulseS = 0.06f,
                 Smoothing = 14f,
             };
         }
@@ -47,6 +50,7 @@ namespace NoHesi.Core
             public float SuspensionFront01, SuspensionRear01;
             public float Threat01;
             public bool NearMiss;            // a near miss happened since the last step
+            public bool GearChanged;         // the gearbox changed gear since the last step
             public bool Crashed;
         }
 
@@ -110,7 +114,8 @@ namespace NoHesi.Core
             lowSmoothed += (lowTarget - lowSmoothed) * k;
             highSmoothed += (highTarget - highSmoothed) * k;
 
-            // Pulses: a near miss always fires; the threat pulse fires once when the threat crosses its level.
+            // Pulses: a gear change and a near miss always fire; the threat pulse fires once when the threat crosses its level.
+            if (i.GearChanged && !i.Crashed) StartPulse(Config.ShiftPulse, Config.ShiftPulseS);
             if (i.NearMiss) StartPulse(Config.NearMissPulse, Config.NearMissPulseS);
             if (i.Threat01 >= Config.ThreatPulseLevel) { if (threatArmed) { StartPulse(Config.ThreatPulse, Config.ThreatPulseS); threatArmed = false; } }
             else threatArmed = true;
@@ -128,6 +133,7 @@ namespace NoHesi.Core
 
         void StartPulse(float amplitude, float seconds)
         {
+            if (amplitude <= 0f || seconds <= 0f) return;
             if (amplitude > pulseAmplitude || pulseTimer <= 0f) pulseAmplitude = amplitude;
             pulseTimer = MathUtil.Max(pulseTimer, seconds);
         }

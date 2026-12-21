@@ -124,7 +124,8 @@ namespace NoHesi.Core.Scenes
             }
         }
 
-        float BalanceSteer(in ScenarioTelemetry s) => MathUtil.Clamp(t.BalanceSteerAngleGain * s.LeanDeg + t.BalanceSteerRateGain * s.LeanRateDegS, -1f, 1f);
+        // Faded out above walking pace (LeanModel.BalanceSteer): at speed steering into the lean is a lean command, not a correction.
+        float BalanceSteer(in ScenarioTelemetry s) => LeanModel.BalanceSteer(s.LeanDeg, s.LeanRateDegS, s.SpeedMs, t.BalanceSteerAngleGain, t.BalanceSteerRateGain);
         float HoldSpeed(float targetMs, float speedMs) => MathUtil.Clamp01(t.HoldSpeedBias + t.HoldSpeedGain * (targetMs - speedMs));
 
         void NextPhase() { phase++; phaseTime = 0f; }

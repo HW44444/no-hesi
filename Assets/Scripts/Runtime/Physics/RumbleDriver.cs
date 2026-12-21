@@ -5,11 +5,12 @@ namespace NoHesi
 {
     /// <summary>
     /// Gamepad rumble (design §3.2): feeds the Core RumbleModel with the bike's telemetry (engine load, tyre slip,
-    /// suspension bumps), near-miss events and the police threat, behind an intensity slider, and publishes the two
-    /// motor values. The legacy Input Manager this project is built against has no vibration API and the Input System
-    /// package is not available to the compile check, so the driver stops at the published values: an input backend
-    /// that can vibrate reads LowMotor / HighMotor (or the static CurrentLow / CurrentHigh) every frame and sets the
-    /// pad's motors; without one the values are still visible for debugging and tests.
+    /// suspension bumps, gear changes), near-miss events and the police threat, behind an intensity slider, and
+    /// publishes the two motor values. The legacy Input Manager this project is built against has no vibration API
+    /// and the Input System package is not available to the compile check, so the driver stops at the published
+    /// values: an input backend that can vibrate resolves the driver (GameServices.Get&lt;RumbleDriver&gt;()), reads
+    /// LowMotor / HighMotor every frame and sets the pad's motors; without one the values are still visible for
+    /// debugging and tests.
     /// </summary>
     [DefaultExecutionOrder(90)]
     [DisallowMultipleComponent]
@@ -25,6 +26,8 @@ namespace NoHesi
         readonly RumbleModel model = new RumbleModel();
         MotorcycleController controller;
         bool nearMissPending;
+        int lastGear = NoGear;
+        const int NoGear = int.MinValue;
         float threat;
         RumbleModel.Output output;
 
@@ -32,9 +35,6 @@ namespace NoHesi
         public float LowMotor => output.Low;
         /// <summary>High-frequency (right) motor 0..1 for the current frame.</summary>
         public float HighMotor => output.High;
-        /// <summary>Static mirrors for an input backend that cannot find the driver.</summary>
-        public static float CurrentLow { get; private set; }
-        public static float CurrentHigh { get; private set; }
         public RumbleModel Model => model;
 
         void Awake()
@@ -57,7 +57,6 @@ namespace NoHesi
             RunEvents.PoliceThreatChanged -= OnThreat;
             RunEvents.RunStarted -= OnRunStarted;
             output = default;
-            CurrentLow = CurrentHigh = 0f;
         }
 
         void OnDestroy()
@@ -67,7 +66,7 @@ namespace NoHesi
 
         void OnNearMiss(NearMissInfo info) => nearMissPending = true;
         void OnThreat(float t) => threat = Mathf.Clamp01(t);
-        void OnRunStarted() { model.Reset(); nearMissPending = false; threat = 0f; }
+        void OnRunStarted() { model.Reset(); nearMissPending = false; threat = 0f; lastGear = NoGear; }
 
         void Update()
         {
@@ -82,6 +81,8 @@ namespace NoHesi
             var run = GameServices.Run;
             if (run != null) threat = Mathf.Clamp01(run.PoliceThreat);
             model.Config = tuning.ToSettings();
+            bool gearChanged = lastGear != NoGear && t.Gear != lastGear;
+            lastGear = t.Gear;
             output = model.Step(new RumbleModel.Input
             {
                 RpmFraction = t.Rpm / redline,
@@ -92,11 +93,10 @@ namespace NoHesi
                 SuspensionRear01 = t.SuspensionRear01,
                 Threat01 = threat,
                 NearMiss = nearMissPending,
+                GearChanged = gearChanged,
                 Crashed = silentWhenCrashed && t.IsCrashed,
             }, intensity, Time.deltaTime);
             nearMissPending = false;
-            CurrentLow = output.Low;
-            CurrentHigh = output.High;
         }
     }
 
@@ -115,6 +115,8 @@ namespace NoHesi
         [Tooltip("Police-threat pulse amplitude (fires once when the threat crosses threatPulseLevel).")] [Range(0f, 1f)] public float threatPulse = RumbleModel.Settings.Default.ThreatPulse;
         [Tooltip("Police-threat pulse duration (s).")] public float threatPulseS = RumbleModel.Settings.Default.ThreatPulseS;
         [Tooltip("Threat level that triggers the pulse (design: 0.7).")] [Range(0f, 1f)] public float threatPulseLevel = RumbleModel.Settings.Default.ThreatPulseLevel;
+        [Tooltip("Gear-change pulse amplitude (a short kick on both motors; 0 = none).")] [Range(0f, 1f)] public float shiftPulse = RumbleModel.Settings.Default.ShiftPulse;
+        [Tooltip("Gear-change pulse duration (s).")] public float shiftPulseS = RumbleModel.Settings.Default.ShiftPulseS;
         [Tooltip("Exponential smoothing rate (1/s) of the continuous terms.")] public float smoothing = RumbleModel.Settings.Default.Smoothing;
 
         public RumbleModel.Settings ToSettings() => new RumbleModel.Settings
@@ -124,6 +126,7 @@ namespace NoHesi
             BumpGain = bumpGain,
             NearMissPulse = nearMissPulse, NearMissPulseS = nearMissPulseS,
             ThreatPulse = threatPulse, ThreatPulseS = threatPulseS, ThreatPulseLevel = threatPulseLevel,
+            ShiftPulse = shiftPulse, ShiftPulseS = shiftPulseS,
             Smoothing = smoothing,
         };
     }

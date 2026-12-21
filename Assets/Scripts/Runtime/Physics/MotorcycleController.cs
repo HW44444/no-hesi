@@ -44,6 +44,7 @@ namespace NoHesi
         [Header("Driveline")]
         [Tooltip("While the clutch is locked, give the rear wheel the engine's inertia (spec.engineInertia x overall ratio²) on top of its own, so wheelspin and lock-up build at the rate a real driveline allows instead of within one physics step. A matching torque turns that inertia at the bike's own acceleration, so straight-line performance is unchanged. Untick if a gear change visibly disturbs the rear wheel in your Unity version (WheelCollider.mass is changed at run time).")] public bool reflectEngineInertia = true;
         [Tooltip("Seconds of smoothing on the bike's acceleration used for that matching torque.")] public float drivelineAccelSmoothingS = 0.05f;
+        [Tooltip("Largest acceleration (m/s²) that matching torque follows; a collision spike is not riding.")] public float drivelineAccelLimit = 15f;
 
         [Header("Road and surface sampling")]
         [Tooltip("Physics steps between samples of the road under the bike (surface type, wetness, bridge flag). 1 = every step; 2 at 100 Hz is every 0.6 m at 108 km/h. One sample serves the tyres and the crosswind.")] [Range(1, 10)] public int roadSampleInterval = 2;
@@ -526,7 +527,8 @@ namespace NoHesi
             // force is spent on it while the tyre grips and the straight-line numbers stay those of the spec.
             SetReflectedInertia(reflectEngineInertia && !crashed && !settling ? engineModel.ReflectedInertiaKgM2 : 0f);
             float accelBlend = drivelineAccelSmoothingS > 1e-4f ? 1f - Mathf.Exp(-dt / drivelineAccelSmoothingS) : 1f;
-            drivelineAccel += (Mathf.Clamp(longAccel, -MaxDrivelineAccel, MaxDrivelineAccel) - drivelineAccel) * accelBlend;
+            float accelLimit = Mathf.Abs(drivelineAccelLimit);
+            drivelineAccel += (Mathf.Clamp(longAccel, -accelLimit, accelLimit) - drivelineAccel) * accelBlend;
             float inertiaTorque = appliedReflectedInertia * drivelineAccel / Mathf.Max(0.05f, spec.wheelRadiusM);
             if (!settling) rearWheel.motorTorque = driveTorque + inertiaTorque;      // the spin-up owns motorTorque for its few steps
 
@@ -684,9 +686,6 @@ namespace NoHesi
             landingJitterTimer -= dt;
             return landingJitterAmplitudeDeg * envelope * Mathf.Sin(landingJitterPhase);
         }
-
-        /// <summary>Largest acceleration (m/s²) the driveline feed-forward follows (a collision spike is not riding).</summary>
-        const float MaxDrivelineAccel = 15f;
 
         /// <summary>Adds the engine's reflected inertia to the rear wheel (WheelCollider.mass only sets the wheel's moment of
         /// inertia, I = ½·m·r²). The mass is only touched when the inertia changes: a gear change or the clutch locking.</summary>

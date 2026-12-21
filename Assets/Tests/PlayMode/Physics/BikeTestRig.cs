@@ -65,9 +65,11 @@ namespace NoHesi.Tests.PlayMode
             }
         }
 
-        /// <summary>Simple steer-into-the-fall balance controller for low-speed tests.</summary>
+        /// <summary>Steer-into-the-fall balance reflex for scripted riders (LeanModel.BalanceSteer): active at walking pace,
+        /// where the bars push the bike upright in expert mode, and faded out above it, where the same steer would be a lean
+        /// command (positive feedback) and the lean controller holds the bike upright with the bars centred.</summary>
         public static float BalanceSteer(MotorcycleTelemetry t, float angleGain = 0.08f, float rateGain = 0.02f)
-            => Mathf.Clamp(angleGain * t.LeanDeg + rateGain * t.LeanRateDegS, -1f, 1f);
+            => LeanModel.BalanceSteer(t.LeanDeg, t.LeanRateDegS, t.SpeedMs, angleGain, rateGain);
 
         /// <summary>Throttle to hold a target speed (proportional, biased to overcome drag).</summary>
         public static float HoldSpeedThrottle(float targetMs, float speedMs, float gain = 0.25f, float bias = 0.12f)
@@ -93,12 +95,15 @@ namespace NoHesi.Tests.PlayMode
             /// <summary>Grip of the surface itself (paint, metal plate, ice) relative to dry asphalt. The sample's
             /// GripMultiplier is this × the weather multiplier, the way the real SurfaceProvider builds it.</summary>
             public float SurfaceTypeGrip { get; set; } = 1f;
+            /// <summary>How wet the surface under the bike is relative to the weather (1 = open road, 0.35 = a tunnel deck).
+            /// The sample's wetness and the weather part of its grip are scaled with it, as SurfaceProvider does.</summary>
+            public float LocalWetnessScale { get; set; } = 1f;
 
             public SurfaceState SurfaceAt(Vector3 worldPosition) => new SurfaceState
             {
                 Type = Surface,
-                Wetness = Wetness,
-                GripMultiplier = GripMultiplier * SurfaceTypeGrip,
+                Wetness = Wetness * LocalWetnessScale,
+                GripMultiplier = Mathf.Lerp(1f, GripMultiplier, LocalWetnessScale) * SurfaceTypeGrip,
                 Roughness = 0.1f,
             };
 

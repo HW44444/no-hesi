@@ -83,5 +83,29 @@ namespace NoHesi.Tests.Physics
             Assert.AreEqual(0f, crashed.Low, 1e-4f); Assert.AreEqual(0f, crashed.High, 1e-4f);
             Assert.LessOrEqual(full.Low, 1f); Assert.LessOrEqual(full.High, 1f);
         }
+
+        [Test]
+        public void GearChange_GivesAShortPulse_SmallerThanANearMiss()
+        {
+            var m = new RumbleModel();
+            var baseline = Settle(m, Cruise());
+            var shift = Cruise(); shift.GearChanged = true;
+            var o = m.Step(in shift, 1f, Dt);
+            Assert.GreaterOrEqual(o.Low, m.Config.ShiftPulse - 1e-4f, "design §3.2: a short pulse on gear change");
+            Assert.GreaterOrEqual(o.High, m.Config.ShiftPulse - 1e-4f);
+            Assert.Less(m.Config.ShiftPulse, m.Config.NearMissPulse, "gentler than a near miss");
+            RumbleModel.Output after = default;
+            int steps = (int)(m.Config.ShiftPulseS / Dt) + 2;
+            var cruise = Cruise();
+            for (int n = 0; n < steps; n++) after = m.Step(in cruise, 1f, Dt);
+            Assert.AreEqual(baseline.Low, after.Low, 0.02f, "over within its few hundredths of a second");
+            var crashed = Cruise(); crashed.GearChanged = true; crashed.Crashed = true;
+            var silent = Settle(new RumbleModel(), crashed);
+            Assert.AreEqual(0f, silent.Low, 1e-4f, "no shift kicks from a crashed bike");
+            var cfg = m.Config; cfg.ShiftPulse = 0f; m.Config = cfg;
+            Settle(m, Cruise());
+            var none = m.Step(in shift, 1f, Dt);
+            Assert.AreEqual(baseline.Low, none.Low, 0.02f, "0 switches the pulse off");
+        }
     }
 }

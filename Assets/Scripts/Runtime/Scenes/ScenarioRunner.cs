@@ -215,6 +215,8 @@ namespace NoHesi.Scenes
             scripted.Next = RiderInput.None;
             if (crash != null) crash.ResetState();
             controller.ResetTo(startPos, startRot, Mathf.Max(0f, def.StartSpeedMs));
+            // The 0-100 and 100-0 figures of design §6.9 are those of warm tyres; a reset leaves them cold (85 % grip).
+            if (def.Kind == ScenarioKind.Acceleration0To100 || def.Kind == ScenarioKind.Braking100To0) controller.SetTyreWarmup(1f);
             if (wheelie != null) wheelie.ResetState();
             if (def.Wet) RegisterWet(); else RestoreWeather();
             PlaceWall(def);

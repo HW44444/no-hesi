@@ -5,8 +5,9 @@ namespace NoHesi.Core
     ///  * a target lean angle (kinematic: <c>tan(phi) = v² κ / g</c>, with the demanded curvature κ
     ///    derived from the steer input, a speed curve and a high-speed authority roll-off),
     ///  * a roll torque about the bike's longitudinal axis (cascaded angle→rate controller in units
-    ///    of m·g·h, with lean damping, a progressive self-righting term, and a low-speed instability
-    ///    that makes the bike fall unless the rider balances it with the bars),
+    ///    of m·g·h, with lean damping and a progressive self-righting term; at walking pace either the
+    ///    design's walking mode, which holds the bike up, or the expert mode, in which the controller
+    ///    fades out and the rider balances with the bars; and the rider's feet at a stop),
     ///  * the physical steer angle for the front wheel (direct steering at walking pace, blending to
     ///    the lean-following geometric angle <c>atan(wheelbase · κ_lean)</c> at speed, plus a short
     ///    countersteer transient of the opposite sign),
