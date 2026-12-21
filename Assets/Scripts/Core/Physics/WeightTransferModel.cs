@@ -5,7 +5,9 @@ namespace NoHesi.Core
     /// at mid-wheelbase: x right, y up, z forward. The rider offset supplied by the wheelie/crash
     /// systems (through MotorcycleController.ApplyRiderOffset) moves the combined centre of mass
     /// directly (1:1, metres). Loads are the quasi-static front/rear normal forces on flat ground
-    /// including longitudinal load transfer; they feed the tyre model and the telemetry predictions.
+    /// including longitudinal load transfer; the Core simulators use them (the Runtime controller takes
+    /// the real loads from the WheelColliders and uses this model for the centre of mass, the tuck and
+    /// the lift / stoppie thresholds).
     /// </summary>
     public sealed class WeightTransferModel
     {
@@ -17,7 +19,9 @@ namespace NoHesi.Core
             public float AutoTuckFullMs;
             /// <summary>How much of the rider-weight-back input counts as a tuck (0..1).</summary>
             public float WeightBackTuckFraction;
-            /// <summary>Fraction of the rider's lateral hang-off applied to the CoM when leaned (0.15 per design).</summary>
+            /// <summary>Lateral hang-off used when the caller supplies no lateral shift of its own (Input.UseLateralShift false):
+            /// CoM x = HangOffFraction · h · sin(lean), 0.15 per design. The Runtime controller always supplies the lean
+            /// model's shift, so there this value is not used.</summary>
             public float HangOffFraction;
 
             public static Settings Default => new Settings
@@ -33,17 +37,17 @@ namespace NoHesi.Core
         {
             /// <summary>Longitudinal acceleration of the bike, m/s², + forward.</summary>
             public float LongitudinalAccel;
-            /// <summary>Lateral acceleration, m/s², + right (informational; does not change the axle split).</summary>
-            public float LateralAccel;
             public float SpeedMs;
-            public float FrontBrake, RearBrake;
             /// <summary>Rider weight input -1 back .. +1 forward (drives aero tuck only; the CoM shift comes through RiderOffset).</summary>
             public float RiderWeight;
             /// <summary>Displacement of the combined CoM commanded by the rider position systems.</summary>
             public PhysicsVec3 RiderOffset;
-            /// <summary>Current lean angle (deg, + right) for the lateral hang-off term.</summary>
+            /// <summary>Current lean angle (deg, + right) for the model's own hang-off term (only when UseLateralShift is false).</summary>
             public float LeanDeg;
-            /// <summary>Lateral CoM shift from the lean model (m, + right); added to the hang-off term when non-zero.</summary>
+            /// <summary>True: the lateral CoM shift is LateralShiftM exactly (zero included), e.g. the lean model's hang-off.
+            /// False: the model's own HangOffFraction · h · sin(lean) is used.</summary>
+            public bool UseLateralShift;
+            /// <summary>Lateral CoM shift supplied by the caller (m, + right); see UseLateralShift.</summary>
             public float LateralShiftM;
         }
 
@@ -94,8 +98,8 @@ namespace NoHesi.Core
             cgRear = MathUtil.Clamp(cgRear, 0.05f * wb, 0.95f * wb);
             float h = MathUtil.Max(0.2f, spec.cgHeightM + i.RiderOffset.Y);
 
-            float hang = cfg.HangOffFraction * h * MathUtil.Sin(i.LeanDeg * MathUtil.Deg2Rad);
-            float x = i.RiderOffset.X + (MathUtil.Abs(i.LateralShiftM) > 1e-6f ? i.LateralShiftM : hang);
+            float hang = i.UseLateralShift ? i.LateralShiftM : cfg.HangOffFraction * h * MathUtil.Sin(i.LeanDeg * MathUtil.Deg2Rad);
+            float x = i.RiderOffset.X + hang;
 
             o.CenterOfMass = new PhysicsVec3(x, h, cgRear - 0.5f * wb);
             o.CgFromRearM = cgRear;

@@ -12,8 +12,8 @@ namespace NoHesi
     ///      (telemetry WheelieActive = a counted wheelie, not merely an unloaded front wheel);
     ///   3. detects loop-outs (LoopOutDetector: design §7.5 timed rule, hard angle, or the moment balance saying the rear
     ///      brake can no longer win) and raises RunEvents.Crashed(LoopOut) once;
-    ///   4. feeds the WheelieTracker with its own ground speed and distance (the controller's are measured along the
-    ///      pitched-up bike) and raises RunEvents.WheelieStarted / WheelieEnded with the WheelieScorer's money;
+    ///   4. feeds the WheelieTracker with the ground speed and distance of the centre of mass (taken from the Rigidbody,
+    ///      never along the pitched-up bike) and raises RunEvents.WheelieStarted / WheelieEnded with the WheelieScorer's money;
     ///   5. shapes the rider's input for the optional assist (design §7.8: rear brake added and throttle cut through
     ///      MotorcycleController.ApplyAssistInput, consumed by the controller's next step; no hidden torque);
     ///   6. shakes the bars when the wheelie lands on a front wheel that has stopped turning (design §7.4).
@@ -102,8 +102,8 @@ namespace NoHesi
         public float BalanceAngleDeg => balanceDeg;
         public float MarginDeg => marginDeg;
         public float LoopOutAngleDeg => loopOutDeg;
-        /// <summary>Speed over the ground (m/s): the horizontal speed of the centre of mass, whatever the pitch. Telemetry.SpeedMs
-        /// is measured along the bike and reads v·cos(pitch) in a wheelie.</summary>
+        /// <summary>Speed over the ground (m/s): the horizontal speed of the centre of mass, whatever the pitch (and whatever
+        /// axis the controller's speedometer uses). This is what the wheelie's distance and average speed are built from.</summary>
         public float GroundSpeedMs => groundSpeed;
         /// <summary>Seconds of steer shake the last touchdown on a stopped front wheel asked the controller for (0 = none).</summary>
         public float LastTankSlapperS => lastTankSlapperS;
@@ -287,8 +287,9 @@ namespace NoHesi
             bool crashed = controller.IsCrashed || externalCrash;
 
             // ---- ground speed and distance ----
-            // Telemetry.SpeedMs and DistanceM are measured along the bike's forward axis, so in a wheelie they read
-            // v·cos(pitch): 15–33 % short between 32° and the balance point, exactly where a wheelie is worth most.
+            // A wheelie is paid on distance over the ground, so both come straight from the horizontal velocity of the
+            // centre of mass. A speed measured along the pitched-up bike reads v·cos(pitch): 15–33 % short between 32° and
+            // the balance point, exactly where a wheelie is worth most.
             Vector3 velocity = controller.Velocity;
             groundSpeed = Mathf.Sqrt(velocity.x * velocity.x + velocity.z * velocity.z);
             groundDistance += groundSpeed * dt;
@@ -342,6 +343,7 @@ namespace NoHesi
             var ti = new WheelieTracker.Input
             {
                 FrontGrounded = t.FrontGrounded,
+                RearAirborne = !t.RearGrounded,
                 PitchDeg = t.PitchDeg,
                 PitchRateDegS = t.PitchRateDegS,
                 SpeedMs = groundSpeed,

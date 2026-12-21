@@ -62,6 +62,18 @@ namespace NoHesi.Tests.PlayMode
 
         static RiderInput LiftInput(MotorcycleTelemetry t) => new RiderInput { Throttle = 1f, RiderWeight = -1f, Steer = BikeTestRig.BalanceSteer(t) };
 
+        /// <summary>What a rider does to hold a wheelie: throttle toward the target with a little rate damping, and the rear
+        /// brake as soon as the nose is above the target or still coming up fast. Throttle alone cannot catch the stock bike:
+        /// it arrives at 15° rotating at 80–90°/s and engine braking does not stop that before the balance point (the same
+        /// script loops out in the Core model, see the EditMode WheelieScenarioModelTests, which use these gains).</summary>
+        RiderInput Hold(MotorcycleTelemetry tm, float targetDeg) => new RiderInput
+        {
+            Throttle = Mathf.Clamp01(0.5f + 0.06f * (targetDeg - tm.PitchDeg) - 0.008f * tm.PitchRateDegS),
+            RearBrake = Mathf.Clamp01(0.05f * (tm.PitchDeg - targetDeg) + 0.01f * tm.PitchRateDegS),
+            RiderWeight = -1f,
+            Steer = BikeTestRig.BalanceSteer(tm),
+        };
+
         // 8 ---------------------------------------------------------------------------------------
         [UnityTest]
         public IEnumerator Scenario8_WheelieInitiation_WeightBackFullThrottleLiftsPast15Degrees()
@@ -73,12 +85,13 @@ namespace NoHesi.Tests.PlayMode
             Assert.Greater(bike.Telemetry.SpeedMs, 6f);
 
             float liftTime = -1f, pastFifteen = -1f, maxPitch = 0f;
+            bool countedAtLift = true;
             yield return BikeTestRig.SimulateSeconds(2f, t =>
             {
                 var tm = bike.Telemetry;
                 input.Next = LiftInput(tm);
                 maxPitch = Mathf.Max(maxPitch, tm.PitchDeg);
-                if (liftTime < 0f && !tm.FrontGrounded && tm.RearGrounded) liftTime = t;
+                if (liftTime < 0f && !tm.FrontGrounded && tm.RearGrounded) { liftTime = t; countedAtLift = tm.WheelieActive || wheelie.WheelieActive; }
                 if (!tm.FrontGrounded && tm.PitchDeg > 15f) { pastFifteen = t; return false; }
                 return true;
             });
@@ -90,7 +103,9 @@ namespace NoHesi.Tests.PlayMode
             Assert.Greater(wheelie.BalanceAngleDeg, 25f);
             Assert.Less(wheelie.BalanceAngleDeg, 60f);
             Assert.AreEqual(wheelie.BalanceAngleDeg, bike.Telemetry.BalancePointDeg, 0.5f, "balance point published into telemetry");
-            Assert.IsTrue(bike.Telemetry.WheelieActive, "telemetry flags the wheelie");
+            Assert.IsFalse(countedAtLift, "an unloaded front wheel is not a wheelie yet: telemetry WheelieActive (the near-miss wheelie bonus) waits for the 0.5 s");
+            Assert.IsTrue(wheelie.FrontUp, "the wheelie system sees the front up");
+            Assert.AreEqual(wheelie.WheelieActive, wheelie.Progress.Counted);
             Assert.AreEqual(0, crashes.Count, "no crash during initiation");
         }
 
@@ -111,36 +126,38 @@ namespace NoHesi.Tests.PlayMode
             });
             Assert.IsTrue(lifted, "the wheelie must start first");
 
-            // Proportional throttle (plus a little rate damping) toward balance − 6°, rider kept back.
-            const float k = 0.06f, kd = 0.008f;
+            // Throttle and rear brake toward balance − 6°, rider kept back.
             float Target() => wheelie.BalanceAngleDeg - 6f;
-            RiderInput Hold(MotorcycleTelemetry tm) => new RiderInput
-            {
-                Throttle = Mathf.Clamp01(0.5f + k * (Target() - tm.PitchDeg) - kd * tm.PitchRateDegS),
-                RiderWeight = -1f,
-                Steer = BikeTestRig.BalanceSteer(tm),
-            };
 
             // Let the controller bring the pitch into the band (it has 2 s to do so).
             bool inBand = false;
             yield return BikeTestRig.SimulateSeconds(2f, t =>
             {
                 var tm = bike.Telemetry;
-                input.Next = Hold(tm);
+                input.Next = Hold(tm, Target());
                 if (Mathf.Abs(tm.PitchDeg - Target()) < 8f) { inBand = true; return false; }
                 return true;
             });
             Assert.IsTrue(inBand, "pitch should reach the target band; pitch " + bike.Telemetry.PitchDeg + " target " + Target());
 
             float minPitch = float.MaxValue, maxPitch = float.MinValue;
-            int groundedSteps = 0, steps = 0;
+            int groundedSteps = 0, steps = 0, speedSteps = 0, pitchedSteps = 0;
             yield return BikeTestRig.SimulateSeconds(3f, t =>
             {
                 var tm = bike.Telemetry;
-                input.Next = Hold(tm);
+                input.Next = Hold(tm, Target());
                 minPitch = Mathf.Min(minPitch, tm.PitchDeg);
                 maxPitch = Mathf.Max(maxPitch, tm.PitchDeg);
                 if (tm.FrontGrounded) groundedSteps++;
+                if (tm.PitchDeg > 20f)
+                {
+                    // The wheelie is scored on speed over the ground: the horizontal speed of the centre of mass, whatever the
+                    // pitch (a speed measured along the pitched-up bike would read v·cos θ, 6–25 % short here).
+                    pitchedSteps++;
+                    Vector3 v = bike.Velocity;
+                    float horizontal = Mathf.Sqrt(v.x * v.x + v.z * v.z);
+                    if (Mathf.Abs(wheelie.GroundSpeedMs - horizontal) < 0.3f && wheelie.GroundSpeedMs > tm.SpeedMs - 0.3f) speedSteps++;
+                }
                 steps++;
                 return true;
             });
@@ -151,7 +168,12 @@ namespace NoHesi.Tests.PlayMode
             Assert.GreaterOrEqual(minPitch, target - 12f, "pitch stays within −12° of the target " + target);
             Assert.AreEqual(0, crashes.Count, "no loop-out while holding");
             Assert.IsTrue(wheelie.WheelieActive);
+            Assert.IsTrue(bike.Telemetry.WheelieActive, "telemetry flags the counted wheelie");
             Assert.Greater(wheelie.Progress.DurationS, 3f);
+            Assert.Greater(pitchedSteps, 200, "the hold spends its time above 20°");
+            Assert.Greater(speedSteps, pitchedSteps * 9 / 10, "ground speed feeds the wheelie, and it is never shorter than the speed along the bike");
+            var progress = wheelie.Progress;
+            Assert.AreEqual(progress.AverageSpeedMs * progress.DurationS, progress.DistanceM, 0.05f * progress.DistanceM + 0.5f, "distance and average speed are both over the ground");
             Assert.Greater(wheelie.LiveRewardEstimate(), 0, "the live estimate prices the wheelie in progress");
         }
 
@@ -214,14 +236,19 @@ namespace NoHesi.Tests.PlayMode
             Assert.Greater(crashes[0].PitchDeg, wheelie.BalanceAngleDeg, "crash pitch is past the balance point");
             Assert.IsTrue(bike.IsCrashed, "the controller is told it crashed");
             Assert.IsTrue(wheelie.LoopOutRaised);
-            Assert.AreEqual(1, wheelie.Stats.LoopOuts);
-            if (results.Count > 0)
-            {
-                Assert.IsTrue(results[0].LoopedOut);
-                Assert.AreEqual(0, results[0].Reward, "a loop-out forfeits the money");
-            }
+            Assert.Greater(crashes[0].SpeedMs, 5f, "the crash carries the ground speed, not the speed along a bike standing on its tail");
+            Assert.AreEqual(1, results.Count, "the loop-out ends the wheelie: exactly one WheelieEnded");
+            Assert.AreEqual(1, started, "...paired with exactly one WheelieStarted");
+            Assert.IsTrue(results[0].LoopedOut);
+            Assert.IsFalse(results[0].Crashed);
+            Assert.AreEqual(0, results[0].Reward, "a loop-out forfeits the money");
+            Assert.IsTrue(wheelie.HasResult);
+            Assert.IsTrue(wheelie.LastResult.LoopedOut);
             yield return BikeTestRig.SimulateSeconds(1f, t => { input.Next = LiftInput(bike.Telemetry); return true; });
             Assert.AreEqual(1, crashes.Count, "no second crash event");
+            Assert.AreEqual(1, results.Count, "and no second WheelieEnded");
+            Assert.AreEqual(1, started);
+            Assert.IsFalse(bike.Telemetry.WheelieActive, "telemetry no longer flags a wheelie");
             Assert.AreEqual(0f, bike.Telemetry.ThrottleApplied, 1e-4f, "no drive after the loop-out");
         }
 
@@ -239,7 +266,7 @@ namespace NoHesi.Tests.PlayMode
             input.Next = new RiderInput { RiderWeight = -1f };
             yield return BikeTestRig.SimulateSeconds(0.1f);
             Assert.Less(wheelie.RiderWeightApplied, -0.3f, "the rider starts moving at once");
-            Assert.Greater(wheelie.RiderWeightApplied, -0.9f, "...but takes ~0.3 s to get all the way back");
+            Assert.Greater(wheelie.RiderWeightApplied, -0.9f, "...but takes 0.35 s (design §6.4) to cross the whole range, half of it to get back from neutral");
             yield return BikeTestRig.SimulateSeconds(0.4f);
             Assert.AreEqual(-1f, wheelie.RiderWeightApplied, 1e-3f);
             float expectedZ = -spec.riderWeightShiftM * Mathf.Max(0.1f, spec.wheelieEase);
@@ -255,7 +282,8 @@ namespace NoHesi.Tests.PlayMode
             input.Next = new RiderInput { RiderWeight = 1f };
             yield return BikeTestRig.SimulateSeconds(0.6f);
             Assert.AreEqual(1f, wheelie.RiderWeightApplied, 1e-3f);
-            Assert.AreEqual(-expectedZ, bike.RiderOffset.z, 1e-3f);
+            Assert.AreEqual(spec.riderWeightShiftForwardM * Mathf.Max(0.1f, spec.wheelieEase), bike.RiderOffset.z, 1e-3f, "the forward range is the spec's own (shorter) one");
+            Assert.Less(bike.RiderOffset.z, -expectedZ, "the rider reaches less far forward than back");
             Assert.AreEqual(0f, bike.RiderOffset.y, 1e-3f, "no tuck when forward");
         }
 
@@ -293,25 +321,27 @@ namespace NoHesi.Tests.PlayMode
                 return true;
             });
             Assert.IsTrue(lifted);
-            // Keep it up a little longer, then close the throttle and tap the rear brake to land.
+            // Keep it up a little longer (throttle and rear brake, as in scenario 9), then roll off and move forward to land.
             yield return BikeTestRig.SimulateSeconds(0.5f, t =>
             {
                 var tm = bike.Telemetry;
-                input.Next = new RiderInput { Throttle = Mathf.Clamp01(0.5f + 0.06f * (wheelie.BalanceAngleDeg - 8f - tm.PitchDeg)), RiderWeight = -1f, Steer = BikeTestRig.BalanceSteer(tm) };
+                input.Next = Hold(tm, wheelie.BalanceAngleDeg - 8f);
                 return true;
             });
-            Assert.GreaterOrEqual(started, 1, "WheelieStarted was raised");
+            Assert.AreEqual(0, crashes.Count, "the half-second hold does not loop out; pitch " + bike.Telemetry.PitchDeg);
+            Assert.AreEqual(1, started, "WheelieStarted was raised once the front had been up for 0.5 s");
             float endTime = -1f;
             yield return BikeTestRig.SimulateSeconds(4f, t =>
             {
                 var tm = bike.Telemetry;
-                input.Next = new RiderInput { Throttle = 0f, RearBrake = 0.6f, RiderWeight = 0.5f, Steer = BikeTestRig.BalanceSteer(tm) };
+                input.Next = new RiderInput { Throttle = 0.1f, RiderWeight = 0.5f, Steer = BikeTestRig.BalanceSteer(tm) };
                 if (results.Count > 0) { endTime = t; return false; }
                 return true;
             });
             Assert.Greater(endTime, 0f, "WheelieEnded must be raised once the front wheel has been down for 0.1 s");
             var r = results[0];
             Assert.IsFalse(r.LoopedOut);
+            Assert.IsFalse(r.Crashed);
             Assert.Greater(r.DistanceM, 3f, "distance travelled with the front up");
             Assert.Greater(r.DurationS, 0.5f);
             Assert.Greater(r.MaxAngleDeg, 15f);
@@ -320,13 +350,155 @@ namespace NoHesi.Tests.PlayMode
             Assert.GreaterOrEqual(r.LandingQuality, 0f);
             Assert.LessOrEqual(r.LandingQuality, 1f);
             Assert.Greater(r.Reward, 0, "a landed wheelie pays");
-            Assert.AreEqual(1, wheelie.Stats.Count);
-            Assert.AreEqual(r.Reward, wheelie.Stats.TotalReward);
-            Assert.AreEqual(r.DistanceM, wheelie.Stats.LongestDistanceM, 1e-4f);
+            Assert.AreEqual(wheelie.Scorer.Reward(r), r.Reward, "the event carries the scorer's money");
             Assert.IsTrue(wheelie.HasResult);
+            Assert.AreEqual(r.Reward, wheelie.LastResult.Reward);
+            Assert.AreEqual(r.DistanceM, wheelie.LastResult.DistanceM, 1e-4f);
             Assert.AreEqual(0, crashes.Count);
             yield return new WaitForFixedUpdate();      // SetWheelieInfo lands in the controller's next telemetry
             Assert.IsFalse(bike.Telemetry.WheelieActive, "telemetry no longer flags a wheelie");
+            yield return BikeTestRig.SimulateSeconds(0.5f, t => { input.Next = new RiderInput { Throttle = 0.1f, Steer = BikeTestRig.BalanceSteer(bike.Telemetry) }; return true; });
+            Assert.AreEqual(1, results.Count, "one wheelie, one WheelieEnded");
+            Assert.AreEqual(1, started);
+        }
+
+        [UnityTest]
+        public IEnumerator FrontBrakeInTheAir_StopsTheFrontWheel_AndTheLandingShakesTheBars()
+        {
+            // Design §7.4: the front brake does nothing in a wheelie except stop the front wheel; landing on it shakes the bars for 0.3 s.
+            Spawn(8f);
+            input.Next = new RiderInput { Throttle = 0.25f };
+            yield return BikeTestRig.SimulateSeconds(0.3f);
+            bool lifted = false;
+            yield return BikeTestRig.SimulateSeconds(3f, t =>
+            {
+                var tm = bike.Telemetry;
+                input.Next = LiftInput(tm);
+                if (!tm.FrontGrounded && tm.PitchDeg > 15f) { lifted = true; return false; }
+                return true;
+            });
+            Assert.IsTrue(lifted);
+            float rimSpeed = float.MaxValue;
+            yield return BikeTestRig.SimulateSeconds(1f, t =>
+            {
+                var tm = bike.Telemetry;
+                var hold = Hold(tm, wheelie.BalanceAngleDeg - 8f);
+                hold.FrontBrake = 1f;
+                input.Next = hold;
+                rimSpeed = Mathf.Abs(bike.FrontWheel.rpm) * Units.RpmToRadS * bike.Spec.wheelRadiusM;
+                return true;
+            });
+            Assert.AreEqual(0, crashes.Count, "the front brake does nothing to the wheelie itself; pitch " + bike.Telemetry.PitchDeg);
+            Assert.IsFalse(bike.Telemetry.FrontGrounded, "still up after a second on the front brake");
+            Assert.Less(rimSpeed, 0.3f * wheelie.GroundSpeedMs, "the front wheel has stopped in the air");
+            Assert.AreEqual(0f, wheelie.LastTankSlapperS, 1e-6f);
+            // Roll off and come down; the lever is released just before the wheel meets the road (it stays stopped in the air).
+            yield return BikeTestRig.SimulateSeconds(4f, t =>
+            {
+                var tm = bike.Telemetry;
+                input.Next = new RiderInput { Throttle = 0.1f, RiderWeight = 0.5f, FrontBrake = tm.PitchDeg > 8f ? 1f : 0f, Steer = BikeTestRig.BalanceSteer(tm) };
+                return results.Count == 0;
+            });
+            Assert.AreEqual(1, results.Count, "the wheelie landed");
+            Assert.AreEqual(wheelie.tankSlapper.jitterS, wheelie.LastTankSlapperS, 1e-4f, "landing on the stopped wheel asked for the 0.3 s shake");
+            Assert.Greater(wheelie.LastTankSlapperS, 0.25f);
+        }
+
+        [UnityTest]
+        public IEnumerator CrashDuringAWheelie_EndsItUnpaid()
+        {
+            // Any crash that is not a loop-out: the wheelie was never landed, so it pays nothing (it used to be priced as a slam: half).
+            Spawn(8f);
+            input.Next = new RiderInput { Throttle = 0.25f };
+            yield return BikeTestRig.SimulateSeconds(0.3f);
+            bool lifted = false;
+            yield return BikeTestRig.SimulateSeconds(3f, t =>
+            {
+                var tm = bike.Telemetry;
+                input.Next = LiftInput(tm);
+                if (!tm.FrontGrounded && tm.PitchDeg > 15f) { lifted = true; return false; }
+                return true;
+            });
+            Assert.IsTrue(lifted);
+            yield return BikeTestRig.SimulateSeconds(1f, t => { input.Next = Hold(bike.Telemetry, wheelie.BalanceAngleDeg - 8f); return true; });
+            Assert.IsTrue(wheelie.WheelieActive, "a counted wheelie is in progress; pitch " + bike.Telemetry.PitchDeg);
+            Assert.AreEqual(0, results.Count);
+            RunEvents.RaiseCrashed(new CrashInfo { Cause = CrashCause.Collision, SpeedMs = bike.Telemetry.SpeedMs, WasWheelie = true, Severity = 0.5f });
+            yield return new WaitForFixedUpdate();
+            yield return new WaitForFixedUpdate();
+            Assert.AreEqual(1, results.Count, "the crash ends the wheelie");
+            Assert.IsTrue(results[0].Crashed);
+            Assert.IsFalse(results[0].LoopedOut);
+            Assert.Greater(results[0].DistanceM, 5f);
+            Assert.AreEqual(0, results[0].Reward, "a wheelie that ended in a crash pays nothing");
+            Assert.IsFalse(wheelie.LoopOutRaised);
+            Assert.IsFalse(wheelie.WheelieActive);
+            Assert.AreEqual(1, started);
+        }
+
+        [UnityTest]
+        public IEnumerator LoopOutCalledBySomeoneElse_EndsTheWheelieAsALoopOut()
+        {
+            // The crash system has its own pitch rule; when it calls the loop-out first the wheelie must still end as one
+            // (forfeited, counted in the summary, LOOP OUT on the HUD), not as a half-paid 'slam'.
+            Spawn(8f);
+            wheelie.balance.loopOutHardAngleDeg = 89f;      // this system would only call it at the very end...
+            wheelie.balance.loopOutOffsetDeg = 80f;
+            wheelie.balance.loopOutWhenBrakeCannotRecover = false;
+            input.Next = new RiderInput { Throttle = 0.25f };
+            yield return BikeTestRig.SimulateSeconds(0.3f);
+            bool pastSixty = false;
+            yield return BikeTestRig.SimulateSeconds(5f, t =>
+            {
+                var tm = bike.Telemetry;
+                input.Next = LiftInput(tm);
+                if (tm.PitchDeg > 60f) { pastSixty = true; return false; }
+                return true;
+            });
+            Assert.IsTrue(pastSixty, "held throttle takes the bike past 60°");
+            Assert.AreEqual(0, crashes.Count, "nothing called yet");
+            RunEvents.RaiseCrashed(new CrashInfo { Cause = CrashCause.LoopOut, SpeedMs = bike.Telemetry.SpeedMs, WasWheelie = true, Severity = 0.8f });
+            yield return new WaitForFixedUpdate();
+            yield return new WaitForFixedUpdate();
+            Assert.AreEqual(1, crashes.Count, "the wheelie system does not raise a second loop-out");
+            Assert.IsTrue(wheelie.LoopOutRaised, "it adopts the external one");
+            Assert.AreEqual(1, results.Count);
+            Assert.IsTrue(results[0].LoopedOut, "ended as a loop-out");
+            Assert.IsFalse(results[0].Crashed);
+            Assert.AreEqual(0, results[0].Reward);
+            Assert.AreEqual(1, started, "Started and Ended stay paired");
+        }
+
+        [UnityTest]
+        public IEnumerator RequireRearGrounded_APitchedUpJumpIsNotRememberedForTheLanding()
+        {
+            // With the option on, a loop-out angle reached while the rear wheel is in the air must not be latched and fired at
+            // touchdown once the bike has levelled out. Dropped from about a metre, nose 80° up, rotating nose-down at 160°/s.
+            var spec = new BikeSpec();
+            Spawn(0f, spec);
+            wheelie.requireRearGroundedForLoopOut = true;
+            var rot = Quaternion.Euler(-80f, 0f, 0f);
+            bike.ResetTo(new Vector3(0f, 1.65f, 0f), rot, 0f);
+            bike.Body.AddForce(Vector3.forward * 10f, ForceMode.VelocityChange);
+            bike.Body.angularVelocity = Vector3.right * (160f * Mathf.Deg2Rad);     // nose-down (telemetry sign: negative pitch rate)
+            input.Next = RiderInput.None;
+            bool sawAirbornePastHardAngle = false, touchedDown = false;
+            float touchdownPitch = 999f, afterTouchdown = 0f;
+            yield return BikeTestRig.SimulateSeconds(2f, t =>
+            {
+                var tm = bike.Telemetry;
+                if (!touchedDown && !tm.RearGrounded && tm.PitchDeg > wheelie.balance.loopOutHardAngleDeg) sawAirbornePastHardAngle = true;
+                if (!touchedDown && tm.RearGrounded) { touchedDown = true; touchdownPitch = tm.PitchDeg; }
+                if (!touchedDown) Assert.IsFalse(wheelie.LoopOut.LoopedOut, "nothing is decided, or remembered, while the rear wheel is in the air");
+                else afterTouchdown += Time.fixedDeltaTime;
+                return afterTouchdown < 0.2f;
+            });
+            Assert.IsTrue(sawAirbornePastHardAngle, "the bike really was past the hard angle in the air");
+            Assert.IsTrue(touchedDown, "the rear wheel came down");
+            Assert.Less(touchdownPitch, 60f, "levelled out before it landed; pitch " + touchdownPitch);
+            Assert.AreEqual(0, crashes.Count, "no loop-out for a pitched-up jump");
+            Assert.IsFalse(wheelie.LoopOutRaised);
+            Assert.IsFalse(bike.IsCrashed);
         }
     }
 }

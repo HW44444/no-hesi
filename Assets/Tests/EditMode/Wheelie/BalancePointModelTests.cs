@@ -5,14 +5,25 @@ namespace NoHesi.Tests.Wheelie
 {
     public class BalancePointModelTests
     {
-        /// <summary>design.md reference bike: a = 0.66 m, h = 0.58 m, wheelbase 1.42 m, 200 kg + 78 kg rider.</summary>
+        /// <summary>design.md reference bike: a = 0.66 m, h = 0.58 m, wheelbase 1.42 m, 200 kg + 78 kg rider, rider range
+        /// −0.16 m back / +0.14 m forward (§6.4).</summary>
         static BikeSpec ReferenceSpec() => new BikeSpec
         {
             massKg = 200f, riderMassKg = 78f, wheelbaseM = 1.42f, cgHeightM = 0.58f, cgRearFraction = 0.66f / 1.42f,
-            wheelRadiusM = 0.32f, riderWeightShiftM = 0.16f, riderWeightShiftHeightM = 0.06f, wheelieEase = 1f,
+            wheelRadiusM = 0.32f, riderWeightShiftM = 0.16f, riderWeightShiftForwardM = 0.14f, riderWeightShiftHeightM = 0.06f, wheelieEase = 1f,
         };
 
+        /// <summary>The model as the game runs it (defaults, including the rear-suspension squat of a wheelie).</summary>
         static BalancePointModel Model(BikeSpec spec = null) => new BalancePointModel(spec ?? ReferenceSpec());
+
+        /// <summary>The design document's bare geometry: a rigid rear suspension (RearSquatScale = 0), which is what its
+        /// tables (48.7°, 40.7°, 54.1°) are computed with.</summary>
+        static BalancePointModel Rigid(BikeSpec spec = null)
+        {
+            var cfg = BalancePointModel.Settings.Default;
+            cfg.RearSquatScale = 0f;
+            return new BalancePointModel(spec ?? ReferenceSpec(), cfg);
+        }
 
         // ---------------------------------------------------------------- scenario 1: geometry
 
@@ -31,34 +42,121 @@ namespace NoHesi.Tests.Wheelie
             spec.wheelbaseM = 1.5f;
             spec.cgRearFraction = a / 1.5f;
             spec.cgHeightM = h;
-            var m = Model(spec);
+            var m = Rigid(spec);
             Assert.AreEqual(a, m.CgFromRearM(0f), 1e-5f);
             Assert.AreEqual(h, m.CgHeightM(0f), 1e-5f);
+            Assert.AreEqual(h, m.WheelieCgHeightM(0f), 1e-5f, "rigid suspension: the wheelie height is the static height");
             Assert.AreEqual(expectedRad, m.BalanceAngleRad(0f), 1e-4f, "balance angle = atan(a/h)");
             Assert.AreEqual(0f, m.HorizontalOffsetM(m.BalanceAngleDeg(0f), 0f), 1e-5f, "x(theta_b) == 0");
             Assert.AreEqual(m.ComDistanceM(0f), m.HeightAbovePivotM(m.BalanceAngleDeg(0f), 0f), 1e-5f, "y(theta_b) == d");
+
+            // The game's defaults: the same geometry with the height the bike really has in a wheelie (rear spring squatted).
+            var g = Model(spec);
+            Assert.AreEqual(a, g.CgFromRearM(0f), 1e-5f);
+            Assert.AreEqual(h, g.CgHeightM(0f), 1e-5f, "the static height is the spec's");
+            float hw = g.WheelieCgHeightM(0f);
+            Assert.AreEqual(MathUtil.Atan(a / hw), g.BalanceAngleRad(0f), 1e-4f, "balance angle = atan(a/h) with the wheelie height");
+            Assert.AreEqual(0f, g.HorizontalOffsetM(g.BalanceAngleDeg(0f), 0f), 1e-5f, "x(theta_b) == 0");
+            Assert.AreEqual(g.ComDistanceM(0f), g.HeightAbovePivotM(g.BalanceAngleDeg(0f), 0f), 1e-5f, "y(theta_b) == d");
+        }
+
+        [Test]
+        public void RearSquat_LowersTheComInAWheelie_AndRaisesTheBalanceAngleByAboutADegree()
+        {
+            // Stock bike: 275 kg, 48 % of the wheelbase from the rear, 55 kN/m rear spring. At rest the rear carries 52 % of the
+            // weight; with the front up it carries all of it, so the spring gives another 0.48·W/k = 23.5 mm.
+            var spec = new BikeSpec();
+            var m = new BalancePointModel(spec);
+            float w = spec.TotalMassKg * MathUtil.Gravity;
+            Assert.AreEqual(0.52f * w, m.StaticRearLoadN, 1f);
+            Assert.AreEqual(0.52f * w / spec.rearSpringN, m.StaticRearSagM, 1e-5f, "the builder's static sag");
+            Assert.AreEqual(0.48f * w / spec.rearSpringN, m.WheelieRearSquatM, 1e-5f);
+            Assert.AreEqual(0.0235f, m.WheelieRearSquatM, 5e-4f);
+            Assert.AreEqual(spec.cgHeightM, m.CgHeightM(0f), 1e-6f, "the static geometry is untouched");
+            Assert.AreEqual(spec.cgHeightM - m.WheelieRearSquatM, m.WheelieCgHeightM(0f), 1e-6f);
+
+            var rigid = Rigid(spec);
+            Assert.AreEqual(0f, rigid.WheelieRearSquatM, 1e-9f);
+            Assert.AreEqual(47.9f, rigid.BalanceAngleDeg(0f), 0.1f, "rigid: atan(0.686 / 0.62)");
+            Assert.AreEqual(49.0f, m.BalanceAngleDeg(0f), 0.1f, "squatted: atan(0.686 / 0.5965)");
+            Assert.AreEqual(38.9f, rigid.BalanceAngleDeg(-1f), 0.1f);
+            Assert.AreEqual(40.2f, m.BalanceAngleDeg(-1f), 0.1f);
+            Assert.AreEqual(rigid.LiftAccelG(0f), m.LiftAccelG(0f), 1e-6f, "the lift threshold is static geometry (both wheels down)");
+
+            // Scales with the setting, and can never use more travel than the suspension has left.
+            var cfg = m.Config; cfg.RearSquatScale = 2f; m.Config = cfg;
+            Assert.AreEqual(2f * 0.48f * w / spec.rearSpringN, m.WheelieRearSquatM, 1e-5f);
+            cfg.RearSquatScale = 1f; m.Config = cfg;
+            spec.rearSpringN = 12000f;       // a spring so soft the static sag is already capped at 80 % of the travel
+            Assert.AreEqual(0.8f * spec.rearTravelM, m.StaticRearSagM, 1e-6f);
+            Assert.AreEqual(0.2f * spec.rearTravelM, m.WheelieRearSquatM, 1e-6f, "limited by the travel that is left");
+            spec.rearSpringN = 0f;
+            Assert.False(float.IsNaN(m.BalanceAngleDeg(0f)), "a zero spring rate in data is floored");
         }
 
         [Test]
         public void ReferenceBike_NeutralBalanceIs48_7Degrees()
         {
-            var m = Model();
+            var m = Rigid();
             Assert.AreEqual(48.7f, m.BalanceAngleDeg(0f), 0.1f);
             Assert.AreEqual(0.66f, m.CgFromRearM(0f), 1e-4f);
             Assert.AreEqual(0.58f, m.CgHeightM(0f), 1e-6f);
+            Assert.Greater(Model().BalanceAngleDeg(0f), 49.5f, "with the rear squat of a wheelie the same bike balances a degree higher");
+            Assert.Less(Model().BalanceAngleDeg(0f), 50.5f);
         }
 
         [Test]
         public void DesignTable_RiderBackAndForwardAngles()
         {
-            // §7.3: fully back a = 0.50 m → 40.7°, fully forward a = 0.80 m → 54.1° (with the 0.14/0.16 m ranges).
+            // §7.3: fully back a = 0.50 m → 40.7° / 0.86 g, neutral 48.7° / 1.14 g, fully forward a = 0.80 m → 54.1° / 1.38 g,
+            // from one spec with the design's −0.16 m back / +0.14 m forward ranges (no tuck in the table).
             var spec = ReferenceSpec();
-            spec.riderWeightShiftM = 0.16f;
             spec.riderWeightShiftHeightM = 0f;
-            var m = Model(spec);
+            var m = Rigid(spec);
+            Assert.AreEqual(0.50f, m.CgFromRearM(-1f), 1e-4f);
+            Assert.AreEqual(0.80f, m.CgFromRearM(1f), 1e-4f);
             Assert.AreEqual(40.7f, m.BalanceAngleDeg(-1f), 0.15f);
-            spec.riderWeightShiftM = 0.14f;
+            Assert.AreEqual(48.7f, m.BalanceAngleDeg(0f), 0.15f);
             Assert.AreEqual(54.1f, m.BalanceAngleDeg(1f), 0.15f);
+            Assert.AreEqual(0.86f, m.LiftAccelG(-1f), 0.01f);
+            Assert.AreEqual(1.14f, m.LiftAccelG(0f), 0.01f);
+            Assert.AreEqual(1.38f, m.LiftAccelG(1f), 0.01f);
+        }
+
+        [Test]
+        public void RiderRange_IsAsymmetric_ForwardFallsBackToTheRearwardRangeWhenUnset()
+        {
+            var spec = ReferenceSpec();
+            var m = Model(spec);
+            Assert.AreEqual(0.16f, m.RiderShiftRangeM, 1e-6f);
+            Assert.AreEqual(0.14f, m.RiderShiftForwardRangeM, 1e-6f);
+            m.RiderOffset(0.5f, out _, out float z);
+            Assert.AreEqual(0.07f, z, 1e-6f, "half forward = half the forward range");
+            m.RiderOffset(-0.5f, out _, out z);
+            Assert.AreEqual(-0.08f, z, 1e-6f, "half back = half the rearward range");
+            m.RiderOffset(0f, out float y, out z);
+            Assert.AreEqual(0f, z, 1e-9f);
+            Assert.AreEqual(0f, y, 1e-9f);
+            spec.riderWeightShiftForwardM = 0f;
+            Assert.AreEqual(0.16f, m.RiderShiftForwardRangeM, 1e-6f, "no forward range in the data: symmetric");
+            Assert.AreEqual(0.22f, new BikeSpec().riderWeightShiftForwardM, 1e-6f, "the stock bike reaches less far forward (0.22 m) than back (0.25 m)");
+            Assert.Less(new BikeSpec().riderWeightShiftForwardM, new BikeSpec().riderWeightShiftM);
+        }
+
+        [Test]
+        public void RiderShiftTime_IsDividedByTheBikesControlAuthority()
+        {
+            var spec = ReferenceSpec();
+            var m = Model(spec);
+            Assert.AreEqual(0.35f, m.RiderShiftTimeS(0.35f), 1e-6f, "authority 1 = the base time");
+            spec.wheelieControlAuthority = 1.25f;
+            Assert.AreEqual(0.28f, m.RiderShiftTimeS(0.35f), 1e-6f, "a roomier bike lets the rider move faster");
+            spec.wheelieControlAuthority = 0.7f;
+            Assert.AreEqual(0.5f, m.RiderShiftTimeS(0.35f), 1e-6f);
+            spec.wheelieControlAuthority = 0f;
+            Assert.AreEqual(0.35f / 0.25f, m.RiderShiftTimeS(0.35f), 1e-5f, "a zero in data is floored, never a division by zero");
+            spec.wheelieControlAuthority = 1f;
+            Assert.AreEqual(0.02f, m.RiderShiftTimeS(0f), 1e-6f, "the base time is floored too");
         }
 
         // ---------------------------------------------------------------- rider position directions
@@ -93,7 +191,8 @@ namespace NoHesi.Tests.Wheelie
             }
             Assert.Less(m.LiftForceN(-1f), m.LiftForceN(0f));
             Assert.Greater(m.LiftForceN(1f), m.LiftForceN(0f));
-            Assert.AreEqual(m.LiftForceN(0f), m.RequiredDriveForceToHold(0f, 0f), 1e-3f, "at zero pitch holding == lifting");
+            var rigid = Rigid();
+            Assert.AreEqual(rigid.LiftForceN(0f), rigid.RequiredDriveForceToHold(0f, 0f), 1e-3f, "at zero pitch holding == lifting (same geometry when the suspension is rigid)");
         }
 
         // ---------------------------------------------------------------- scenario 2: lift threshold
@@ -145,7 +244,8 @@ namespace NoHesi.Tests.Wheelie
         {
             var m = Model();
             Assert.AreEqual(0f, m.DriveMomentNm(0f, 0f, 0f), 1e-6f);
-            Assert.AreEqual(1000f * 0.58f, m.DriveMomentNm(0f, 1000f, 0f), 1e-3f, "at zero pitch the lever is h");
+            Assert.AreEqual(1000f * m.WheelieCgHeightM(0f), m.DriveMomentNm(0f, 1000f, 0f), 1e-3f, "at zero pitch the lever is h");
+            Assert.AreEqual(1000f * 0.58f, Rigid().DriveMomentNm(0f, 1000f, 0f), 1e-3f, "the spec's own height when the suspension is rigid");
             Assert.AreEqual(2f * m.DriveMomentNm(20f, 1000f, 0f), m.DriveMomentNm(20f, 2000f, 0f), 1e-3f);
             Assert.AreEqual(0f, m.DriveMomentNm(20f, -500f, 0f), 1e-6f, "a negative drive force is braking, handled by the brake term");
             float b = m.BalanceAngleDeg(0f);
@@ -268,7 +368,7 @@ namespace NoHesi.Tests.Wheelie
         {
             var m = Model();
             const float dt = 0.01f;
-            float force = 1.5f * m.WeightN;        // 1.5 g of thrust, above every lift threshold (forward needs 1.41 g)
+            float force = 1.5f * m.WeightN;        // 1.5 g of thrust, above every lift threshold (forward needs 1.44 g with the squatted geometry)
             float TimeToPitch(float w, float targetPitch)
             {
                 float pitch = 0f, rate = 0f, t = 0f;
@@ -359,7 +459,7 @@ namespace NoHesi.Tests.Wheelie
             var spec = ReferenceSpec();
             var m = Model(spec);
             m.RiderOffset(1f, out float y, out float z);
-            Assert.AreEqual(spec.riderWeightShiftM, z, 1e-6f);
+            Assert.AreEqual(spec.riderWeightShiftForwardM, z, 1e-6f);
             Assert.AreEqual(0f, y, 1e-6f, "no tuck when forward");
             m.RiderOffset(-1f, out y, out z);
             Assert.AreEqual(-spec.riderWeightShiftM, z, 1e-6f);
@@ -368,7 +468,9 @@ namespace NoHesi.Tests.Wheelie
             Assert.AreEqual(-0.5f * spec.riderWeightShiftM, z, 1e-6f);
             Assert.AreEqual(-0.5f * spec.riderWeightShiftHeightM, y, 1e-6f);
             m.RiderOffset(3f, out _, out z);
-            Assert.AreEqual(spec.riderWeightShiftM, z, 1e-6f, "input is clamped");
+            Assert.AreEqual(spec.riderWeightShiftForwardM, z, 1e-6f, "input is clamped");
+            m.RiderOffset(-3f, out _, out z);
+            Assert.AreEqual(-spec.riderWeightShiftM, z, 1e-6f);
             Assert.AreEqual(spec.cgHeightM - spec.riderWeightShiftHeightM, m.CgHeightM(-1f), 1e-6f);
             Assert.AreEqual(spec.cgHeightM, m.CgHeightM(1f), 1e-6f);
         }
@@ -379,11 +481,13 @@ namespace NoHesi.Tests.Wheelie
             var spec = ReferenceSpec();
             spec.wheelieEase = 2f;
             var m = Model(spec);
-            m.RiderOffset(1f, out _, out float z);
-            Assert.AreEqual(2f * spec.riderWeightShiftM, z, 1e-6f, "ease doubles the fore/aft range");
+            m.RiderOffset(-1f, out _, out float z);
+            Assert.AreEqual(-2f * spec.riderWeightShiftM, z, 1e-6f, "ease doubles the fore/aft range");
             Assert.AreEqual(2f * spec.riderWeightShiftM, m.RiderShiftRangeM, 1e-6f);
+            Assert.AreEqual(2f * spec.riderWeightShiftForwardM, m.RiderShiftForwardRangeM, 1e-6f, "forward as well");
             var cfg = m.Config; cfg.RiderRangeScale = 0.5f; m.Config = cfg;
             Assert.AreEqual(spec.riderWeightShiftM, m.RiderShiftRangeM, 1e-6f, "RiderRangeScale multiplies on top");
+            Assert.AreEqual(spec.riderWeightShiftForwardM, m.RiderShiftForwardRangeM, 1e-6f);
 
             spec.wheelieEase = 1f;
             Assert.AreEqual(0f, m.LiftBiasMomentNm(1f, 0f), 1e-6f, "stock ease adds nothing");
@@ -408,6 +512,7 @@ namespace NoHesi.Tests.Wheelie
         {
             var spec = ReferenceSpec();
             spec.riderWeightShiftM = 5f;
+            spec.riderWeightShiftForwardM = 5f;
             spec.riderWeightShiftHeightM = 5f;
             var m = Model(spec);
             Assert.GreaterOrEqual(m.CgFromRearM(-1f), 0.1f);

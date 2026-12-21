@@ -59,10 +59,83 @@ namespace NoHesi.Tests.Wheelie
         }
 
         [Test]
+        public void APopShorterThanHalfASecond_IsNotAWheelie()
+        {
+            // Design §7.9: a wheelie counts once the front has been off the ground for 0.5 s (and pitch > 8°).
+            Assert.AreEqual(0.5f, WheelieTracker.Settings.Default.StartAirborneS, 1e-6f);
+            Assert.AreEqual(8f, WheelieTracker.Settings.Default.StartPitchDeg, 1e-6f);
+            var s = new Script();
+            s.Run(1f, t => Grounded());
+            s.Run(0.45f, t => Up(25f));
+            Assert.AreEqual(WheelieTracker.Phase.Lifting, s.Tracker.CurrentPhase);
+            Assert.True(s.Tracker.FrontUp, "the front is up (the HUD gauge shows)...");
+            Assert.False(s.Tracker.IsActive, "...but it does not count yet");
+            s.Run(1f, t => Grounded());
+            Assert.AreEqual(0, s.Started);
+            Assert.AreEqual(0, s.Ended);
+            Assert.False(s.Tracker.HasResult, "no event, no money");
+            Assert.AreEqual(0, s.Tracker.Count);
+        }
+
+        [Test]
+        public void ASkipOfTheFrontWheelWhileLifting_DoesNotRestartTheLift()
+        {
+            // The unloaded front skips along the ground as it comes up: touches shorter than EndGroundedS do not reset the
+            // 0.5 s, they just do not count towards it.
+            var s = new Script();
+            s.Run(0.3f, t => Up(6f));
+            s.Run(0.05f, t => Grounded());
+            Assert.AreEqual(WheelieTracker.Phase.Lifting, s.Tracker.CurrentPhase, "a 0.05 s touch is a hop");
+            Assert.False(s.Tracker.FrontUp);
+            s.Run(0.15f, t => Up(12f));
+            Assert.AreEqual(0, s.Started, "0.45 s airborne in total: not yet");
+            s.Run(0.1f, t => Up(14f));
+            Assert.AreEqual(1, s.Started, "0.5 s airborne in total, the touch not included");
+            s.Run(1f, t => Up(30f));
+            s.Run(0.3f, t => Grounded());
+            Assert.AreEqual(1, s.Ended);
+            Assert.AreEqual(1.55f, s.Result.Value.DurationS, 0.03f, "the duration is the time in the air, from the first lift");
+            Assert.AreEqual(32f, s.Result.Value.DistanceM, 0.6f, "the distance runs from the first lift to the touchdown (1.6 s at 20 m/s)");
+
+            // A touch as long as EndGroundedS ends the lift for good.
+            var u = new Script();
+            u.Run(0.3f, t => Up(12f));
+            u.Run(0.12f, t => Grounded());
+            Assert.AreEqual(WheelieTracker.Phase.Idle, u.Tracker.CurrentPhase);
+            u.Run(0.3f, t => Up(12f));
+            Assert.AreEqual(0, u.Started, "the 0.5 s start again from the new lift");
+        }
+
+        [Test]
+        public void AJump_IsNotAWheelie_FlightDoesNotCountTowardsTheStart()
+        {
+            // Both wheels off the ground, nose up 12° for a whole second: a jump, not a wheelie.
+            var s = new Script();
+            s.Run(1f, t => Grounded());
+            s.Run(1f, t => { var u = Up(12f); u.RearAirborne = true; return u; });
+            Assert.AreEqual(0, s.Started, "flight does not make a wheelie");
+            Assert.AreEqual(WheelieTracker.Phase.Lifting, s.Tracker.CurrentPhase);
+            Assert.AreEqual(0f, s.Tracker.Current.AirborneS, 1e-6f);
+            // The rear lands with the front still up: from here it is a wheelie in the making.
+            s.Run(0.45f, t => Up(12f));
+            Assert.AreEqual(0, s.Started);
+            s.Run(0.1f, t => Up(12f));
+            Assert.AreEqual(1, s.Started, "0.5 s with the rear on the ground");
+
+            // Once counted, the rear skipping over a crest does not interrupt it.
+            s.Run(0.2f, t => { var u = Up(25f); u.RearAirborne = true; return u; });
+            Assert.True(s.Tracker.IsActive);
+            s.Run(1f, t => Up(25f));
+            s.Run(0.3f, t => Grounded());
+            Assert.AreEqual(1, s.Ended);
+            Assert.AreEqual(2.75f, s.Result.Value.DurationS, 0.03f, "the whole time the front was up, from the first lift");
+        }
+
+        [Test]
         public void AirborneButLowPitch_IsNotAWheelie_UntilPitchExceedsStartAngle()
         {
             var s = new Script();
-            s.Run(0.5f, t => Up(5f));
+            s.Run(0.6f, t => Up(5f));
             Assert.AreEqual(0, s.Started, "5° is below the 8° start pitch");
             Assert.AreEqual(WheelieTracker.Phase.Lifting, s.Tracker.CurrentPhase);
             s.Run(0.02f, t => Up(9f));
@@ -81,11 +154,11 @@ namespace NoHesi.Tests.Wheelie
 
             Assert.AreEqual(1, s.Started);
             Assert.AreEqual(1, s.Ended);
-            Assert.AreEqual(1.15f, s.Events[0].t, 0.011f, "Started 0.15 s after the lift");
+            Assert.AreEqual(1.5f, s.Events[0].t, 0.011f, "Started 0.5 s after the lift");
             Assert.AreEqual(WheelieTracker.Event.Started, s.Events[0].e);
             Assert.AreEqual(5.1f, s.Events[s.Events.Count - 1].t, 0.011f, "Ended 0.1 s after touchdown");
             Assert.AreEqual(WheelieTracker.Event.Ended, s.Events[s.Events.Count - 1].e);
-            Assert.Greater(s.Updates, 380, "an Updated event every step while active");
+            Assert.Greater(s.Updates, 345, "an Updated event every step while active");
             Assert.True(s.Result.HasValue);
             var r = s.Result.Value;
             Assert.AreEqual(80f, r.DistanceM, 0.5f, "distance from the lift to the touchdown");
@@ -96,8 +169,9 @@ namespace NoHesi.Tests.Wheelie
             Assert.AreEqual(Balance, r.BalancePointDeg, 1e-3f);
             Assert.AreEqual(15f, r.AverageBalanceErrorDeg, 1e-3f, "|30 − 45| while above 15°");
             Assert.AreEqual(40f, r.LandingPitchRateDegS, 1e-4f, "nose-down rate at touchdown");
-            Assert.AreEqual(1f - 40f / 60f, r.LandingQuality, 1e-4f);
+            Assert.AreEqual(1f - 0.25f * 40f / 60f, r.LandingQuality, 1e-4f, "a clean landing: between 1 (no rate) and 0.75 (60°/s)");
             Assert.False(r.LoopedOut);
+            Assert.False(r.Crashed);
             Assert.AreEqual(0, r.Reward, "the tracker does not price the wheelie");
             Assert.AreEqual(WheelieTracker.Phase.Idle, s.Tracker.CurrentPhase);
             Assert.AreEqual(1, s.Tracker.Count);
@@ -133,20 +207,89 @@ namespace NoHesi.Tests.Wheelie
             });
             var r = s.Result.Value;
             Assert.AreEqual(30f, r.LandingPitchRateDegS, 1e-4f);
-            Assert.AreEqual(0.5f * 0.75f, r.LandingQuality, 1e-3f, "(1 − 30/60) × (1 − 0.5·2.5/5)");
+            Assert.AreEqual(0.875f * 0.75f, r.LandingQuality, 1e-3f, "(1 − 0.25·30/60) × (1 − 0.5·2.5/5)");
         }
 
         [TestCase(0f, 0f, 1f)]
-        [TestCase(60f, 0f, 0f)]
-        [TestCase(120f, 0f, 0f)]
-        [TestCase(30f, 0f, 0.5f)]
+        [TestCase(30f, 0f, 0.875f)]
+        [TestCase(60f, 0f, 0.75f)]          // Clean / Hard boundary (design §7.6)
+        [TestCase(100f, 0f, 0.5f)]
+        [TestCase(140f, 0f, 0.25f)]         // Hard / Slam boundary
+        [TestCase(180f, 0f, 0f)]
+        [TestCase(400f, 0f, 0f)]
         [TestCase(0f, 5f, 0.5f)]
         [TestCase(0f, 50f, 0.5f)]
-        [TestCase(30f, 2.5f, 0.375f)]
+        [TestCase(60f, 2.5f, 0.5625f)]
         [TestCase(-10f, -1f, 1f)]
         public void LandingQuality_Formula(float rate, float speedDelta, float expected)
         {
             Assert.AreEqual(expected, new WheelieTracker().LandingQuality(rate, speedDelta), 1e-4f);
+        }
+
+        [Test]
+        public void LandingQuality_FollowsTheDesignBands_OnlyASlamHalvesTheMoney()
+        {
+            // Design §7.6: Clean < 60°/s, Hard 60–140°/s, Slam > 140°/s; §7.9: only a Slam halves the wheelie's money.
+            var tracker = new WheelieTracker();
+            var scorer = new WheelieScorer();
+            Assert.AreEqual(60f, tracker.Config.LandingCleanRateDegS, 1e-6f);
+            Assert.AreEqual(140f, tracker.Config.LandingSlamRateDegS, 1e-6f);
+            Assert.AreEqual(LandingModel.Settings.Default.HardRateDegS, tracker.Config.LandingCleanRateDegS, 1e-6f, "the same bands as the Crash area's landing model");
+            Assert.AreEqual(LandingModel.Settings.Default.SlamRateDegS, tracker.Config.LandingSlamRateDegS, 1e-6f);
+            Assert.AreEqual(WheelieTracker.SlamLandingQuality, scorer.Config.SlamLandingQuality, 1e-6f, "the scorer's slam threshold is the tracker's slam quality");
+            Assert.AreEqual(WheelieTracker.SlamLandingQuality, new EconomySettings().WheelieSlamLandingQuality, 1e-6f, "...and the economy's");
+
+            WheelieResult Landed(float rate) => new WheelieResult
+            {
+                DistanceM = 100f, DurationS = 3f, AverageAngleDeg = 30f, BalancePointDeg = 45f, AverageSpeedMs = 20f,
+                LandingPitchRateDegS = rate, LandingQuality = tracker.LandingQuality(rate, 0f),
+            };
+            long full = scorer.Reward(Landed(10f));
+            Assert.Greater(full, 0);
+            Assert.GreaterOrEqual(tracker.LandingQuality(59f, 0f), WheelieTracker.CleanLandingQuality, "59°/s is still clean");
+            Assert.Less(tracker.LandingQuality(61f, 0f), WheelieTracker.CleanLandingQuality, "61°/s is hard");
+            foreach (float rate in new[] { 0f, 45f, 60f, 100f, 132f, 139f })
+            {
+                Assert.False(scorer.IsSlam(Landed(rate)), rate + "°/s is not a slam");
+                Assert.AreEqual(full, scorer.Reward(Landed(rate)), rate + "°/s pays in full");
+                Assert.AreEqual(full, Economy.Default.Reward(Landed(rate)), "the economy agrees at " + rate);
+            }
+            foreach (float rate in new[] { 141f, 160f, 185f, 300f })
+            {
+                Assert.True(scorer.IsSlam(Landed(rate)), rate + "°/s is a slam");
+                Assert.AreEqual((full + 1) / 2, scorer.Reward(Landed(rate)), 1, rate + "°/s pays half");
+                Assert.AreEqual(scorer.Reward(Landed(rate)), Economy.Default.Reward(Landed(rate)), "the economy agrees at " + rate);
+            }
+            float prev = 1.01f;
+            for (float rate = 0f; rate <= 250f; rate += 5f)
+            {
+                float q = tracker.LandingQuality(rate, 0f);
+                Assert.LessOrEqual(q, prev, "quality never rises with the rate (" + rate + ")");
+                prev = q;
+            }
+
+            // The bands are tunable in deg/s.
+            var cfg = tracker.Config; cfg.LandingCleanRateDegS = 40f; cfg.LandingSlamRateDegS = 100f; tracker.Config = cfg;
+            Assert.AreEqual(0.75f, tracker.LandingQuality(40f, 0f), 1e-4f);
+            Assert.AreEqual(0.25f, tracker.LandingQuality(100f, 0f), 1e-4f);
+            cfg.LandingCleanRateDegS = 0f; cfg.LandingSlamRateDegS = 0f; tracker.Config = cfg;
+            Assert.False(float.IsNaN(tracker.LandingQuality(50f, 0f)), "degenerate bands are floored");
+        }
+
+        [Test]
+        public void TouchdownRate_IsTheMoreNoseDownOfTheLastAirborneAndTheFirstGroundedStep()
+        {
+            // The contact has already slowed the rotation by the time the first grounded step is reported.
+            var s = new Script();
+            s.Run(2f, t => Up(30f, 20f, -150f));
+            s.Run(0.3f, t => { var g = Grounded(); g.PitchRateDegS = -60f; return g; });
+            Assert.AreEqual(150f, s.Result.Value.LandingPitchRateDegS, 1e-4f);
+            Assert.LessOrEqual(s.Result.Value.LandingQuality, WheelieTracker.SlamLandingQuality, "a slam, although the first grounded step only saw 60°/s");
+
+            var u = new Script();
+            u.Run(2f, t => Up(30f, 20f, 40f));      // still rising on the last airborne step (a kerb)
+            u.Run(0.3f, t => { var g = Grounded(); g.PitchRateDegS = -90f; return g; });
+            Assert.AreEqual(90f, u.Result.Value.LandingPitchRateDegS, 1e-4f);
         }
 
         [Test]
@@ -195,22 +338,91 @@ namespace NoHesi.Tests.Wheelie
             s.Run(Dt, t => { var u = Up(30f); u.Crashed = true; return u; });
             Assert.AreEqual(1, s.Ended);
             Assert.False(s.Result.Value.LoopedOut);
+            Assert.True(s.Result.Value.Crashed, "flagged as ended by a crash");
             Assert.AreEqual(0f, s.Result.Value.LandingQuality, 1e-6f);
             Assert.AreEqual(2f, s.Result.Value.DurationS, 0.02f);
             s.Run(1f, t => { var u = Up(30f); u.Crashed = true; return u; });
             Assert.AreEqual(1, s.Started, "no new wheelie while crashed");
+
+            // It was never landed: nothing is paid (it used to be priced as a slam and paid half), by the scorer and the economy alike.
+            var r = s.Result.Value;
+            Assert.Greater(r.DistanceM, 30f);
+            Assert.AreEqual(0, new WheelieScorer().Reward(r));
+            Assert.True(new WheelieScorer().Score(r).Crashed);
+            Assert.False(new WheelieScorer().IsSlam(r), "not a slam landing either");
+            Assert.AreEqual(0, Economy.Default.Reward(r));
+            r.Crashed = false; r.LandingQuality = 1f;
+            Assert.Greater(new WheelieScorer().Reward(r), 0, "the same wheelie landed cleanly would have paid");
         }
 
         [Test]
-        public void LoopOutOrCrashBeforeCounting_ProducesNothing()
+        public void CrashJustAfterTouchdown_StillForfeitsTheWheelie()
+        {
+            // Touchdown, then a crash inside the 0.1 s confirmation window (the landing washed the front out).
+            var s = new Script();
+            s.Run(2f, t => Up(30f));
+            s.Run(0.05f, t => { var g = Grounded(); g.PitchRateDegS = -160f; return g; });
+            Assert.AreEqual(0, s.Ended);
+            s.Run(Dt, t => { var g = Grounded(); g.Crashed = true; return g; });
+            Assert.AreEqual(1, s.Ended);
+            Assert.True(s.Result.Value.Crashed);
+            Assert.False(s.Result.Value.LoopedOut);
+            Assert.AreEqual(0, new WheelieScorer().Reward(s.Result.Value));
+        }
+
+        [Test]
+        public void LoopOutCalledBySomeoneElse_EndsTheWheelieAsALoopOut()
+        {
+            // The WheelieSystem passes LoopOut for the step in which another system's Crashed(LoopOut) arrived.
+            var s = new Script();
+            s.Run(2f, t => Up(40f));
+            s.Run(Dt, t => { var u = Up(83f, 20f, 150f); u.LoopOut = true; return u; });
+            Assert.AreEqual(1, s.Ended);
+            Assert.True(s.Result.Value.LoopedOut);
+            Assert.False(s.Result.Value.Crashed, "a loop-out is not also 'another crash'");
+            Assert.AreEqual(0, new WheelieScorer().Reward(s.Result.Value));
+        }
+
+        [Test]
+        public void CrashBeforeCounting_ProducesNothing()
         {
             var s = new Script();
             s.Run(0.1f, t => Up(30f));
-            s.Run(Dt, t => { var u = Up(30f); u.LoopOut = true; return u; });
+            s.Run(Dt, t => { var u = Up(30f); u.Crashed = true; return u; });
             Assert.AreEqual(0, s.Started);
             Assert.AreEqual(0, s.Ended);
             Assert.AreEqual(WheelieTracker.Phase.Idle, s.Tracker.CurrentPhase);
             Assert.False(s.Tracker.HasResult);
+            Assert.AreEqual(0, s.Tracker.Count);
+        }
+
+        [Test]
+        public void LoopOutBeforeCounting_StillEndsAsALoopedOutWheelie()
+        {
+            // Going over backwards within the first half second is a wheelie however short: it must reach the run summary's
+            // loop-out count, so it ends (once) as a counted, looped-out wheelie with no money.
+            var s = new Script();
+            s.Run(0.3f, t => Up(40f, 20f, 200f));
+            Assert.AreEqual(0, s.Started);
+            s.Run(Dt, t => { var u = Up(76f, 20f, 200f); u.LoopOut = true; return u; });
+            Assert.AreEqual(0, s.Started, "the tracker reports the end only; the WheelieSystem raises the matching Started");
+            Assert.AreEqual(1, s.Ended);
+            Assert.AreEqual(1, s.Tracker.Count);
+            var r = s.Result.Value;
+            Assert.True(r.LoopedOut);
+            Assert.False(r.Crashed);
+            Assert.AreEqual(76f, r.MaxAngleDeg, 1e-4f);
+            Assert.AreEqual(0.31f, r.DurationS, 0.02f);
+            Assert.AreEqual(0, new WheelieScorer().Reward(r));
+            Assert.AreEqual(WheelieTracker.Phase.Idle, s.Tracker.CurrentPhase);
+            s.Run(0.5f, t => { var u = Up(85f, 20f, 200f); u.Crashed = true; return u; });
+            Assert.AreEqual(1, s.Ended, "exactly once");
+
+            // A loop-out flag with the tracker idle (nothing was lifting) starts nothing.
+            var idle = new Script();
+            idle.Run(Dt, t => { var u = Up(80f); u.LoopOut = true; return u; });
+            Assert.AreEqual(WheelieTracker.Phase.Idle, idle.Tracker.CurrentPhase);
+            Assert.AreEqual(0, idle.Ended);
         }
 
         [Test]
@@ -267,7 +479,7 @@ namespace NoHesi.Tests.Wheelie
                 Assert.AreEqual(hold * 25f, r.DistanceM, 0.6f, "distance of wheelie " + n);
                 Assert.AreEqual(pitch, r.MaxAngleDeg, 1e-4f);
                 Assert.AreEqual(pitch, r.AverageAngleDeg, 1e-3f);
-                Assert.AreEqual(1f - 20f / 60f, r.LandingQuality, 1e-4f);
+                Assert.AreEqual(1f - 0.25f * 20f / 60f, r.LandingQuality, 1e-4f);
             }
             Assert.AreEqual(50, s.Started);
             Assert.AreEqual(50, s.Tracker.Count);

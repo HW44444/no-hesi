@@ -3,9 +3,11 @@ namespace NoHesi.Core
     /// <summary>
     /// One-dimensional straight-line simulation of EngineModel + WeightTransferModel + TireModel
     /// + aerodynamic drag + rolling resistance. The drive force is limited by rear grip and by the
-    /// wheelie threshold (the front wheel unloading), the brake force by front/rear grip (with an
-    /// ABS utilisation factor) and by the stoppie threshold. Used to measure and test the
-    /// acceleration, top-speed and braking targets of a BikeSpec without Unity.
+    /// wheelie threshold (the front wheel unloading, with the drag acting above the centre of mass and
+    /// the aerodynamic lift at the front axle as the controller applies them), the brake force by
+    /// front/rear grip (with an ABS utilisation factor) and by the stoppie threshold. Used to measure
+    /// and test the acceleration, top-speed and braking targets of a BikeSpec without Unity.
+    /// Reset warms the tyres by default; the game starts a run on cold ones (warmTires false).
     /// </summary>
     public sealed class LongitudinalSimulator
     {
@@ -22,6 +24,8 @@ namespace NoHesi.Core
             public float SurfaceGrip;
             /// <summary>Rider weight input (-1 back/tucked .. +1 forward).</summary>
             public float RiderWeight;
+            /// <summary>Height of the aerodynamic centre above the centre of mass (m); the controller's aeroCentreHeightOffsetM.</summary>
+            public float AeroCentreHeightOffsetM;
             public float Dt;
 
             public static Settings Default => new Settings
@@ -33,6 +37,7 @@ namespace NoHesi.Core
                 Wetness = 0f,
                 SurfaceGrip = 1f,
                 RiderWeight = 0f,
+                AeroCentreHeightOffsetM = 0.1f,
                 Dt = 0.005f,
             };
         }
@@ -78,7 +83,7 @@ namespace NoHesi.Core
             DriveForceN = BrakeForceN = DragForceN = 0f;
             engine.ResetToSpeed(Speed);
             tires.Reset();
-            if (warmTires) for (int i = 0; i < 100000 && tires.Warmup01 < 1f; i++) tires.Step(10f, 0.1f);
+            if (warmTires) tires.SetWarmup01(1f);
         }
 
         public void Step(float throttle, float frontBrake, float rearBrake)
@@ -95,8 +100,6 @@ namespace NoHesi.Core
             {
                 LongitudinalAccel = Accel,
                 SpeedMs = Speed,
-                FrontBrake = frontBrake,
-                RearBrake = rearBrake,
                 RiderWeight = cfg.RiderWeight,
             });
             FrontLoadN = wt.FrontLoadN; RearLoadN = wt.RearLoadN;
@@ -114,7 +117,7 @@ namespace NoHesi.Core
             if (drive > gripLimit) { drive = gripLimit; DriveGripLimited = true; }
             if (cfg.WheelieLimited)
             {
-                float liftForce = m * wt.LiftAccel + DragForceN + rolling;
+                float liftForce = WheelieThrustN(wt, DragForceN, rolling, Speed);
                 if (drive > liftForce) { drive = liftForce; DriveWheelieLimited = true; }
             }
             DriveForceN = drive;
@@ -138,10 +141,27 @@ namespace NoHesi.Core
             Time += dt;
         }
 
-        /// <summary>Full-throttle time from one speed to another (s); returns maxTimeS if not reached.</summary>
-        public float TimeToSpeed(float fromMs, float toMs, float maxTimeS = 60f)
+        /// <summary>
+        /// Thrust at the rear contact patch (N) at which the front wheel just unloads. Moments about the rear contact:
+        /// the weight holds the front down (m·g·a), the inertial force of the acceleration lifts it at the CoM height h,
+        /// the drag lifts it at h + AeroCentreHeightOffsetM, the aerodynamic lift (liftCoefficient, at the front axle)
+        /// lifts or, with winglets, loads it at the wheelbase; rolling resistance acts at the ground. With
+        /// m·a_x = F − D − R this gives F = m·LiftAccel + R − D·offset/h − L·wheelbase/h.
+        /// </summary>
+        public float WheelieThrustN(in WeightTransferModel.Output wt, float dragN, float rollingN, float speedMs)
         {
-            Reset(fromMs);
+            float h = MathUtil.Max(0.2f, wt.CgHeightM);
+            float liftN = 0.5f * cfg.AirDensity * spec.liftCoefficient * speedMs * speedMs;
+            return spec.TotalMassKg * wt.LiftAccel + rollingN - dragN * cfg.AeroCentreHeightOffsetM / h - liftN * MathUtil.Max(0.5f, spec.wheelbaseM) / h;
+        }
+
+        /// <summary>Full-throttle time from one speed to another (s) on warm tyres; returns maxTimeS if not reached.</summary>
+        public float TimeToSpeed(float fromMs, float toMs, float maxTimeS = 60f) => TimeToSpeed(fromMs, toMs, true, maxTimeS);
+
+        /// <summary>Full-throttle time from one speed to another (s), on warm tyres or as spawned (cold).</summary>
+        public float TimeToSpeed(float fromMs, float toMs, bool warmTires, float maxTimeS = 60f)
+        {
+            Reset(fromMs, warmTires);
             while (Time < maxTimeS)
             {
                 Step(1f, 0f, 0f);
@@ -164,10 +184,13 @@ namespace NoHesi.Core
             return best;
         }
 
-        /// <summary>Stopping distance from a speed with constant brake inputs (m).</summary>
-        public float BrakingDistance(float fromMs, float frontBrake, float rearBrake, float maxTimeS = 30f)
+        /// <summary>Stopping distance from a speed with constant brake inputs (m), on warm tyres.</summary>
+        public float BrakingDistance(float fromMs, float frontBrake, float rearBrake, float maxTimeS = 30f) => BrakingDistance(fromMs, frontBrake, rearBrake, true, maxTimeS);
+
+        /// <summary>Stopping distance from a speed with constant brake inputs (m), on warm tyres or as spawned (cold).</summary>
+        public float BrakingDistance(float fromMs, float frontBrake, float rearBrake, bool warmTires, float maxTimeS = 30f)
         {
-            Reset(fromMs);
+            Reset(fromMs, warmTires);
             while (Time < maxTimeS && Speed > 0.01f) Step(0f, frontBrake, rearBrake);
             return Distance;
         }

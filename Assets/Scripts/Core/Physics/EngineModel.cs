@@ -8,11 +8,20 @@ namespace NoHesi.Core
     ///  * <b>Locked</b> – the clutch is fully engaged, the rear wheel is on the ground and the wheel
     ///    speed is above the stall zone. Engine rpm follows the wheel through the gear ratio and
     ///    the whole engine torque (drive or engine braking) is passed to the wheel.
-    ///  * <b>Slipping</b> – at launch, during a shift with a partial quickshifter, with the clutch
-    ///    pulled, in neutral, or with the rear wheel in the air. The crank integrates with its own
-    ///    inertia under engine torque minus the clutch torque; the clutch transmits up to its
-    ///    capacity, which ramps up with rpm above idle so the bike can launch from standstill and
-    ///    the engine can never stall (an idle governor holds idle rpm against the drag).
+    ///  * <b>Slipping</b> – at launch, with the clutch pulled, in neutral, or with the rear wheel in
+    ///    the air. The crank integrates with its own inertia under engine torque minus the clutch
+    ///    torque; the clutch transmits up to its capacity, which ramps up with rpm above idle so the
+    ///    bike can launch from standstill and the engine can never stall (an idle governor holds
+    ///    idle rpm against the drag).
+    ///  * <b>Shifting</b> – for <c>shiftTimeS</c> after a gear change on a bike without a full
+    ///    quickshifter (design §6.7 shift cut): the ignition is cut to the quickshifter fraction, the
+    ///    same fraction of the engine torque still reaches the wheel, and the revs are matched to the
+    ///    new gear (falling on the way up, blipped on the way down), so the clutch re-engages without a
+    ///    surge on upshifts or a rear-wheel chirp on downshifts.
+    ///
+    /// While the clutch is locked the engine's inertia turns with the rear wheel:
+    /// <see cref="ReflectedInertiaKgM2"/> is what the Runtime adds to the wheel so wheelspin and
+    /// lock-up build at the rate a real driveline allows.
     ///
     /// The rev limiter is a soft throttle cut that ramps in over a band below the redline and is
     /// total above it. The automatic gearbox shifts up near the redline and down when rpm falls
@@ -31,6 +40,9 @@ namespace NoHesi.Core
             public float DownshiftMaxRpmFraction;
             /// <summary>Minimum time between automatic shifts (anti-hunting).</summary>
             public float MinShiftIntervalS;
+            /// <summary>The rpm must stay above the upshift threshold for this long (s) before the automatic box shifts up, so a
+            /// single sample of wheelspin does not change gear.</summary>
+            public float UpshiftDwellS;
             /// <summary>Clutch torque capacity as a multiple of peak engine torque.</summary>
             public float ClutchCapacityFactor;
             /// <summary>Rpm (as a multiple of idle) where the clutch starts to bite during a launch.</summary>
@@ -58,6 +70,7 @@ namespace NoHesi.Core
                 DownshiftRpmFraction = 0.45f,
                 DownshiftMaxRpmFraction = 0.9f,
                 MinShiftIntervalS = 0.35f,
+                UpshiftDwellS = 0.05f,
                 ClutchCapacityFactor = 1.6f,
                 ClutchBiteIdleMultiple = 1.5f,
                 ClutchFullIdleMultiple = 4.0f,
@@ -92,6 +105,8 @@ namespace NoHesi.Core
         float lastShiftDirection;
         float tractionCut;
         bool launchActive;
+        float upshiftDwell;
+        bool shiftCutActive;
 
         public EngineModel(BikeSpec spec) : this(spec, Settings.Default) { }
 
@@ -129,6 +144,21 @@ namespace NoHesi.Core
         /// <summary>Current gear, 0 = neutral.</summary>
         public int Gear => gear;
         public bool IsShifting => shiftTimer > 0f;
+        /// <summary>True while a shift without a full quickshifter is cutting the ignition and matching the revs.</summary>
+        public bool ShiftCutActive => shiftCutActive;
+        /// <summary>
+        /// Engine inertia as the rear wheel feels it (kg·m²): engineInertia × overall ratio² while the clutch is locked,
+        /// 0 while it slips, is open or the box is in neutral. The Runtime adds it to the rear wheel's own inertia.
+        /// </summary>
+        public float ReflectedInertiaKgM2
+        {
+            get
+            {
+                if (!clutchLocked) return 0f;
+                float ratio = spec.OverallRatio(gear);
+                return MathUtil.Max(0f, spec.engineInertia) * ratio * ratio;
+            }
+        }
         public float ShiftTimer => shiftTimer;
         public bool ClutchLocked => clutchLocked;
         /// <summary>0 = clutch transmitting nothing, 1 = locked.</summary>
@@ -164,6 +194,8 @@ namespace NoHesi.Core
             lastShiftDirection = 0f;
             tractionCut = 0f;
             launchActive = false;
+            upshiftDwell = 0f;
+            shiftCutActive = false;
             RearSlip = 0f;
             inThrottle = inClutch = inWheelRadS = 0f;
             inShiftUp = inShiftDown = false;
@@ -229,14 +261,19 @@ namespace NoHesi.Core
                 else if (!IsShifting && timeSinceShift >= cfg.MinShiftIntervalS && inRearGrounded && inClutch < 0.5f)
                 {
                     float wheelRpmNow = spec.WheelRadSToRpm(inWheelRadS, gear);
-                    if (gear < spec.GearCount && wheelRpmNow >= redline * cfg.UpshiftRpmFraction && inThrottle > 0.05f)
-                        TryShift(+1, inWheelRadS);
+                    bool wantUp = gear < spec.GearCount && wheelRpmNow >= redline * cfg.UpshiftRpmFraction && inThrottle > 0.05f;
+                    upshiftDwell = wantUp ? upshiftDwell + dt : 0f;
+                    if (wantUp)
+                    {
+                        if (upshiftDwell >= cfg.UpshiftDwellS) { TryShift(+1, inWheelRadS); upshiftDwell = 0f; }
+                    }
                     else if (gear > 1 && wheelRpmNow < redline * cfg.DownshiftRpmFraction)
                     {
                         float after = spec.WheelRadSToRpm(inWheelRadS, gear - 1);
                         if (after < redline * cfg.DownshiftMaxRpmFraction) TryShift(-1, inWheelRadS);
                     }
                 }
+                else upshiftDwell = 0f;
             }
 
             float ratio = spec.OverallRatio(gear);
@@ -272,7 +309,10 @@ namespace NoHesi.Core
 
             // ---- Clutch ----
             float pedal = 1f - inClutch;
-            if (IsShifting) pedal *= MathUtil.Clamp01(spec.quickshifter);
+            float quickshift = MathUtil.Clamp01(spec.quickshifter);
+            // Shift cut (design §6.7): in gear, on the ground, lever out, no full quickshifter.
+            shiftCutActive = IsShifting && quickshift < 1f && inGear && inRearGrounded && pedal > 0.5f;
+            if (IsShifting) pedal *= quickshift;
             float capacityFull = cfg.ClutchCapacityFactor * MathUtil.Max(1f, spec.peakTorqueNm);
             float biteRpm = idle * cfg.ClutchBiteIdleMultiple;
             float fullRpm = MathUtil.Max(biteRpm + 1f, idle * cfg.ClutchFullIdleMultiple);
@@ -297,7 +337,21 @@ namespace NoHesi.Core
             }
 
             float transmitted;
-            if (clutchLocked)
+            if (shiftCutActive)
+            {
+                // The rider (or the ECU) cuts the ignition to the quickshifter fraction and matches the revs to the gear
+                // just selected: they fall with the cut on the way up and are blipped on the way down, arriving at the
+                // wheel-imposed rpm as the shift completes, so the clutch re-locks with no slip left to dump.
+                clutchLocked = false;
+                float matchRpm = MathUtil.Clamp(wheelRpmInGear, idle, redline);
+                rpm += (matchRpm - rpm) * MathUtil.Clamp01(dt / MathUtil.Max(dt, shiftTimer));   // exactly matched on the last step of the cut
+                limiterCut = MathUtil.Clamp01((rpm - (redline - band)) / band);
+                throttleApplied = mappedThrottle * quickshift * (1f - limiterCut);
+                engineTorqueNm = spec.EngineTorque(rpm, throttleApplied);
+                transmitted = quickshift * engineTorqueNm;
+                clutchEngagement = quickshift;
+            }
+            else if (clutchLocked)
             {
                 rpm = wheelRpmInGear;
                 // Re-evaluate limiter/torque at the wheel-imposed rpm (downshift over-rev, etc.).

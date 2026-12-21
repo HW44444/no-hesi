@@ -31,22 +31,64 @@ namespace NoHesi.Tests.Physics
 
         [TestCase(1f)]
         [TestCase(-1f)]
-        public void Countersteer_InitialLeanRateOpposesSteer_ThenSettlesWithIt(float steer)
+        public void Countersteer_WheelFlicksAway_WhileTheRollStartsTheCommandedWayAtOnce(float steer)
         {
+            // Design §6.3 and a real motorcycle: the front wheel goes the other way for a moment, the roll does not.
             var spec = Spec();
             var sim = Sim(spec, out var model);
             sim.Reset(30f);
-            float sumRate = 0f; int n = 0;
-            while (sim.Time < 0.08f) { sim.Step(steer); sumRate += sim.LeanRateDegS; n++; }
-            float meanEarlyRate = sumRate / n;
-            Assert.Less(meanEarlyRate * steer, 0f, "mean lean rate in the first 80 ms must be opposite to the steer");
-            Assert.Less(sim.LeanDeg * steer, 0f, "the bike briefly leans the other way");
-            Assert.Greater(System.Math.Abs(sim.LeanDeg), 0.5f, "the counter-lean must be visible");
-            while (sim.Time < 0.4f) sim.Step(steer);
-            Assert.Greater(sim.LeanRateDegS * steer, 0f, "after the pulse the lean rate follows the steer");
-            Assert.Greater(sim.LeanDeg * steer, 10f);
+            sim.Step(steer);
+            Assert.Less(sim.LastOutput.SteerAngleDeg * steer, 0f, "the first steer angle opposes the input");
+            Assert.Greater(sim.LastOutput.RollTorqueNm * steer, 0f, "the roll torque is towards the commanded side from the first step");
+            float minLean = 0f, sumRate = sim.LeanRateDegS * steer; int n = 1;
+            while (sim.Time < 0.08f)
+            {
+                sim.Step(steer);
+                sumRate += sim.LeanRateDegS * steer; n++;
+                minLean = MathUtil.Min(minLean, sim.LeanDeg * steer);
+            }
+            Assert.Greater(sumRate / n, 5f, "the lean rate follows the steer from the start: no wrong-way phase, no dead time");
+            Assert.GreaterOrEqual(minLean, -0.05f, "the bike never leans the wrong way");
+            Assert.Greater(sim.LeanDeg * steer, 1f, "80 ms after the input the bike is already leaning into the turn");
+            while (sim.Time < 0.6f) sim.Step(steer);
+            Assert.Greater(sim.LastOutput.SteerAngleDeg * steer, 0f, "the flick has decayed: the steer angle is into the turn");
             float lean = sim.Run(steer, 3f);
             Assert.AreEqual(model.TargetLeanDeg(steer, 30f, 1f), lean, 1.5f);
+        }
+
+        [Test]
+        public void Countersteer_WrongWayLeanPulseIsAnOption_OffByDefault()
+        {
+            Assert.AreEqual(0f, LeanModel.Settings.Default.CountersteerLeanRad, 1e-6f);
+            var spec = Spec();
+            var sim = Sim(spec, out var model);
+            var cfg = model.Config; cfg.CountersteerLeanRad = 0.3f; model.Config = cfg;
+            sim.Reset(30f);
+            float minLean = 0f;
+            while (sim.Time < 0.12f) { sim.Step(1f); minLean = MathUtil.Min(minLean, sim.LeanDeg); }
+            Assert.Less(minLean, -0.15f, "with the option on the bike dips the other way first");
+            Assert.Less(sim.LastOutput.CountersteerPulseDeg, 0f);
+            Assert.Greater(sim.Run(1f, 3f), 40f, "and still settles into the turn");
+        }
+
+        [Test]
+        public void CommandLag_SmoothsTheTargetWithoutDelayingIt()
+        {
+            var spec = Spec();
+            var model = new LeanModel(spec);
+            model.Reset();
+            var first = model.Step(new LeanModel.Input { Steer = 1f, SpeedMs = 30f, GripMultiplier = 1f, Grounded = true, Dt = 0.01f });
+            Assert.Greater(first.EffectiveTargetLeanDeg, 0.1f * first.TargetLeanDeg, "the lagged target moves on the very first step");
+            Assert.Less(first.EffectiveTargetLeanDeg, 0.3f * first.TargetLeanDeg, "but not all the way");
+            LeanModel.Output o = first;
+            for (int k = 0; k < 7; k++) o = model.Step(new LeanModel.Input { Steer = 1f, SpeedMs = 30f, GripMultiplier = 1f, Grounded = true, Dt = 0.01f });
+            Assert.AreEqual(1f - MathUtil.Exp(-1f), o.EffectiveTargetLeanDeg / o.TargetLeanDeg, 0.02f, "63 % after one time constant (0.08 s)");
+            model.Reset();
+            var slow = model.Step(new LeanModel.Input { Steer = 1f, SpeedMs = 5f, GripMultiplier = 1f, Grounded = true, Dt = 0.01f });
+            Assert.AreEqual(slow.TargetLeanDeg * slow.StabilityBlend, slow.EffectiveTargetLeanDeg, 1e-3f, "below the countersteer speed there is no lag (only the walking-mode fade)");
+            model.ResetWithSteer(0.5f);
+            var settled = model.Step(new LeanModel.Input { Steer = 0.5f, SpeedMs = 30f, LeanDeg = 20f, GripMultiplier = 1f, Grounded = true, Dt = 0.01f });
+            Assert.AreEqual(settled.TargetLeanDeg, settled.EffectiveTargetLeanDeg, 1e-3f, "ResetWithSteer starts on the target: a settled bike sees no transient");
         }
 
         [Test]
@@ -119,36 +161,161 @@ namespace NoHesi.Tests.Physics
             Assert.Greater(model.TargetLeanDeg(0.7f, 27.78f, 1f), 45f, "45 degrees is reachable at 100 km/h");
         }
 
+        static LeanModel.Settings Expert()
+        {
+            var cfg = LeanModel.Settings.Default;
+            cfg.LowSpeedAssist = 0f;
+            return cfg;
+        }
+
         [Test]
-        public void LowSpeed_DivergesWithoutInput()
+        public void WalkingMode_IsTheDefault_TheBikeIsHeldUpBelowTheStabilitySpeed()
+        {
+            // Design §6.2: below 15 km/h the lean target is zero and the bars steer the wheel directly, so the bike can be
+            // ridden away from a stop without falling over.
+            Assert.AreEqual(1f, LeanModel.Settings.Default.LowSpeedAssist, 1e-6f);
+            var spec = Spec();
+            foreach (float v in new[] { 0f, 0.5f, 1f, 2f, 3f, 4f, 5f, 6f })
+            {
+                var sim = Sim(spec, out _);
+                sim.Reset(v, 6f);
+                float lean = sim.Run(0f, 5f);
+                Assert.AreEqual(0f, lean, 0.3f, $"no input at {v} m/s: the bike comes upright and stays there");
+                sim.Reset(v, 0f);
+                float maxAbs = 0f;
+                while (sim.Time < 5f) { sim.Step(1f); maxAbs = MathUtil.Max(maxAbs, MathUtil.Abs(sim.LeanDeg)); }
+                Assert.Less(maxAbs, spec.maxLeanDeg * 0.6f, $"full steer at {v} m/s never throws the bike over");
+            }
+            var model = new LeanModel(spec);
+            model.Reset();
+            var o = model.Step(new LeanModel.Input { Steer = 1f, SpeedMs = 0f, GripMultiplier = 1f, Grounded = true, Dt = 0.01f });
+            Assert.AreEqual(0f, o.EffectiveTargetLeanDeg, 1e-4f, "lean target zero at standstill");
+            Assert.AreEqual(spec.maxSteerDeg * spec.steerResponse, o.SteerAngleDeg, 1e-3f, "the bars turn the front wheel directly");
+            Assert.AreEqual(0f, o.RollTorqueNm, 1e-3f, "and steering a stationary bike does not push it over");
+        }
+
+        [Test]
+        public void ExpertMode_LowSpeed_DivergesWithoutInput()
         {
             var spec = Spec();
-            var sim = Sim(spec, out _);
+            var model = new LeanModel(spec, Expert());
+            var sim = new LeanResponseSimulator(spec, model);
             sim.Reset(2f, 2f);
             float lean = sim.Run(0f, 6f);
             Assert.Greater(lean, 30f, "an unbalanced bike at walking pace falls over");
-            sim.Reset(0f, -2f);
+            sim.Reset(1.5f, -2f);
             lean = sim.Run(0f, 6f);
             Assert.Less(lean, -30f);
         }
 
+        [Test]
+        public void ExpertMode_TheFallIsPacedByGravity_NotByTheControllersDamper()
+        {
+            // The same pendulum under gravity alone, as the reference.
+            var spec = Spec();
+            var model = new LeanModel(spec, Expert());
+            var sim = new LeanResponseSimulator(spec, model);
+            float mgh = model.Mgh, inertia = sim.RollInertia;
+            float th = 2f * MathUtil.Deg2Rad, w = 0f, tGravity = 0f;
+            while (th < 30f * MathUtil.Deg2Rad) { w += mgh * MathUtil.Sin(th) / inertia * 0.01f; th += w * 0.01f; tGravity += 0.01f; }
+
+            sim.Reset(1.5f, 2f);
+            float tFall = -1f;
+            while (sim.Time < 6f) { sim.Step(0f); if (sim.LeanDeg > 30f) { tFall = sim.Time; break; } }
+            Assert.Greater(tFall, 0f);
+            Assert.GreaterOrEqual(tFall, tGravity * 0.99f, "never faster than gravity (LowSpeedInstability is 0)");
+            Assert.LessOrEqual(tFall, tGravity * 1.35f, $"within a third of the free pendulum's {tGravity:0.00} s; was {tFall:0.00} s");
+
+            // With the damper left at full strength (the old behaviour) the same fall takes several times as long.
+            var cfg = Expert(); cfg.LowSpeedDamping = 1f; model.Config = cfg;
+            sim.Reset(1.5f, 2f);
+            float tDamped = 6f;
+            while (sim.Time < 6f) { sim.Step(0f); if (sim.LeanDeg > 30f) { tDamped = sim.Time; break; } }
+            Assert.Greater(tDamped, tFall * 2f, "the damping fade is what makes the fall real");
+        }
+
         [TestCase(2f)]
-        [TestCase(0f)]
-        [TestCase(1f)]
-        public void LowSpeed_SteerFeedbackKeepsItUpright(float speed)
+        [TestCase(1.5f)]
+        [TestCase(1.2f)]
+        public void ExpertMode_SteerFeedbackKeepsItUpright(float speed)
         {
             var spec = Spec();
-            var sim = Sim(spec, out _);
+            var sim = new LeanResponseSimulator(spec, new LeanModel(spec, Expert()));
             sim.Reset(speed, 2f);
             float maxAbs = 0f;
             while (sim.Time < 10f)
             {
-                float steer = MathUtil.Clamp(0.08f * sim.LeanDeg + 0.02f * sim.LeanRateDegS, -1f, 1f);   // steer into the fall
-                sim.Step(steer);
+                sim.Step(LeanModel.BalanceSteer(sim.LeanDeg, sim.LeanRateDegS, speed));   // steer into the fall
                 if (System.Math.Abs(sim.LeanDeg) > maxAbs) maxAbs = System.Math.Abs(sim.LeanDeg);
             }
             Assert.Less(maxAbs, 10f);
             Assert.Less(System.Math.Abs(sim.LeanDeg), 2f);
+        }
+
+        [Test]
+        public void FootDown_HoldsAStoppedBikeUp_ButNotPastWhatLegsCanHold()
+        {
+            var spec = Spec();
+            var model = new LeanModel(spec, Expert());            // no controller at a stop: only the rider's feet
+            var sim = new LeanResponseSimulator(spec, model);
+            Assert.AreEqual(1f, model.FootDownWeight(0f), 1e-6f);
+            Assert.AreEqual(0f, model.FootDownWeight(model.Config.FootDownSpeedMs), 1e-6f);
+            Assert.AreEqual(0f, model.FootDownWeight(5f), 1e-6f);
+            foreach (float start in new[] { 2f, -10f, 15f })
+            {
+                sim.Reset(0f, start);
+                float lean = sim.Run(0f, 5f);
+                Assert.AreEqual(0f, lean, 0.5f, $"stopped at {start} deg of lean: the rider's feet bring it upright");
+            }
+            float holdable = MathUtil.Asin(model.Config.FootDownMaxTorque) * MathUtil.Rad2Deg;
+            sim.Reset(0f, holdable + 5f);
+            Assert.Greater(sim.Run(0f, 5f), 45f, "past what legs can hold, a stopped bike still goes over");
+            sim.Reset(1.5f, 2f);
+            Assert.Greater(sim.Run(0f, 5f), 45f, "rolling at walking pace the feet are up: expert mode still needs balancing");
+
+            var cfg = Expert(); cfg.FootDownSpeedMs = 0f; model.Config = cfg;
+            sim.Reset(0f, 2f);
+            Assert.Greater(sim.Run(0f, 6f), 45f, "0 switches the feet off");
+            var air = model.Step(new LeanModel.Input { SpeedMs = 0f, LeanDeg = 5f, GripMultiplier = 1f, Grounded = false, Dt = 0.01f });
+            Assert.AreEqual(0f, air.FootDown, 1e-6f, "no feet on the ground in the air");
+        }
+
+        [Test]
+        public void BalanceSteer_HelpsAtWalkingPace_AndIsSilentAtSpeed()
+        {
+            Assert.AreEqual(0.08f * 5f + 0.02f * 10f, LeanModel.BalanceSteer(5f, 10f, 1f), 1e-5f, "steer into the fall below the fade");
+            Assert.AreEqual(1f, LeanModel.BalanceSteer(40f, 0f, 0f), 1e-6f, "clamped");
+            Assert.AreEqual(0.5f * 0.4f, LeanModel.BalanceSteer(5f, 0f, 3f), 1e-5f, "half faded at 3 m/s");
+            Assert.AreEqual(0f, LeanModel.BalanceSteer(5f, 10f, 4f), 1e-6f, "at speed the same sign would be a lean command: silent");
+            Assert.AreEqual(0f, LeanModel.BalanceSteer(-30f, -50f, -40f), 1e-6f, "either direction of travel");
+        }
+
+        [Test]
+        public void BalanceSteer_NeverSteersTheBikeIntoALeanAtAnySpeed()
+        {
+            // The helper used by scripted riders (PlayMode rig, scenario runner). Un-faded it is a positive feedback loop at
+            // speed (steer follows lean, lean target follows steer) and runs every catalog bike to full lean.
+            foreach (var id in BikeCatalog.Ids)
+            {
+                var spec = BikeCatalog.Get(id);
+                for (float v = 0f; v <= 80f; v += v < 8f ? 0.5f : 4f)
+                {
+                    var sim = Sim(spec, out _);
+                    sim.Reset(v, 1f);
+                    float late = 0f;
+                    while (sim.Time < 8f)
+                    {
+                        sim.Step(LeanModel.BalanceSteer(sim.LeanDeg, sim.LeanRateDegS, v));
+                        if (sim.Time > 3f) late = MathUtil.Max(late, MathUtil.Abs(sim.LeanDeg));
+                    }
+                    Assert.Less(late, 2f, $"{id} at {v} m/s");
+                }
+            }
+            var raw = Sim(Spec(), out _);
+            raw.Reset(20f, 1f);
+            float runaway = 0f;
+            while (raw.Time < 4f) { raw.Step(MathUtil.Clamp(0.08f * raw.LeanDeg + 0.02f * raw.LeanRateDegS, -1f, 1f)); runaway = MathUtil.Max(runaway, MathUtil.Abs(raw.LeanDeg)); }
+            Assert.Greater(runaway, 20f, "the un-faded law is the runaway this guards against");
         }
 
         [TestCase(25f, 0.6f)]
@@ -300,7 +467,9 @@ namespace NoHesi.Tests.Physics
             Assert.AreEqual(1f, half, 1e-4f, "half the lean weight on twice the fade-start slip sits exactly at the start of the fade");
             Assert.AreEqual(0f, model.GripAuthority(spinning, 0.1f, 0f), 1e-6f, "a sliding FRONT takes the balance away at any lean");
 
-            // Through Step: a launch with the rear spinning, upright, keeps the balancing torque the rider's steer asks for.
+            // Through Step (expert mode, where the bars balance the bike): a launch with the rear spinning, upright, keeps the
+            // balancing torque the rider's steer asks for.
+            model.Config = Expert();
             model.Reset();
             var launchGrip = model.Step(new LeanModel.Input { Steer = 0.4f, SpeedMs = 1f, LeanDeg = 1f, GripMultiplier = 1f, Grounded = true, FrontSlip = 0.1f, RearSlip = 0.2f, Dt = 0.01f });
             model.Reset();
@@ -317,7 +486,8 @@ namespace NoHesi.Tests.Physics
         {
             Assert.AreEqual(0f, LeanModel.Settings.Default.LowSpeedInstability, 1e-6f, "no scripted fall torque on top of gravity");
             var spec = Spec();
-            var sim = Sim(spec, out var model);
+            var model = new LeanModel(spec, Expert());
+            var sim = new LeanResponseSimulator(spec, model);
             sim.Reset(1.5f, 2f);
             float lean = sim.Run(0f, 6f);
             Assert.Greater(lean, 45f, "gravity in the plant topples an unbalanced bike at walking pace");
@@ -412,6 +582,171 @@ namespace NoHesi.Tests.Physics
             Assert.AreEqual(model.Config.HangOffFraction * spec.cgHeightM * MathUtil.Sin(40f * MathUtil.Deg2Rad), o.LateralComShiftM, 1e-4f);
             o = model.Step(new LeanModel.Input { SpeedMs = 20f, LeanDeg = -40f, GripMultiplier = 1f, Grounded = true, Dt = 0.01f });
             Assert.Less(o.LateralComShiftM, 0f);
+        }
+        // ------------------------------------------------------------------ friction-limited lean
+
+        static float HoldableLean(BikeSpec spec, float wetness, float surfaceGrip, bool warm, out TireModel tyre)
+        {
+            tyre = new TireModel(spec);
+            if (warm) tyre.SetWarmup01(1f);
+            return tyre.HoldableLeanDeg(wetness, surfaceGrip, LeanModel.Settings.Default.GripLeanUtilisation);
+        }
+
+        [Test]
+        public void GripLeanLimit_AHeldSteerInputNeverAsksTheTyresForMoreThanTheyHave()
+        {
+            // The controller steers to the kinematic radius of the lean, so the tyres must supply g·tan(lean). For every
+            // catalog bike, speed and condition the settled full-steer target stays inside the friction at that lean.
+            foreach (var id in BikeCatalog.Ids)
+            {
+                var spec = BikeCatalog.Get(id);
+                foreach (var (wetness, surface, warm, name) in new[] { (0f, 1f, true, "dry warm"), (0f, 1f, false, "dry cold"), (1f, 1f, true, "wet"), (1f, 1f, false, "wet cold"), (1f, 0.85f, false, "wet paint") })
+                {
+                    float limit = HoldableLean(spec, wetness, surface, warm, out var tyre);
+                    for (float kmh = 20f; kmh <= 320f; kmh += 10f)
+                    {
+                        var model = new LeanModel(spec);
+                        model.ResetWithSteer(1f);
+                        LeanModel.Output o = default;
+                        for (int k = 0; k < 3; k++)
+                            o = model.Step(new LeanModel.Input { Steer = 1f, SpeedMs = Units.KmhToMs(kmh), GripMultiplier = 1f, GripLeanLimitDeg = limit, Grounded = true, Dt = 0.01f });
+                        float need = MathUtil.Tan(o.TargetLeanDeg * MathUtil.Deg2Rad);
+                        float have = tyre.FrictionCoefficient(tyre.RearReferenceLoadN, tyre.RearReferenceLoadN, o.TargetLeanDeg, wetness, surface);
+                        Assert.LessOrEqual(need, 0.95f * have, $"{id} {name} {kmh} km/h: target {o.TargetLeanDeg:0.0} deg needs mu {need:0.00}, the tyre has {have:0.00}");
+                        Assert.LessOrEqual(o.EffectiveTargetLeanDeg, o.LeanLimitDeg + 1e-3f);
+                        Assert.LessOrEqual(o.LeanLimitDeg, limit + 1e-3f);
+                    }
+                }
+            }
+        }
+
+        [Test]
+        public void GripLeanLimit_WithoutIt_TheDesignCurveAsksForMoreThanTheTyreHas()
+        {
+            // Documents why the limit exists: the stock bike's full-steer target at 90 km/h is the mechanical 58 degrees,
+            // which needs tan(58) = 1.6 g from a tyre whose edge grip there is under 0.9.
+            var spec = Spec();
+            var model = new LeanModel(spec);
+            var tyre = new TireModel(spec);
+            tyre.SetWarmup01(1f);
+            float target = model.TargetLeanDeg(1f, 25f, 1f);
+            Assert.AreEqual(spec.maxLeanDeg, target, 0.01f);
+            Assert.Greater(MathUtil.Tan(target * MathUtil.Deg2Rad), 1.5f * tyre.FrictionCoefficient(tyre.RearReferenceLoadN, tyre.RearReferenceLoadN, target, 0f, 1f));
+            float limit = tyre.HoldableLeanDeg(0f, 1f, model.Config.GripLeanUtilisation);
+            Assert.AreEqual(limit, model.TargetLeanDeg(1f, 25f, 1f, limit), 1e-3f, "with the limit the same input commands what the tyre can hold");
+            Assert.AreEqual(-limit, model.TargetLeanDeg(-1f, 25f, 1f, limit), 1e-3f);
+            Assert.AreEqual(model.TargetLeanDeg(0.3f, 25f, 1f), model.TargetLeanDeg(0.3f, 25f, 1f, limit), 1e-4f, "small inputs are untouched");
+            Assert.AreEqual(LeanModel.MinLeanLimitDeg, model.LeanLimitDeg(1f, 1f), 1e-4f, "on ice the bike can still be steered a little");
+            Assert.AreEqual(model.LeanLimitDeg(1f), model.LeanLimitDeg(1f, 0f), 1e-4f, "0 = no friction limit known");
+        }
+
+        [Test]
+        public void GripLeanLimit_FollowsAChangeOfGripSmoothly_AndThePlantSettlesOnIt()
+        {
+            var spec = Spec();
+            var model = new LeanModel(spec);
+            model.ResetWithSteer(1f);
+            LeanModel.Input In(float limit) => new LeanModel.Input { Steer = 1f, SpeedMs = 25f, GripMultiplier = 1f, GripLeanLimitDeg = limit, Grounded = true, Dt = 0.01f };
+            var o = model.Step(In(47f));
+            Assert.AreEqual(47f, o.LeanLimitDeg, 1e-3f, "the first value is taken as is");
+            o = model.Step(In(37f));                                       // a painted line for one step
+            Assert.Greater(o.LeanLimitDeg, 46.5f, "one step on a slippery patch barely moves the limit");
+            for (int k = 0; k < 24; k++) o = model.Step(In(37f));          // 0.25 s on it: one time constant
+            Assert.AreEqual(37f + 10f * MathUtil.Exp(-1f), o.LeanLimitDeg, 0.3f);
+            for (int k = 0; k < 200; k++) o = model.Step(In(37f));
+            Assert.AreEqual(37f, o.LeanLimitDeg, 0.01f);
+            Assert.AreEqual(37f, o.TargetLeanDeg, 0.01f);
+            o = model.Step(In(0f));
+            Assert.AreEqual(spec.maxLeanDeg, o.LeanLimitDeg, 1e-3f, "no limit supplied: back to the spec's own");
+
+            var sim = Sim(spec, out var m2);
+            var cfg = sim.Config; cfg.GripLeanLimitDeg = 40f; sim.Config = cfg;
+            sim.Reset(30f);
+            float max = 0f;
+            while (sim.Time < 4f) { sim.Step(1f); max = MathUtil.Max(max, sim.LeanDeg); }
+            Assert.AreEqual(40f, sim.LeanDeg, 1f, "full steer settles on the friction limit");
+            Assert.Less(max, 40f * 1.1f, "without overshooting it by much");
+        }
+
+        [Test]
+        public void StabilityAssist_AndFrictionLimit_TheSmallerOneWins()
+        {
+            var spec = Spec();
+            var model = new LeanModel(spec);
+            var s = model.Config; s.StabilityAssist = true; model.Config = s;
+            Assert.AreEqual(50f, model.LeanLimitDeg(1f, 55f), 1e-3f);
+            Assert.AreEqual(44f, model.LeanLimitDeg(1f, 44f), 1e-3f);
+        }
+
+        // ------------------------------------------------------------------ rate loop vs the rigid body
+
+        static float RollInertiaCm(BikeSpec spec) => 25f * spec.TotalMassKg / 275f;      // MotorcycleBuilder's default tensor
+
+        /// <summary>Steps the model against a body that rolls freely about its own centre of mass (tyres sliding sideways:
+        /// the lightest plant the roll torque can meet). Returns the largest number of consecutive steps on which the
+        /// roll rate changed sign, and the largest |torque| / limit after the first few steps.</summary>
+        static int FreeBodyAlternations(BikeSpec spec, float speed, bool supplyInertia, out float lateTorqueFraction, out float finalRate)
+        {
+            var model = new LeanModel(spec);
+            float inertia = RollInertiaCm(spec);
+            float lean = 0.5f, rate = 20f, prev = rate;
+            int run = 0, worst = 0;
+            lateTorqueFraction = 0f;
+            model.Reset();
+            for (int k = 0; k < 400; k++)
+            {
+                var o = model.Step(new LeanModel.Input { SpeedMs = speed, LeanDeg = lean, LeanRateDegS = rate, GripMultiplier = 1f, Grounded = true, RollInertiaKgM2 = supplyInertia ? inertia : 0f, Dt = 0.01f });
+                rate += o.RollTorqueNm / inertia * 0.01f * MathUtil.Rad2Deg;
+                lean += rate * 0.01f;
+                if (rate * prev < 0f && MathUtil.Abs(rate - prev) > 1f) { run++; if (run > worst) worst = run; } else run = 0;
+                prev = rate;
+                if (k > 10) lateTorqueFraction = MathUtil.Max(lateTorqueFraction, MathUtil.Abs(o.RollTorqueNm) / (model.Config.TorqueLimit * model.Mgh));
+            }
+            finalRate = rate;
+            return worst;
+        }
+
+        [Test]
+        public void RateLoop_DoesNotChatterAgainstTheRigidBodysOwnInertia_AnyBikeAnyHandlingTierAtTopSpeed()
+        {
+            foreach (var id in BikeCatalog.Ids)
+            {
+                for (int tier = 0; tier <= 3; tier++)
+                {
+                    var spec = UpgradeCatalog.ApplyOne(BikeCatalog.Get(id), UpgradeCategory.Handling, tier);
+                    var model = new LeanModel(spec);
+                    float top = Units.KmhToMs(spec.topSpeedKmh);
+                    float inertia = RollInertiaCm(spec);
+                    foreach (float v in new[] { 10f, 30f, top })
+                    {
+                        float stepGain = MathUtil.Min(model.NominalRateGain(v), model.MaxRateGain(inertia, 0.01f)) * model.Mgh * 0.01f / inertia;
+                        Assert.LessOrEqual(stepGain, model.Config.RateLoopMaxStepGain + 1e-4f, $"{id} tier {tier} at {v} m/s: per-step loop gain");
+                        int alternations = FreeBodyAlternations(spec, v, true, out float lateTorque, out float finalRate);
+                        Assert.LessOrEqual(alternations, 1, $"{id} tier {tier} at {v} m/s: the roll rate must not flip sign step after step");
+                        Assert.Less(lateTorque, 0.5f, $"{id} tier {tier} at {v} m/s: the torque must not sit on its limit");
+                        Assert.Less(MathUtil.Abs(finalRate), 0.5f, $"{id} tier {tier} at {v} m/s: settles");
+                    }
+                }
+            }
+        }
+
+        [Test]
+        public void RateLoop_Unbounded_IsTheLimitCycleTheBoundRemoves()
+        {
+            // The fastest bike with the Handling upgrade (+ lean damping): without the plant's inertia the nominal gain is
+            // more than twice the dead-beat gain at top speed and the loop bangs between the torque limits every step.
+            var spec = UpgradeCatalog.ApplyOne(BikeCatalog.Get(BikeCatalog.Hyperion1400R), UpgradeCategory.Handling, 3);
+            var model = new LeanModel(spec);
+            float top = Units.KmhToMs(spec.topSpeedKmh);
+            float inertia = RollInertiaCm(spec);
+            Assert.Greater(model.NominalRateGain(top) * model.Mgh * 0.01f / inertia, 2f, "nominal per-step gain is past the stability limit");
+            int alternations = FreeBodyAlternations(spec, top, false, out float lateTorque, out _);
+            Assert.Greater(alternations, 50, "unbounded: sign flips every step");
+            Assert.Greater(lateTorque, 0.99f, "at the torque limit");
+            Assert.IsTrue(float.IsPositiveInfinity(model.MaxRateGain(0f, 0.01f)), "no inertia supplied = no bound (stand-alone use of the model)");
+            var o = model.Step(new LeanModel.Input { SpeedMs = top, LeanRateDegS = 10f, GripMultiplier = 1f, Grounded = true, RollInertiaKgM2 = inertia, Dt = 0.01f });
+            Assert.AreEqual(model.MaxRateGain(inertia, 0.01f), o.RateGain, 1e-4f, "the applied gain is the bound");
+            Assert.Less(o.RateGain, model.NominalRateGain(top));
         }
     }
 }

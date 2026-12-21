@@ -169,5 +169,119 @@ namespace NoHesi.Tests.Physics
             float full = t.FrictionCoefficient(refLoad, refLoad, 0f, 0f, 1f);
             Assert.AreEqual(full * 0.5f, t.FrictionCoefficient(refLoad, refLoad, 0f, 0f, 0.5f), 1e-5f);
         }
+        [Test]
+        public void Evaluate_AndFrictionCoefficient_AreOneFormula_WithOneFloor()
+        {
+            var t = Warm(Spec());
+            float refLoad = t.FrontReferenceLoadN;
+            foreach (float lean in new[] { 0f, 30f, 50f, 65f })
+                foreach (float wet in new[] { 0f, 0.5f, 1f })
+                    foreach (float surface in new[] { 1f, 0.55f, 0.02f, 0f })
+                    {
+                        float mu = t.FrictionCoefficient(1.4f * refLoad, refLoad, lean, wet, surface);
+                        var g = t.Evaluate(1.4f * refLoad, refLoad, lean, wet, surface, 1f, 0f, 0f);
+                        Assert.AreEqual(mu, g.Mu, 1e-6f, $"lean {lean} wet {wet} surface {surface}");
+                        Assert.GreaterOrEqual(mu, TireModel.MinFrictionCoefficient);
+                        Assert.AreEqual(g.Mu, g.Forward.ExtremumValue, 1e-6f);
+                    }
+            Assert.AreEqual(TireModel.MinFrictionCoefficient, t.FrictionCoefficient(refLoad, refLoad, 0f, 0f, 0f), 1e-6f, "the floor is applied on both paths");
+        }
+
+        [Test]
+        public void HoldableLean_IsWhereCorneringForceMeetsTheFrictionAtThatLean()
+        {
+            var spec = Spec();
+            var t = Warm(spec);
+            float refLoad = t.RearReferenceLoadN;
+            foreach (float wet in new[] { 0f, 0.4f, 1f })
+                foreach (float surface in new[] { 1f, 0.85f, 0.55f })
+                    foreach (float u in new[] { 0.8f, 0.9f, 1f })
+                    {
+                        float lean = t.HoldableLeanDeg(wet, surface, u);
+                        float need = MathUtil.Tan(lean * MathUtil.Deg2Rad);
+                        float have = u * t.FrictionCoefficient(refLoad, refLoad, lean, wet, surface);
+                        Assert.AreEqual(have, need, 0.005f, $"wet {wet} surface {surface} utilisation {u}: tan(lean) = u x mu(lean)");
+                        Assert.Greater(MathUtil.Tan((lean + 1f) * MathUtil.Deg2Rad), u * t.FrictionCoefficient(refLoad, refLoad, lean + 1f, wet, surface), "a degree more is past it");
+                    }
+            float dryWarm = t.HoldableLeanDeg(0f, 1f, 0.9f);
+            float wetWarm = t.HoldableLeanDeg(1f, 1f, 0.9f);
+            var cold = new TireModel(spec);
+            float dryCold = cold.HoldableLeanDeg(0f, 1f, 0.9f);
+            Assert.That(dryWarm, Is.InRange(45f, 49f), "stock tyre, dry and warm");
+            Assert.That(dryCold, Is.InRange(42f, 45f), "cold tyres hold less");
+            Assert.That(wetWarm, Is.InRange(33f, 38f), "wet holds much less");
+            Assert.Less(dryWarm, spec.maxLeanDeg, "the stock tyre cannot hold the mechanical lean limit: grip, not clearance, is the limit");
+            Assert.Less(t.HoldableLeanDeg(1f, 0.55f, 0.9f), wetWarm, "a wet painted line holds less still");
+            float prev = float.MaxValue;
+            for (float w = 0f; w <= 1.0001f; w += 0.1f)
+            {
+                float lean = t.HoldableLeanDeg(w, 1f, 0.9f);
+                Assert.LessOrEqual(lean, prev + 1e-3f, "non-increasing in wetness");
+                prev = lean;
+            }
+            var sticky = spec.Clone(); sticky.tireGripDry = 2.6f;
+            Assert.Greater(new TireModel(sticky).HoldableLeanDeg(0f, 1f, 0.9f), 55f, "a sticky enough tyre gets near the mechanical limit");
+        }
+
+        [Test]
+        public void LocalWeatherGrip_ASheleteredSurfaceIsStrippedWithItsOwnMultiplier()
+        {
+            // SurfaceProvider: a tunnel deck has 35 % of the weather's wetness and grip lerp(1, weatherGrip, 0.35).
+            float weatherGrip = 0.62f, weatherWetness = 1f;
+            float tunnelWetness = 0.35f * weatherWetness;
+            float tunnelSampleGrip = 1f * MathUtil.Lerp(1f, weatherGrip, 0.35f);          // asphalt x local weather
+            float local = TireModel.LocalWeatherGrip(weatherGrip, weatherWetness, tunnelWetness);
+            Assert.AreEqual(MathUtil.Lerp(1f, weatherGrip, 0.35f), local, 1e-5f);
+            Assert.AreEqual(1f, TireModel.SurfaceTypeGrip(tunnelSampleGrip, local), 1e-5f, "asphalt in a tunnel is asphalt: factor 1, not 1.40");
+            Assert.Greater(TireModel.SurfaceTypeGrip(tunnelSampleGrip, weatherGrip), 1.35f, "stripping with the global multiplier is the bug");
+            Assert.AreEqual(weatherGrip, TireModel.LocalWeatherGrip(weatherGrip, weatherWetness, weatherWetness), 1e-6f, "open road: the weather's own multiplier");
+            Assert.AreEqual(1f, TireModel.LocalWeatherGrip(weatherGrip, weatherWetness, 0f), 1e-6f, "a dry spot carries no weather penalty");
+            Assert.AreEqual(1f, TireModel.LocalWeatherGrip(1f, 0f, 0f), 1e-6f, "dry weather");
+            Assert.AreEqual(0.8f, TireModel.LocalWeatherGrip(0.8f, 0f, 0.3f), 1e-6f, "no weather wetness to compare with: the multiplier as given");
+            Assert.AreEqual(1f, TireModel.LocalWeatherGrip(0f, 1f, 1f), 1e-6f, "no multiplier");
+
+            // And the tyre is then far grippier in the tunnel than in the open: the design's tactical relief.
+            var t = Warm(Spec());
+            float refLoad = t.RearReferenceLoadN;
+            float open = t.FrictionCoefficient(refLoad, refLoad, 0f, weatherWetness, 1f);
+            float tunnel = t.FrictionCoefficient(refLoad, refLoad, 0f, tunnelWetness, TireModel.SurfaceTypeGrip(tunnelSampleGrip, local));
+            Assert.Greater(tunnel, open * 1.2f);
+            Assert.Less(tunnel, t.FrictionCoefficient(refLoad, refLoad, 0f, 0f, 1f), "but not grippier than dry asphalt");
+        }
+
+        [Test]
+        public void FrictionCurve_RisesToThePeak_FallsToTheSlidingValue_ThenStaysFlat()
+        {
+            var t = Warm(Spec());
+            var g = t.Evaluate(1300f, t.FrontReferenceLoadN, 0f, 0f, 1f, 1f, 0f, 0f);
+            var c = g.Forward;
+            Assert.AreEqual(0f, c.Evaluate(0f), 1e-6f);
+            Assert.AreEqual(c.ExtremumValue, c.Evaluate(c.ExtremumSlip), 1e-5f);
+            Assert.AreEqual(c.AsymptoteValue, c.Evaluate(c.AsymptoteSlip), 1e-5f);
+            Assert.AreEqual(c.AsymptoteValue, c.Evaluate(5f), 1e-5f);
+            Assert.AreEqual(c.Evaluate(0.1f), c.Evaluate(-0.1f), 1e-6f, "magnitude only");
+            float prev = 0f;
+            for (float slip = 0f; slip <= c.ExtremumSlip + 1e-4f; slip += 0.01f) { float v = c.Evaluate(slip); Assert.GreaterOrEqual(v, prev - 1e-6f); prev = v; }
+            for (float slip = c.ExtremumSlip; slip <= 1f; slip += 0.01f) { float v = c.Evaluate(slip); Assert.LessOrEqual(v, prev + 1e-6f); prev = v; }
+            Assert.Greater(c.Evaluate(0.5f * c.ExtremumSlip), 0.7f * c.ExtremumValue, "most of the grip is there by half the peak slip");
+        }
+
+        [Test]
+        public void SetWarmup_SetsTheTemperatureDirectly()
+        {
+            var spec = Spec();
+            var t = new TireModel(spec);
+            Assert.AreEqual(t.Config.WarmupStartFactor, t.WarmupFactor, 1e-6f, "as spawned");
+            t.SetWarmup01(1f);
+            Assert.AreEqual(1f, t.Warmup01, 1e-6f);
+            Assert.AreEqual(1f, t.WarmupFactor, 1e-6f);
+            t.SetWarmup01(0.5f);
+            Assert.AreEqual(0.5f, t.Warmup01, 1e-5f);
+            t.Step(10f, spec.tireWarmupS * 0.5f);
+            Assert.AreEqual(1f, t.Warmup01, 1e-4f, "and keeps warming from there");
+            t.Reset();
+            Assert.AreEqual(0f, t.Warmup01, 1e-6f);
+            Assert.AreEqual(t.WarmupFactor * (1f - t.Config.WetCoolingLoss), t.TemperatureFactor(1f), 1e-6f);
+        }
     }
 }

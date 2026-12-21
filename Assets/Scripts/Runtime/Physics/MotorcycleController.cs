@@ -30,6 +30,7 @@ namespace NoHesi
 
         [Header("Assists")]
         [Tooltip("Stability assist: +25% self-righting and lean limited to 50 degrees.")] public bool stabilityAssist = false;
+        [Tooltip("ECU traction control switch (only acts on a spec whose tractionControlSlip is above zero, i.e. ECU tier 3). The controller feeds the rear wheel's forward slip to the engine model every step.")] public bool tractionControl = true;
         [Tooltip("Accept the WheelieSystem's assist input shaping (rear brake added, throttle scaled) through ApplyAssistInput. The wheelie assist is input shaping only (design §7.8); there is no assist torque in the controller.")] public bool acceptAssistInput = true;
 
         [Header("Force multipliers")]
@@ -39,6 +40,13 @@ namespace NoHesi
         [Tooltip("Height of the aerodynamic centre above the CoM (m); a positive value lifts the front slightly at speed.")] public float aeroCentreHeightOffsetM = 0.1f;
         [Tooltip("Apply rolling resistance (spec.rollingResistance x weight) while a wheel is on the ground.")] public bool rollingResistance = true;
         [Tooltip("Speed (m/s) below which rolling resistance fades out so the bike settles.")] public float rollingResistanceFadeMs = 0.5f;
+
+        [Header("Driveline")]
+        [Tooltip("While the clutch is locked, give the rear wheel the engine's inertia (spec.engineInertia x overall ratio²) on top of its own, so wheelspin and lock-up build at the rate a real driveline allows instead of within one physics step. A matching torque turns that inertia at the bike's own acceleration, so straight-line performance is unchanged. Untick if a gear change visibly disturbs the rear wheel in your Unity version (WheelCollider.mass is changed at run time).")] public bool reflectEngineInertia = true;
+        [Tooltip("Seconds of smoothing on the bike's acceleration used for that matching torque.")] public float drivelineAccelSmoothingS = 0.05f;
+
+        [Header("Road and surface sampling")]
+        [Tooltip("Physics steps between samples of the road under the bike (surface type, wetness, bridge flag). 1 = every step; 2 at 100 Hz is every 0.6 m at 108 km/h. One sample serves the tyres and the crosswind.")] [Range(1, 10)] public int roadSampleInterval = 2;
 
         [Header("Aerodynamic lift / downforce (spec.liftCoefficient, design §6.8)")]
         [Tooltip("Apply 0.5·ρ·liftCoefficient·v² along the bike's up axis at the front axle: positive = lift (unloads the front), negative = winglet downforce (steadies the front, wheelies harder above 200 km/h).")] public bool aerodynamicLift = true;
@@ -118,6 +126,15 @@ namespace NoHesi
         float windBlend, windNoiseTime, windMs;
         Vector3 windDirection;
         float lastSurfaceTypeGrip = 1f;
+        // road / weather sample, refreshed every roadSampleInterval steps
+        int stepsToRoadSample;
+        float surfaceWetness, localWeatherGrip = 1f;
+        bool onBridge;
+        Vector3 roadRight;
+        bool hasRoadRight;
+        // driveline
+        float bareRearWheelMass = -1f, appliedReflectedInertia;
+        float drivelineAccel;
 
         public event Action<MotorcycleTelemetry> TelemetryUpdated;
 
@@ -134,6 +151,10 @@ namespace NoHesi
         public Vector3 Velocity => body != null ? body.GetPointVelocity(body.worldCenterOfMass) : Vector3.zero;
         public bool IsCrashed => crashed;
         public float CurrentGripMultiplier => gripMultiplier;
+        /// <summary>Weather grip multiplier at the bike's own position (a tunnel deck is drier than the open road).</summary>
+        public float LocalWeatherGripMultiplier => localWeatherGrip;
+        /// <summary>Engine inertia currently added to the rear wheel (kg·m²; 0 while the clutch slips or the option is off).</summary>
+        public float ReflectedEngineInertia => appliedReflectedInertia;
         /// <summary>The input consumed by the last physics step (raw, before the crash zeroing).</summary>
         public RiderInput LastInput => lastInput;
         public EngineModel Engine => engineModel;
@@ -204,7 +225,7 @@ namespace NoHesi
 
         void CreateModels()
         {
-            engineModel = new EngineModel(spec, engine.ToSettings()) { Automatic = automaticGearbox };
+            engineModel = new EngineModel(spec, engine.ToSettings()) { Automatic = automaticGearbox, TractionControlEnabled = tractionControl };
             leanModel = new LeanModel(spec, lean.ToSettings(stabilityAssist));
             tireModel = new TireModel(spec, tire.ToSettings());
             weightModel = new WeightTransferModel(spec, weightTransfer.ToSettings());
@@ -248,6 +269,9 @@ namespace NoHesi
 
             frontWheel.motorTorque = 0f; frontWheel.brakeTorque = 0f; frontWheel.steerAngle = 0f;
             rearWheel.motorTorque = 0f; rearWheel.brakeTorque = 0f;
+            SetReflectedInertia(0f);                    // the spin-up works on the bare wheel
+            drivelineAccel = 0f;
+            stepsToRoadSample = 0;                      // sample the road under the new position on the next step
             spinUpStepsLeft = spinUpWheelsOnReset && Mathf.Abs(speedMs) > 0.5f ? Mathf.Max(1, spinUpMaxSteps) : 0;
 
             engineModel.ResetToSpeed(speedMs);
@@ -302,18 +326,18 @@ namespace NoHesi
             float loss = Mathf.Clamp01(speedLossFraction);
             if (loss > 0f)
             {
-                landingSpeedToShedMs += Vector3.Dot(Velocity, cachedTransform.forward) * loss;
+                landingSpeedToShedMs += Vector3.Dot(Velocity, HeadingOf(cachedTransform)) * loss;
                 landingShedTimeLeftS = Mathf.Max(Time.fixedDeltaTime, landingSpeedLossS);
             }
         }
 
         /// <summary>Takes this step's share of a landing's speed loss out of the bike (a real deceleration, so the telemetry
         /// and the weight transfer see it as one).</summary>
-        void ShedLandingSpeed(Vector3 forward, float dt)
+        void ShedLandingSpeed(Vector3 heading, float dt)
         {
             if (landingShedTimeLeftS <= 0f) { landingSpeedToShedMs = 0f; return; }
             float share = landingSpeedToShedMs * Mathf.Clamp01(dt / landingShedTimeLeftS);
-            body.AddForce(-forward * share, ForceMode.VelocityChange);
+            body.AddForce(-heading * share, ForceMode.VelocityChange);
             landingSpeedToShedMs -= share;
             landingShedTimeLeftS -= dt;
         }
@@ -324,6 +348,22 @@ namespace NoHesi
         {
             riderOffset = localOffset;
             riderOffsetExternal = true;
+        }
+
+        /// <summary>Sets the tyres' warm-up state (0 = as spawned: 85 % grip, 1 = fully warm). ResetTo leaves them cold (design
+        /// §6.6); a caller that wants the warm-tyre performance numbers, or a rolling start on warm tyres, calls this after it.</summary>
+        public void SetTyreWarmup(float warmup01) { if (tireModel != null) tireModel.SetWarmup01(warmup01); }
+
+        /// <summary>Horizontal direction the bike is travelling in: along the ground track of the wheel plane, so it does not
+        /// tip up with the bike in a wheelie or roll with it in a corner. Speed and the odometer are measured along it.</summary>
+        public static Vector3 HeadingOf(Transform t)
+        {
+            Vector3 heading = Vector3.Cross(t.right, Vector3.up);
+            float m = heading.magnitude;
+            if (m > 1e-3f) return heading / m;
+            heading = Vector3.ProjectOnPlane(t.forward, Vector3.up);        // lying on its side: the axle points up
+            m = heading.magnitude;
+            return m > 1e-3f ? heading / m : t.forward;
         }
 
         /// <summary>Queues an external pitch torque (Nm, + nose up) for the next physics step.</summary>
@@ -354,6 +394,7 @@ namespace NoHesi
         {
             engineModel.Config = engine.ToSettings();
             engineModel.Automatic = automaticGearbox;
+            engineModel.TractionControlEnabled = tractionControl;
             leanModel.Config = lean.ToSettings(stabilityAssist);
             tireModel.Config = tire.ToSettings();
             weightModel.Config = weightTransfer.ToSettings();
@@ -390,40 +431,47 @@ namespace NoHesi
             bool settling = spinUpStepsLeft > 0;
 
             // ---- 2. Weather / surface ----
-            // The weather's wet-grip multiplier is the tyre's business (TireModel.WetBlend from 'wetness'); the surface
-            // sample already contains it, so only the surface-type part is handed on (rain counted once).
-            var weather = GameServices.Weather;
-            float wetness = 0f;
-            float surfaceGrip = 1f;
-            gripMultiplier = 1f;
-            if (weather != null)
+            // One road sample every few steps serves the tyres (surface type, local wetness) and the crosswind (bridge).
+            if (--stepsToRoadSample <= 0)
             {
-                gripMultiplier = weather.GripMultiplier > 0f ? weather.GripMultiplier : 1f;
-                wetness = Mathf.Clamp01(weather.Wetness);
-                var surface = weather.SurfaceAt(cachedTransform.position);
-                surfaceGrip = TireModel.SurfaceTypeGrip(surface.GripMultiplier, gripMultiplier);
-                wetness = Mathf.Max(wetness, Mathf.Clamp01(surface.Wetness));
+                SampleRoadAndWeather(cachedTransform.position);
+                stepsToRoadSample = Mathf.Max(1, roadSampleInterval);
             }
-            lastSurfaceTypeGrip = surfaceGrip;
+            float wetness = surfaceWetness;
+            float surfaceGrip = lastSurfaceTypeGrip;
 
             // ---- 3. Kinematics ----
+            // Speed and accelerations are measured along the horizontal heading (the ground track of the wheel plane), not
+            // along the body's forward axis, which tips up in a wheelie; the angular rates are the exact time derivatives
+            // of the telemetry's lean, pitch and heading angles, so a yawing bike in a wheelie shows no phantom lean rate
+            // and a leaned bike in a corner no phantom pitch rate.
             Vector3 forward = cachedTransform.forward;
             Vector3 right = cachedTransform.right;
             Vector3 up = cachedTransform.up;
+            Vector3 heading = HeadingOf(cachedTransform);
+            Vector3 lateral = Vector3.Cross(Vector3.up, heading);
             Vector3 velocity = body.GetPointVelocity(body.worldCenterOfMass);
-            float speed = Vector3.Dot(velocity, forward);
+            float speed = Vector3.Dot(velocity, heading);
             if (!hasPrevVelocity) { prevVelocity = velocity; hasPrevVelocity = true; }
             Vector3 accel = settling ? Vector3.zero : (velocity - prevVelocity) / dt;
             prevVelocity = velocity;
-            float longAccel = Vector3.Dot(accel, forward);
-            float latAccel = Vector3.Dot(accel, right);
+            float longAccel = Vector3.Dot(accel, heading);
+            float latAccel = Vector3.Dot(accel, lateral);
 
             float leanDeg = Mathf.Atan2(-Vector3.Dot(Vector3.up, right), Vector3.Dot(Vector3.up, up)) * Mathf.Rad2Deg;
-            float pitchDeg = Mathf.Asin(Mathf.Clamp(Vector3.Dot(forward, Vector3.up), -1f, 1f)) * Mathf.Rad2Deg;
+            float sinPitch = Mathf.Clamp(Vector3.Dot(forward, Vector3.up), -1f, 1f);
+            float pitchDeg = Mathf.Asin(sinPitch) * Mathf.Rad2Deg;
             Vector3 w = body.angularVelocity;
-            float leanRate = -Vector3.Dot(w, forward) * Mathf.Rad2Deg;
-            float pitchRate = -Vector3.Dot(w, right) * Mathf.Rad2Deg;
-            float yawRate = Vector3.Dot(w, up) * Mathf.Rad2Deg;
+            float cosPitchSq = 1f - sinPitch * sinPitch;
+            // d(lean)/dt = w · (up·sinPitch − forward) / cos²(pitch); the plain −w·forward when the bike is level.
+            float leanRate = (cosPitchSq > 1e-3f ? Vector3.Dot(w, Vector3.up * sinPitch - forward) / cosPitchSq : -Vector3.Dot(w, forward)) * Mathf.Rad2Deg;
+            // d(pitch)/dt = w · (forward × up) / cos(pitch): the rate about the horizontal axis across the bike.
+            Vector3 pitchAxis = Vector3.Cross(forward, Vector3.up);
+            float cosPitch = pitchAxis.magnitude;
+            float pitchRate = (cosPitch > 1e-3f ? Vector3.Dot(w, pitchAxis) / cosPitch : -Vector3.Dot(w, right)) * Mathf.Rad2Deg;
+            // d(heading)/dt about the world vertical; the second term removes a pitch rotation about a leaned axle.
+            float axleHorizontal = Mathf.Sqrt(Mathf.Max(0f, 1f - right.y * right.y));
+            float yawRate = (Vector3.Dot(w, Vector3.up) - (axleHorizontal > 1e-3f ? right.y * Vector3.Dot(w, lateral) / axleHorizontal : 0f)) * Mathf.Rad2Deg;
 
             // ---- 4. Wheel contact ----
             frontGrounded = frontWheel.GetGroundHit(out frontHit);
@@ -451,13 +499,11 @@ namespace NoHesi
             weightOut = weightModel.Compute(new WeightTransferModel.Input
             {
                 LongitudinalAccel = longAccel,
-                LateralAccel = latAccel,
                 SpeedMs = speed,
-                FrontBrake = control.FrontBrake,
-                RearBrake = control.RearBrake,
                 RiderWeight = control.RiderWeight,
                 RiderOffset = new PhysicsVec3(riderOffset.x, riderOffset.y, riderOffset.z),
                 LeanDeg = leanDeg,
+                UseLateralShift = true,                             // the hang-off has one knob: lean.hangOffFraction
                 LateralShiftM = leanOut.LateralComShiftM,
             });
             body.centerOfMass = new Vector3(weightOut.CenterOfMass.X, weightOut.CenterOfMass.Y, weightOut.CenterOfMass.Z);
@@ -472,9 +518,17 @@ namespace NoHesi
             ApplyFriction(rearWheel, gripR);
 
             // ---- 7. Engine ----
+            engineModel.RearSlip = rearSlipF;                         // ECU traction control acts on the rear's forward slip
             engineModel.Step(control.Throttle, control.Clutch, control.ShiftUp, control.ShiftDown, rearRadS, rearGrounded, dt);
             float driveTorque = crashed ? 0f : engineModel.DriveTorqueNm;
-            if (!settling) rearWheel.motorTorque = driveTorque;      // the spin-up owns motorTorque for its few steps
+            // With the clutch locked the engine turns with the wheel: the wheel gets the reflected engine inertia, so slip
+            // builds at a driveline's pace, and the torque that turns that inertia at the bike's own acceleration, so no tyre
+            // force is spent on it while the tyre grips and the straight-line numbers stay those of the spec.
+            SetReflectedInertia(reflectEngineInertia && !crashed && !settling ? engineModel.ReflectedInertiaKgM2 : 0f);
+            float accelBlend = drivelineAccelSmoothingS > 1e-4f ? 1f - Mathf.Exp(-dt / drivelineAccelSmoothingS) : 1f;
+            drivelineAccel += (Mathf.Clamp(longAccel, -MaxDrivelineAccel, MaxDrivelineAccel) - drivelineAccel) * accelBlend;
+            float inertiaTorque = appliedReflectedInertia * drivelineAccel / Mathf.Max(0.05f, spec.wheelRadiusM);
+            if (!settling) rearWheel.motorTorque = driveTorque + inertiaTorque;      // the spin-up owns motorTorque for its few steps
 
             // ---- 8. Brakes with ABS ----
             float frontAbs = absFront.Step(frontSlipF, speed, frontGrounded, spec.absStrength, dt);
@@ -492,7 +546,9 @@ namespace NoHesi
                 LeanDeg = leanDeg,
                 LeanRateDegS = leanRate,
                 YawRateDegS = yawRate,
-                GripMultiplier = gripMultiplier,
+                GripMultiplier = localWeatherGrip,
+                GripLeanLimitDeg = lean.limitLeanToGrip ? tireModel.HoldableLeanDeg(wetness, surfaceGrip, lean.gripLeanUtilisation) : 0f,
+                RollInertiaKgM2 = body.inertiaTensor.z,          // roll axis; the tensor is explicit and axis-aligned (MotorcycleBuilder.ApplyInertia)
                 Grounded = anyGrounded,
                 FrontSlip = gripF.CombinedSlip,
                 RearSlip = gripR.CombinedSlip,
@@ -500,8 +556,10 @@ namespace NoHesi
             });
             if (!crashed)
             {
-                // Core: + = right. Unity: +Z torque rolls left, +Y torque yaws right.
-                body.AddRelativeTorque(0f, leanOut.YawTorqueNm * yawAssistMultiplier, -leanOut.RollTorqueNm * rollTorqueMultiplier, ForceMode.Force);
+                // Core: + = right. Unity: +Z torque rolls left, +Y torque yaws right. The roll torque acts about the bike's own
+                // longitudinal axis; the yaw assist about the world vertical, the axis its yaw-rate error is measured about.
+                body.AddRelativeTorque(0f, 0f, -leanOut.RollTorqueNm * rollTorqueMultiplier, ForceMode.Force);
+                body.AddTorque(0f, leanOut.YawTorqueNm * yawAssistMultiplier, 0f, ForceMode.Force);
                 frontWheel.steerAngle = leanOut.SteerAngleDeg + LandingJitterDeg(dt);
             }
             else { frontWheel.steerAngle = 0f; landingJitterTimer = 0f; }
@@ -535,10 +593,10 @@ namespace NoHesi
                 float fade = Mathf.Clamp01(Mathf.Abs(speed) / Mathf.Max(0.05f, rollingResistanceFadeMs));
                 float groundedFraction = (frontGrounded ? 0.5f : 0f) + (rearGrounded ? 0.5f : 0f);
                 float rr = spec.rollingResistance * spec.TotalMassKg * MathUtil.Gravity * fade * groundedFraction;
-                body.AddForce(-forward * (Mathf.Sign(speed) * rr), ForceMode.Force);
+                body.AddForce(-heading * (Mathf.Sign(speed) * rr), ForceMode.Force);
             }
 
-            if (!crashed && landingShedTimeLeftS > 0f) ShedLandingSpeed(forward, dt);
+            if (!crashed && landingShedTimeLeftS > 0f) ShedLandingSpeed(heading, dt);
             else if (crashed) landingSpeedToShedMs = landingShedTimeLeftS = 0f;
 
             // ---- 11. External pitch torque (the single hook for outside systems; no artificial pitch damping here) ----
@@ -576,7 +634,7 @@ namespace NoHesi
             telemetry.SuspensionFront01 = Compression01(frontWheel, up);
             telemetry.SuspensionRear01 = Compression01(rearWheel, up);
             telemetry.EngineTorqueNm = engineModel.EngineTorqueNm;
-            telemetry.DriveForceN = driveTorque / Mathf.Max(0.05f, spec.wheelRadiusM);
+            telemetry.DriveForceN = driveTorque / Mathf.Max(0.05f, spec.wheelRadiusM);       // the engine's drive, without the driveline feed-forward
             telemetry.LongitudinalAccel = longAccel;
             telemetry.LateralAccel = latAccel;
             telemetry.IsCrashed = crashed;
@@ -627,26 +685,76 @@ namespace NoHesi
             return landingJitterAmplitudeDeg * envelope * Mathf.Sin(landingJitterPhase);
         }
 
-        /// <summary>Crosswind for this step (world m/s): on bridges a slow noise drives strength and side; fades in and out.</summary>
-        Vector3 UpdateCrosswind(float dt)
+        /// <summary>Largest acceleration (m/s²) the driveline feed-forward follows (a collision spike is not riding).</summary>
+        const float MaxDrivelineAccel = 15f;
+
+        /// <summary>Adds the engine's reflected inertia to the rear wheel (WheelCollider.mass only sets the wheel's moment of
+        /// inertia, I = ½·m·r²). The mass is only touched when the inertia changes: a gear change or the clutch locking.</summary>
+        void SetReflectedInertia(float inertiaKgM2)
         {
-            bool onBridge = false;
-            Vector3 lateral = cachedTransform.right;
-            if (crosswind && crosswindMaxMs > 0f)
+            if (rearWheel == null) return;
+            if (bareRearWheelMass < 0f) bareRearWheelMass = rearWheel.mass;
+            inertiaKgM2 = Mathf.Max(0f, inertiaKgM2);
+            if (Mathf.Abs(inertiaKgM2 - appliedReflectedInertia) <= 0.01f * Mathf.Max(0.05f, appliedReflectedInertia) && (inertiaKgM2 > 0f) == (appliedReflectedInertia > 0f)) return;
+            float r = Mathf.Max(0.05f, rearWheel.radius);
+            rearWheel.mass = bareRearWheelMass + 2f * inertiaKgM2 / (r * r);
+            appliedReflectedInertia = inertiaKgM2;
+        }
+
+        /// <summary>Reads the weather and takes ONE road sample: surface type and local wetness for the tyres, the bridge flag
+        /// and the road's right vector for the crosswind. A road network that fills RoadSample.Surface (the real one does)
+        /// is the local truth; otherwise the weather service is asked for the surface.</summary>
+        void SampleRoadAndWeather(Vector3 position)
+        {
+            var weather = GameServices.Weather;
+            var road = GameServices.Road;
+            float weatherWetness = 0f;
+            gripMultiplier = 1f;
+            if (weather != null)
             {
-                var road = GameServices.Road;
-                if (road != null)
+                gripMultiplier = weather.GripMultiplier > 0f ? weather.GripMultiplier : 1f;
+                weatherWetness = Mathf.Clamp01(weather.Wetness);
+            }
+            onBridge = false;
+            hasRoadRight = false;
+            bool hasSurface = false;
+            SurfaceState surface = default;
+            if (road != null)
+            {
+                var sample = road.Sample(position);
+                if (sample.Valid)
                 {
-                    var sample = road.Sample(cachedTransform.position);
-                    if (sample.Valid)
-                    {
-                        onBridge = sample.OnBridge;
-                        if (sample.Right.sqrMagnitude > 0.5f) lateral = sample.Right;
-                    }
+                    onBridge = sample.OnBridge;
+                    if (sample.Right.sqrMagnitude > 0.5f) { roadRight = sample.Right; hasRoadRight = true; }
+                    if (sample.Surface.GripMultiplier > 0f) { surface = sample.Surface; hasSurface = true; }
                 }
             }
+            if (!hasSurface && weather != null) { surface = weather.SurfaceAt(position); hasSurface = true; }
+            if (hasSurface)
+            {
+                // The sample is the local truth: a tunnel deck is drier than the weather says, and the weather multiplier
+                // inside its grip is the local one. Rain reaches the tyre once, through the wetness (TireModel.WetBlend),
+                // so that multiplier is divided out and only the surface-type factor (paint, metal, ...) is handed on.
+                surfaceWetness = Mathf.Clamp01(surface.Wetness);
+                localWeatherGrip = TireModel.LocalWeatherGrip(gripMultiplier, weatherWetness, surfaceWetness);
+                lastSurfaceTypeGrip = TireModel.SurfaceTypeGrip(surface.GripMultiplier, localWeatherGrip);
+            }
+            else
+            {
+                surfaceWetness = weatherWetness;
+                localWeatherGrip = gripMultiplier;
+                lastSurfaceTypeGrip = 1f;
+            }
+        }
+
+        /// <summary>Crosswind for this step (world m/s): on bridges a slow noise drives strength and side; fades in and out.
+        /// The bridge flag and the road's right vector come from the step's road sample.</summary>
+        Vector3 UpdateCrosswind(float dt)
+        {
+            bool blowing = crosswind && crosswindMaxMs > 0f && onBridge;
+            Vector3 lateral = hasRoadRight ? roadRight : cachedTransform.right;
             float fadeRate = dt / Mathf.Max(0.05f, crosswindFadeS);
-            windBlend = Mathf.MoveTowards(windBlend, onBridge ? 1f : 0f, fadeRate);
+            windBlend = Mathf.MoveTowards(windBlend, blowing ? 1f : 0f, fadeRate);
             if (windBlend <= 0f) { windMs = 0f; return Vector3.zero; }
             windNoiseTime += dt * Mathf.Max(0f, crosswindNoiseHz);
             // Two incommensurate sines: slow gusts that change side now and then, never a step.

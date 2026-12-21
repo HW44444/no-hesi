@@ -104,5 +104,19 @@ namespace NoHesi.Tests.Physics
             Assert.Greater(mid.CdA, spec.dragCdA);
             Assert.Less(mid.CdA, spec.dragCdAUpright);
         }
+        [Test]
+        public void SuppliedLateralShift_ReplacesTheModelsOwnHangOff_ZeroIncluded()
+        {
+            var spec = Spec();
+            var m = new WeightTransferModel(spec);
+            var own = m.Compute(new WeightTransferModel.Input { LeanDeg = 40f });
+            Assert.AreEqual(0.15f * spec.cgHeightM * MathUtil.Sin(40f * MathUtil.Deg2Rad), own.CenterOfMass.X, 1e-5f, "stand-alone: the model's own hang-off");
+            var supplied = m.Compute(new WeightTransferModel.Input { LeanDeg = 40f, UseLateralShift = true, LateralShiftM = 0.03f });
+            Assert.AreEqual(0.03f, supplied.CenterOfMass.X, 1e-6f, "the caller's shift is used as given");
+            var off = m.Compute(new WeightTransferModel.Input { LeanDeg = 40f, UseLateralShift = true, LateralShiftM = 0f });
+            Assert.AreEqual(0f, off.CenterOfMass.X, 1e-6f, "a supplied zero switches the hang-off off: it does not fall back to the model's own");
+            var withRider = m.Compute(new WeightTransferModel.Input { LeanDeg = 40f, UseLateralShift = true, LateralShiftM = 0f, RiderOffset = new PhysicsVec3(-0.05f, 0f, 0f) });
+            Assert.AreEqual(-0.05f, withRider.CenterOfMass.X, 1e-6f, "the rider offset still adds");
+        }
     }
 }

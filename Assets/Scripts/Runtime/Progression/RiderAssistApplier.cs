@@ -73,7 +73,7 @@ namespace NoHesi.Progression
             bike.stabilityAssist = settings.stabilityAssist;
             // The controller's ABS strength is the spec's; with the assist off the model is inert at 0 (AbsModel).
             if (bikeSpec != null) bikeSpec.absStrength = settings.abs ? specAbsStrength : 0f;
-            if (bike.Engine != null) bike.Engine.TractionControlEnabled = settings.tractionControl;
+            bike.tractionControl = settings.tractionControl;   // the controller carries the switch into its engine model every step
         }
 
         /// <summary>Bit pattern of the four assist switches (change detection).</summary>

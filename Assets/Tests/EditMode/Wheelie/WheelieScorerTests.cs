@@ -44,6 +44,24 @@ namespace NoHesi.Tests.Wheelie
         }
 
         [Test]
+        public void EndedByACrash_PaysNothing_AndIsNotASlam()
+        {
+            var w = Example();
+            w.Crashed = true;
+            w.LandingQuality = 0f;             // what the tracker reports for a wheelie that was never landed
+            Assert.AreEqual(0, S.Reward(w));
+            Assert.AreEqual(0, S.Reward(w, assistOn: true));
+            var b = S.Score(w);
+            Assert.True(b.Crashed);
+            Assert.False(b.LoopedOut);
+            Assert.AreEqual(0, b.Total);
+            Assert.False(S.IsSlam(w));
+            Assert.AreEqual(0, Economy.Default.Reward(w), "the Progression economy forfeits it too");
+            w.LoopedOut = true;
+            Assert.False(S.IsSlam(w), "a loop-out is not a slam landing either");
+        }
+
+        [Test]
         public void SlamLanding_HalvesThePayout()
         {
             var w = Example();

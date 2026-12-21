@@ -249,5 +249,161 @@ namespace NoHesi.Tests.Physics
             for (int i = 0; i < 30; i++) e.Step(1f, 0f, false, false, wheelRadS, true, Dt);
             Assert.Greater(e.DriveTorqueNm, 0f, "torque returns after the shift");
         }
+        // ------------------------------------------------------------------ shift cut (design §6.7)
+
+        /// <summary>Puts a manual-box engine in a gear at a wheel speed, clutch locked, at the given throttle.</summary>
+        static EngineModel InGear(BikeSpec spec, int gear, float wheelRadS, float throttle)
+        {
+            var e = new EngineModel(spec) { Automatic = false };
+            e.ResetToSpeed(wheelRadS * spec.wheelRadiusM);
+            for (int k = 0; k < 8 && e.Gear < gear; k++) e.Step(throttle, 0f, true, false, wheelRadS, true, Dt);
+            for (int k = 0; k < 8 && e.Gear > gear; k++) e.Step(throttle, 0f, false, true, wheelRadS, true, Dt);
+            for (int k = 0; k < 60; k++) e.Step(throttle, 0f, false, false, wheelRadS, true, Dt);
+            Assert.AreEqual(gear, e.Gear);
+            Assert.IsTrue(e.ClutchLocked);
+            return e;
+        }
+
+        [Test]
+        public void Upshift_WithoutQuickshifter_CutsTheIgnition_MatchesTheRevs_AndReengagesWithoutASurge()
+        {
+            foreach (var id in BikeCatalog.Ids)
+            {
+                var spec = BikeCatalog.Get(id);
+                if (spec.quickshifter >= 1f) continue;                 // vespo, kestrel (0) and strada (0.5)
+                float wheelRadS = spec.redlineRpm * 0.93f / spec.OverallRatio(1) * Units.RpmToRadS;
+                var e = InGear(spec, 1, wheelRadS, 1f);
+                float rpmBefore = e.Rpm;
+                float lockedSecond = spec.EngineTorque(spec.WheelRadSToRpm(wheelRadS, 2), spec.MapThrottle(1f)) * spec.OverallRatio(2) * spec.drivelineEfficiency;
+                float peak = 0f, maxRpm = 0f;
+                e.Step(1f, 0f, true, false, wheelRadS, true, Dt);
+                Assert.IsTrue(e.ShiftCutActive, id);
+                int cutSteps = 0;
+                for (int k = 0; k < 80; k++)
+                {
+                    if (e.IsShifting)
+                    {
+                        cutSteps++;
+                        Assert.LessOrEqual(e.ThrottleApplied, spec.quickshifter + 1e-4f, id + ": ignition cut to the quickshifter fraction");
+                        Assert.LessOrEqual(e.DriveTorqueNm, spec.quickshifter * lockedSecond * 1.3f + 1e-3f, id + ": only that fraction of the torque passes");
+                    }
+                    peak = MathUtil.Max(peak, e.DriveTorqueNm);
+                    maxRpm = MathUtil.Max(maxRpm, e.Rpm);
+                    e.Step(1f, 0f, false, false, wheelRadS, true, Dt);
+                }
+                Assert.Greater(cutSteps, 5, id);
+                Assert.LessOrEqual(maxRpm, rpmBefore + 1f, id + ": the engine does not flare into the limiter with the clutch open");
+                Assert.LessOrEqual(peak, lockedSecond * 1.1f, id + ": drive after the shift is the locked full-throttle torque of the new gear, not a clutch dump (" + peak + " vs " + lockedSecond + ")");
+                Assert.IsTrue(e.ClutchLocked, id + ": re-locked");
+                Assert.AreEqual(spec.WheelRadSToRpm(wheelRadS, 2), e.Rpm, 1f, id);
+                Assert.AreEqual(lockedSecond, e.DriveTorqueNm, lockedSecond * 0.02f, id + ": full drive is back");
+            }
+        }
+
+        [Test]
+        public void Downshift_WithoutQuickshifter_IsRevMatched_NoBackTorqueKickAtTheRearWheel()
+        {
+            foreach (var id in BikeCatalog.Ids)
+            {
+                var spec = BikeCatalog.Get(id);
+                if (spec.quickshifter >= 1f) continue;
+                float wheelRadS = Units.KmhToMs(55f) / spec.wheelRadiusM;
+                var e = InGear(spec, 2, wheelRadS, 0f);
+                float engineBrakingFirst = spec.engineBrakingNm * spec.OverallRatio(1) * spec.drivelineEfficiency;   // the most a locked engine can hold back
+                float worst = 0f;
+                e.Step(0f, 0f, false, true, wheelRadS, true, Dt);
+                for (int k = 0; k < 80; k++)
+                {
+                    worst = MathUtil.Min(worst, e.DriveTorqueNm);
+                    e.Step(0f, 0f, false, false, wheelRadS, true, Dt);
+                }
+                Assert.AreEqual(1, e.Gear, id);
+                Assert.IsTrue(e.ClutchLocked, id);
+                Assert.GreaterOrEqual(worst, -engineBrakingFirst * 1.05f, id + ": back-torque never exceeds the engine braking of the new gear (" + worst + " Nm); the old clutch dump was several times the rear tyre's grip");
+                Assert.Less(e.DriveTorqueNm, 0f, id + ": engine braking in first afterwards");
+                Assert.AreEqual(spec.WheelRadSToRpm(wheelRadS, 1), e.Rpm, 1f, id + ": the blip brought the revs up to the lower gear");
+            }
+        }
+
+        [Test]
+        public void PartialQuickshifter_PassesItsFractionDuringTheShift_FullOneNeverCuts()
+        {
+            var half = Spec(); half.quickshifter = 0.5f;
+            float wheelRadS = 30f / half.wheelRadiusM;
+            var e = InGear(half, 2, wheelRadS, 1f);
+            e.Step(1f, 0f, true, false, wheelRadS, true, Dt);
+            Assert.IsTrue(e.ShiftCutActive);
+            Assert.AreEqual(0.5f, e.ClutchEngagement, 1e-4f);
+            Assert.AreEqual(0.5f * e.EngineTorqueNm * half.OverallRatio(3) * half.drivelineEfficiency, e.DriveTorqueNm, 1e-2f);
+            Assert.Greater(e.DriveTorqueNm, 0f);
+
+            var full = Spec();                                           // quickshifter 1
+            var q = InGear(full, 2, wheelRadS, 1f);
+            q.Step(1f, 0f, true, false, wheelRadS, true, Dt);
+            Assert.IsTrue(q.IsShifting);
+            Assert.IsFalse(q.ShiftCutActive, "a full quickshifter needs no cut");
+            Assert.IsTrue(q.ClutchLocked);
+            Assert.Greater(q.ThrottleApplied, 0.9f);
+
+            var lever = Spec(); lever.quickshifter = 0f;
+            var c = InGear(lever, 2, wheelRadS, 1f);
+            c.Step(1f, 1f, true, false, wheelRadS, true, Dt);
+            Assert.IsFalse(c.ShiftCutActive, "with the lever pulled the rider is in charge: the engine free-revs");
+            Assert.AreEqual(0f, c.DriveTorqueNm, 1e-3f);
+        }
+
+        // ------------------------------------------------------------------ driveline inertia and the automatic box
+
+        [Test]
+        public void ReflectedInertia_IsEngineInertiaTimesRatioSquared_OnlyWhileTheClutchIsLocked()
+        {
+            var spec = Spec();
+            for (int gear = 1; gear <= spec.GearCount; gear++)
+            {
+                float wheelRadS = spec.redlineRpm * 0.5f / spec.OverallRatio(gear) * Units.RpmToRadS;
+                var e = InGear(spec, gear, wheelRadS, 0.3f);
+                float ratio = spec.OverallRatio(gear);
+                Assert.AreEqual(spec.engineInertia * ratio * ratio, e.ReflectedInertiaKgM2, 1e-3f, "gear " + gear);
+            }
+            float bareWheel = 0.5f * spec.rearWheelMassKg * spec.wheelRadiusM * spec.wheelRadiusM;
+            var first = InGear(spec, 1, 60f, 0.3f);
+            Assert.Greater(first.ReflectedInertiaKgM2, 10f * bareWheel, "in first gear the engine dominates the wheel's inertia: without it wheelspin builds an order of magnitude too fast");
+            first.Step(0.3f, 1f, false, false, 60f, true, Dt);           // clutch pulled
+            Assert.IsFalse(first.ClutchLocked);
+            Assert.AreEqual(0f, first.ReflectedInertiaKgM2, 1e-6f, "an open clutch disconnects the engine");
+            var launch = new EngineModel(spec);
+            launch.Step(1f, 0f, false, false, 0f, true, Dt);
+            Assert.AreEqual(0f, launch.ReflectedInertiaKgM2, 1e-6f, "a slipping launch clutch too");
+            var air = InGear(spec, 2, 60f, 0.3f);
+            air.Step(0.3f, 0f, false, false, 60f, false, Dt);
+            Assert.AreEqual(0f, air.ReflectedInertiaKgM2, 1e-6f, "and a rear wheel in the air");
+        }
+
+        [Test]
+        public void AutomaticUpshift_NeedsTheRpmToStayHigh_AOneSampleSpikeDoesNotChangeGear()
+        {
+            var spec = Spec();
+            var e = new EngineModel(spec);
+            float cruise = spec.redlineRpm * 0.7f / spec.OverallRatio(2) * Units.RpmToRadS;
+            float spike = spec.redlineRpm * 0.97f / spec.OverallRatio(2) * Units.RpmToRadS;
+            e.ResetToSpeed(cruise * spec.wheelRadiusM);
+            int gear = e.Gear;
+            for (int k = 0; k < 60; k++) e.Step(1f, 0f, false, false, spec.redlineRpm * 0.7f / spec.OverallRatio(gear) * Units.RpmToRadS, true, Dt);
+            Assert.AreEqual(gear, e.Gear);
+            float high = spec.redlineRpm * 0.97f / spec.OverallRatio(gear) * Units.RpmToRadS;
+            float low = spec.redlineRpm * 0.7f / spec.OverallRatio(gear) * Units.RpmToRadS;
+            for (int k = 0; k < 20; k++)
+            {
+                e.Step(1f, 0f, false, false, high, true, Dt);            // one sample above the threshold (a wheelspin spike)
+                e.Step(1f, 0f, false, false, low, true, Dt);
+                e.Step(1f, 0f, false, false, low, true, Dt);
+            }
+            Assert.AreEqual(gear, e.Gear, "isolated spikes never shift");
+            int steps = 0;
+            while (e.Gear == gear && steps < 50) { e.Step(1f, 0f, false, false, high, true, Dt); steps++; }
+            Assert.AreEqual(gear + 1, e.Gear, "sustained rpm above the threshold does");
+            Assert.That(steps * Dt, Is.InRange(e.Config.UpshiftDwellS - Dt, e.Config.UpshiftDwellS + 2f * Dt));
+            Assert.Greater(spike, cruise);
+        }
     }
 }

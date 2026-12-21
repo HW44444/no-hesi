@@ -92,38 +92,170 @@ namespace NoHesi.Tests.Wheelie
             Assert.Less(pitch, balance, "and the nose is below balance after 3 s: " + pitch);
         }
 
+        // ---------------------------------------------------------------- anticipation (pitch-rate lead)
+
+        [Test]
+        public void Anticipation_ActsOnThePitchTheBikeIsAboutToReach()
+        {
+            var a = Assist();
+            Assert.AreEqual(0.3f, a.Config.LeadS, 1e-6f);
+            Assert.AreEqual(0.95f, a.Config.PinnedThrottle, 1e-6f);
+            Assert.AreEqual(20f + 0.3f * 80f, a.AnticipatedPitchDeg(20f, 80f, 0.5f), 1e-4f, "θ + lead·θ̇");
+            Assert.AreEqual(20f, a.AnticipatedPitchDeg(20f, -80f, 0.5f), 1e-4f, "a nose-down rate is never anticipated: the assist does not let go early");
+            Assert.AreEqual(20f, a.AnticipatedPitchDeg(20f, 0f, 0.5f), 1e-4f);
+
+            // Coming up at 80°/s the brake is already on at 20°, long before 0.9·θb = 43.2°.
+            var rising = a.Shape(20f, 80f, Balance, 0.8f, true);
+            Assert.Greater(rising.RearBrake, 0f);
+            Assert.Less(rising.ThrottleScale, 1f);
+            Assert.AreEqual(a.BrakeFraction(44f, Balance), rising.RearBrake, 1e-4f, "the design formula, evaluated 0.3 s ahead");
+            var steady = a.Shape(20f, 0f, Balance, 0.8f, true);
+            Assert.AreEqual(0f, steady.RearBrake, 1e-6f, "the same pitch held steady: nothing");
+            Assert.AreEqual(a.Shape(20f, Balance, true).RearBrake, steady.RearBrake, 1e-6f, "the three-argument form is the bare formula");
+            Assert.IsFalse(a.Shape(20f, 80f, Balance, 0.8f, false).Active, "front wheel down: nothing, whatever the rate");
+
+            // Still capped and still never adding thrust.
+            var violent = a.Shape(45f, 400f, Balance, 0.5f, true);
+            Assert.AreEqual(0.6f, violent.RearBrake, 1e-4f);
+            Assert.AreEqual(0.4f, violent.ThrottleScale, 1e-4f);
+        }
+
+        [Test]
+        public void APinnedThrottle_SwitchesTheAnticipationOff()
+        {
+            var a = Assist();
+            Assert.AreEqual(1f, a.LeadFactor(0f), 1e-6f);
+            Assert.AreEqual(1f, a.LeadFactor(0.8f), 1e-6f);
+            Assert.AreEqual(1f, a.LeadFactor(0.95f), 1e-5f, "full anticipation up to the pinned threshold");
+            Assert.AreEqual(0.5f, a.LeadFactor(0.975f), 1e-4f, "fading out above it");
+            Assert.AreEqual(0f, a.LeadFactor(1f), 1e-6f, "gone at full throttle");
+            Assert.AreEqual(0f, a.LeadFactor(3f), 1e-6f, "input is clamped");
+            Assert.AreEqual(20f, a.AnticipatedPitchDeg(20f, 80f, 1f), 1e-4f, "pinned: the bare design formula");
+            Assert.AreEqual(0f, a.Shape(20f, 80f, Balance, 1f, true).RearBrake, 1e-6f);
+
+            var never = new WheelieAssistModel(new WheelieAssistModel.Settings { StartFraction = 0.9f, MaxBrake = 0.6f, ThrottleCutFraction = 1f, LeadS = 0.3f, PinnedThrottle = 1f });
+            Assert.AreEqual(1f, never.LeadFactor(1f), 1e-6f, "PinnedThrottle = 1: the anticipation never fades");
+            var none = new WheelieAssistModel(new WheelieAssistModel.Settings { StartFraction = 0.9f, MaxBrake = 0.6f, ThrottleCutFraction = 1f, LeadS = 0f, PinnedThrottle = 0.95f });
+            Assert.AreEqual(20f, none.AnticipatedPitchDeg(20f, 80f, 0.5f), 1e-4f, "LeadS = 0: no anticipation at all");
+        }
+
+        // ---------------------------------------------------------------- the assist on a real engine (design §3.3 / §7.8)
+
+        static WheelieSim Ride(BikeSpec spec, float throttle, float riderWeight, bool assist, float seconds = 8f, float leadS = -1f)
+        {
+            var sim = new WheelieSim(spec) { AssistOn = assist };
+            if (leadS >= 0f) { var cfg = sim.Assist.Config; cfg.LeadS = leadS; sim.Assist.Config = cfg; }
+            sim.Settle();
+            return sim.Run(seconds, throttle, 0f, riderWeight);
+        }
+
+        [Test]
+        public void SteadyThrottle_ThatLoopsOutUnassisted_IsHeldJustShortOfTheBalancePoint()
+        {
+            // The stock bike with the rider back: 80 % throttle goes over in about a second and a half on its own.
+            var alone = Ride(new BikeSpec(), 0.8f, -1f, false);
+            Assert.IsTrue(alone.LoopedOut, "without the assist 80 % throttle with the weight back loops out");
+            Assert.Less(alone.LoopOutTimeS, 3f);
+
+            var held = Ride(new BikeSpec(), 0.8f, -1f, true);
+            float balance = held.BalanceDeg;
+            Assert.IsFalse(held.LoopedOut, "the assist holds it; max pitch " + held.MaxPitchDeg + " balance " + balance);
+            Assert.Less(held.MaxPitchDeg, balance, "it never even reaches the balance point");
+            Assert.Greater(held.PitchDeg, 0.85f * balance, "and it does not kill the wheelie: the nose stays just short of balance (" + held.PitchDeg + ")");
+            Assert.Less(MathUtil.Abs(held.PitchRateDegS), 2f, "settled, not oscillating");
+            Assert.Greater(held.LastAssistBrake, 0.1f, "held by the rear brake and the throttle cut");
+            Assert.Less(held.LastAssistBrake, 0.6f, "inside the assist's authority, not on its cap");
+            Assert.IsTrue(held.Tracker.IsActive, "the wheelie is still going after 8 s");
+
+            // The bare design formula (no anticipation) only delays the same loop-out by a few hundredths of a second:
+            // the 10 % band in front of the balance point is crossed in about 0.05 s at 80–90°/s.
+            var bare = Ride(new BikeSpec(), 0.8f, -1f, true, 8f, 0f);
+            Assert.IsTrue(bare.LoopedOut, "without the lead the assist cannot stop it");
+            Assert.Less(bare.LoopOutTimeS - alone.LoopOutTimeS, 0.3f);
+        }
+
+        [Test]
+        public void EveryBike_AnyThrottleUpTo95Percent_NeverLoopsOutWithTheAssist()
+        {
+            int rescued = 0;
+            var specs = new System.Collections.Generic.List<BikeSpec> { new BikeSpec() };
+            foreach (var id in BikeCatalog.Ids) specs.Add(BikeCatalog.Get(id));
+            foreach (var spec in specs)
+            {
+                foreach (float weight in new[] { -1f, 0f })
+                {
+                    foreach (float throttle in new[] { 0.7f, 0.8f, 0.9f, 0.95f })
+                    {
+                        string what = spec.id + " weight " + weight + " throttle " + throttle;
+                        var alone = Ride(spec, throttle, weight, false);
+                        var held = Ride(spec, throttle, weight, true);
+                        Assert.IsFalse(held.LoopedOut, what + ": looped out at " + held.LoopOutTimeS + " s with the assist on");
+                        Assert.Less(held.MaxPitchDeg, held.BalanceDeg + 1f, what + ": the assist does not let it past the balance point");
+                        if (alone.LoopedOut)
+                        {
+                            rescued++;
+                            Assert.Greater(held.PitchDeg, 0.8f * held.BalanceDeg, what + ": still a wheelie, just short of balance");
+                        }
+                    }
+                }
+            }
+            Assert.GreaterOrEqual(rescued, 20, "the sweep really contains loop-outs for the assist to prevent");
+        }
+
         [Test]
         public void PinnedThrottle_StillLoopsOut_TheAssistIsASafetyNetNotAnAutopilot()
         {
-            // Design §7.8: with the throttle pinned the assist cannot fully prevent a loop-out. First-gear thrust of a
-            // litre bike is about 1.3 × weight; even with the 60 % brake and 40 % of the throttle left, thrust wins.
-            var spec = new BikeSpec { massKg = 200f, riderMassKg = 78f, wheelbaseM = 1.42f, cgHeightM = 0.58f, cgRearFraction = 0.66f / 1.42f };
-            var bp = new BalancePointModel(spec);
-            var detector = new LoopOutDetector(bp);
-            var a = Assist();
-            float balance = bp.BalanceAngleDeg(0f);
-            float fullThrust = 1.3f * bp.WeightN;
-            const float dt = 0.01f;
-            float pitch = 0f, rate = 0f;
-            bool looped = false;
-            for (int i = 0; i < 1000 && !looped; i++)
+            // Design §7.8: with the throttle pinned above 0.95 the assist cannot fully prevent a loop-out. Stock first gear
+            // makes about 0.97 g at 8 m/s rising to 1.4 g at the torque peak, against a 0.81 g lift threshold with the weight back.
+            int cases = 0;
+            var specs = new System.Collections.Generic.List<BikeSpec> { new BikeSpec() };
+            foreach (var id in BikeCatalog.Ids) specs.Add(BikeCatalog.Get(id));
+            foreach (var spec in specs)
             {
-                var o = a.Shape(pitch, balance, pitch > 0.5f);
-                bp.Step(ref pitch, ref rate, fullThrust * o.ThrottleScale, o.RearBrake * bp.MaxRearBrakeForceN, 15f, 0f, dt);
-                looped = detector.Step(pitch, rate, 0f, dt);
+                foreach (float weight in new[] { -1f, 0f })
+                {
+                    var alone = Ride(spec, 1f, weight, false);
+                    if (!alone.LoopedOut) continue;         // this bike cannot loop out in that position at all
+                    cases++;
+                    var pinned = Ride(spec, 1f, weight, true);
+                    Assert.IsTrue(pinned.LoopedOut, spec.id + " weight " + weight + ": a pinned throttle beats the assist; pitch ended at " + pinned.PitchDeg);
+                    Assert.GreaterOrEqual(pinned.LoopOutTimeS, alone.LoopOutTimeS - 0.011f, "the assist still never makes it worse");
+                }
             }
-            Assert.IsTrue(looped, "pinned throttle beats the assist; pitch ended at " + pitch);
+            Assert.GreaterOrEqual(cases, 8);
+            var stock = Ride(new BikeSpec(), 1f, -1f, true);
+            Assert.IsTrue(stock.LoopedOut);
+            Assert.AreEqual(1, stock.Ended, "the looped-out wheelie ends exactly once");
+            Assert.IsTrue(stock.Result.LoopedOut);
+            Assert.AreEqual(0, stock.Result.Reward);
+        }
+
+        [Test]
+        public void AssistedWheelie_Pays60Percent()
+        {
+            // Hold with the assist for 4 s, roll off, land: the money is 60 % of what the scorer gives the same result unassisted.
+            var sim = new WheelieSim { AssistOn = true };
+            sim.Settle().Run(4f, 0.8f, 0f, -1f);
+            Assert.IsFalse(sim.LoopedOut);
+            for (int i = 0; i < 400 && sim.Ended == 0; i++) sim.Step(0.1f, 0f, -1f);
+            Assert.AreEqual(1, sim.Ended, "rolling off the throttle lands it");
+            Assert.IsFalse(sim.Result.LoopedOut);
+            long unassisted = sim.Scorer.Reward(sim.Result, false);
+            Assert.Greater(unassisted, 0);
+            Assert.AreEqual(unassisted * 0.6, sim.Result.Reward, 1.0, "design §7.8: wheelie money × 0.6 with the assist on");
         }
 
         [Test]
         public void CustomSettings_AreHonoured()
         {
-            var a = new WheelieAssistModel(new WheelieAssistModel.Settings { StartFraction = 0.8f, MaxBrake = 0.3f, ThrottleCutFraction = 0.5f });
+            var a = new WheelieAssistModel(new WheelieAssistModel.Settings { StartFraction = 0.8f, MaxBrake = 0.3f, ThrottleCutFraction = 0.5f, LeadS = 0.1f, PinnedThrottle = 0.5f });
             Assert.AreEqual(0.8f * Balance, a.StartPitchDeg(Balance), 1e-4f);
             var o = a.Shape(Balance, Balance, true);
             Assert.AreEqual(0.3f, o.RearBrake, 1e-4f);
             Assert.AreEqual(1f - 0.5f * 0.3f, o.ThrottleScale, 1e-4f);
             Assert.AreEqual(0f, a.BrakeFraction(30f, 0f), 1e-6f, "no balance angle: no assist");
+            Assert.AreEqual(10f + 0.1f * 50f, a.AnticipatedPitchDeg(10f, 50f, 0.5f), 1e-4f, "full lead up to the custom pinned threshold");
+            Assert.AreEqual(10f + 0.1f * 50f * 0.5f, a.AnticipatedPitchDeg(10f, 50f, 0.75f), 1e-4f, "half way between 0.5 and 1: half the lead");
         }
     }
 }

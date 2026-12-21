@@ -2,7 +2,8 @@ namespace NoHesi.Core
 {
     /// <summary>
     /// Engine-independent plant for the lean controller: an inverted pendulum about the tyre
-    /// contact line (inertia I_cm + m·h²) driven by the LeanModel's roll torque, gravity
+    /// contact line (inertia I_cm + m·h², i.e. tyres that do not slip sideways; the other extreme, a body rolling
+    /// freely about its own centre of mass, is what bounds the model's rate gain) driven by the LeanModel's roll torque, gravity
     /// (m·g·h·sin φ, falling in) and the centripetal term (m·v²·κ·h·cos φ, standing up).
     /// The path curvature follows the bicycle model from the commanded front steer angle with a
     /// first-order lag, and the yaw-assist torque acts on the yaw rate through the same inertia
@@ -17,9 +18,11 @@ namespace NoHesi.Core
             /// <summary>Lag of the path curvature behind the steer geometry (s).</summary>
             public float CurvatureLagS;
             public float GripMultiplier;
+            /// <summary>Friction lean limit handed to the model every step (deg; TireModel.HoldableLeanDeg). 0 = none.</summary>
+            public float GripLeanLimitDeg;
             public float Dt;
 
-            public static Settings Default => new Settings { RollInertiaCmAt275Kg = 25f, CurvatureLagS = 0.12f, GripMultiplier = 1f, Dt = 0.01f };
+            public static Settings Default => new Settings { RollInertiaCmAt275Kg = 25f, CurvatureLagS = 0.12f, GripMultiplier = 1f, GripLeanLimitDeg = 0f, Dt = 0.01f };
         }
 
         readonly BikeSpec spec;
@@ -49,7 +52,11 @@ namespace NoHesi.Core
         public float LeanRateDegS => LeanRateRadS * MathUtil.Rad2Deg;
         public float YawRateDegS => YawRateRadS * MathUtil.Rad2Deg;
 
-        public float RollInertia => cfg.RollInertiaCmAt275Kg * spec.TotalMassKg / 275f + spec.TotalMassKg * spec.cgHeightM * spec.cgHeightM;
+        /// <summary>Roll inertia of the rigid body about its own centre of mass (kg·m²): what MotorcycleBuilder gives the
+        /// Rigidbody and what the controller reports to the lean model for its rate-gain bound.</summary>
+        public float RollInertiaCm => cfg.RollInertiaCmAt275Kg * spec.TotalMassKg / 275f;
+        /// <summary>Roll inertia about the tyre contact line (kg·m²), the pendulum this plant integrates.</summary>
+        public float RollInertia => RollInertiaCm + spec.TotalMassKg * spec.cgHeightM * spec.cgHeightM;
 
         public void Reset(float speedMs, float leanDeg = 0f)
         {
@@ -74,6 +81,8 @@ namespace NoHesi.Core
                 LeanRateDegS = LeanRateDegS,
                 YawRateDegS = YawRateDegS,
                 GripMultiplier = cfg.GripMultiplier,
+                GripLeanLimitDeg = cfg.GripLeanLimitDeg,
+                RollInertiaKgM2 = RollInertiaCm,
                 Grounded = true,
                 Dt = dt,
             });

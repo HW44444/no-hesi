@@ -8,6 +8,27 @@ namespace NoHesi.Core
         public float AsymptoteSlip;
         public float AsymptoteValue;
         public float Stiffness;
+
+        /// <summary>
+        /// Friction coefficient at a slip magnitude, the way Unity's WheelFrictionCurve shapes it: a smooth rise from the
+        /// origin to the extremum, a smooth fall to the asymptote, flat beyond (× stiffness). Used by the Core simulators
+        /// and tests that need a tyre force without a WheelCollider.
+        /// </summary>
+        public float Evaluate(float slip)
+        {
+            slip = MathUtil.Abs(slip);
+            float ext = MathUtil.Max(1e-4f, ExtremumSlip);
+            float asym = MathUtil.Max(ext + 1e-4f, AsymptoteSlip);
+            float value;
+            if (slip <= ext)
+            {
+                float t = slip / ext;
+                value = ExtremumValue * (1f - (1f - t) * (1f - t));          // zero at the origin, flat at the peak
+            }
+            else if (slip < asym) value = ExtremumValue + (AsymptoteValue - ExtremumValue) * MathUtil.SmoothStep((slip - ext) / (asym - ext));
+            else value = AsymptoteValue;
+            return value * MathUtil.Max(0f, Stiffness);
+        }
     }
 
     /// <summary>Grip result for one wheel for one physics step.</summary>
@@ -106,7 +127,14 @@ namespace NoHesi.Core
         public float FrontReferenceLoadN => spec.TotalMassKg * MathUtil.Gravity * MathUtil.Clamp01(spec.cgRearFraction);
         public float RearReferenceLoadN => spec.TotalMassKg * MathUtil.Gravity * (1f - MathUtil.Clamp01(spec.cgRearFraction));
 
+        /// <summary>Lowest friction coefficient the model ever reports (keeps the WheelCollider curve valid on any surface).</summary>
+        public const float MinFrictionCoefficient = 0.05f;
+
         public void Reset() { warmupTime = 0f; speedForStep = 0f; }
+
+        /// <summary>Sets the warm-up state directly (0 = as spawned, 1 = fully warm): a run that starts at speed on tyres
+        /// already up to temperature, or a test that measures the warm numbers.</summary>
+        public void SetWarmup01(float warmup01) { warmupTime = MathUtil.Clamp01(warmup01) * MathUtil.Max(0f, spec.tireWarmupS); }
 
         /// <summary>Sets the rolling speed used by the next Step to advance warm-up.</summary>
         public void SetSpeed(float speedMs) => speedForStep = MathUtil.Abs(speedMs);
@@ -156,12 +184,50 @@ namespace NoHesi.Core
             return surfaceGripWithWeather / weatherGripMultiplier;
         }
 
-        /// <summary>Peak friction coefficient for one wheel.</summary>
+        /// <summary>
+        /// The weather grip multiplier that is inside a surface sample whose wetness differs from the weather's own (a tunnel
+        /// deck is drier than the open road): the weather's loss of grip scaled by how wet the sample is relative to the
+        /// weather, lerp(1, weatherGrip, localWetness / weatherWetness). Equal wetness returns the weather multiplier itself.
+        /// SurfaceTypeGrip must divide by THIS, not by the global multiplier, or a sheltered surface reads as grippier
+        /// than dry asphalt.
+        /// </summary>
+        public static float LocalWeatherGrip(float weatherGripMultiplier, float weatherWetness, float localWetness)
+        {
+            if (weatherGripMultiplier <= 0f) return 1f;
+            if (weatherWetness <= 1e-4f) return weatherGripMultiplier;
+            float share = MathUtil.Clamp01(localWetness / weatherWetness);
+            return MathUtil.Lerp(1f, weatherGripMultiplier, share);
+        }
+
+        /// <summary>Warm-up factor including the cooling of a wet road.</summary>
+        public float TemperatureFactor(float wetness) => WarmupFactor * (1f - cfg.WetCoolingLoss * MathUtil.Clamp01(wetness));
+
+        /// <summary>Peak friction coefficient for one wheel (never below MinFrictionCoefficient).</summary>
         public float FrictionCoefficient(float loadN, float referenceLoadN, float leanDeg, float wetness, float surfaceGrip)
         {
             wetness = MathUtil.Clamp01(wetness);
-            float warm = WarmupFactor * (1f - cfg.WetCoolingLoss * wetness);
-            return WetBlend(wetness) * MathUtil.Max(0f, surfaceGrip) * LoadFactor(loadN, referenceLoadN) * LeanFactor(leanDeg) * warm;
+            float mu = WetBlend(wetness) * MathUtil.Max(0f, surfaceGrip) * LoadFactor(loadN, referenceLoadN) * LeanFactor(leanDeg) * TemperatureFactor(wetness);
+            return MathUtil.Max(MinFrictionCoefficient, mu);
+        }
+
+        /// <summary>
+        /// Largest lean angle (deg) the tyres can hold in a steady corner on a flat road: the lean at which the cornering
+        /// force a balanced bike needs, g·tan(lean) per unit of weight, uses 'utilisation' of the peak friction at that lean
+        /// (each tyre carries its static load in a steady corner, so the load factor is 1). Solved by bisection because the
+        /// edge-grip penalty makes mu fall while tan(lean) rises. The lean controller clamps its target to this, so a held
+        /// steer input never asks the tyres for more than they have: dry and warm about 47°, cold 44°, wet 36° on the stock tyre.
+        /// </summary>
+        public float HoldableLeanDeg(float wetness, float surfaceGrip, float utilisation)
+        {
+            wetness = MathUtil.Clamp01(wetness);
+            float mu0 = WetBlend(wetness) * MathUtil.Max(0f, surfaceGrip) * TemperatureFactor(wetness) * MathUtil.Clamp(utilisation, 0.05f, 1f);
+            float lo = 0f, hi = 85f;
+            for (int k = 0; k < 14; k++)
+            {
+                float mid = 0.5f * (lo + hi);
+                if (MathUtil.Tan(mid * MathUtil.Deg2Rad) <= MathUtil.Max(MinFrictionCoefficient, mu0 * LeanFactor(mid))) lo = mid; else hi = mid;
+            }
+            return lo;
         }
 
         /// <summary>Full evaluation for one wheel for this step.</summary>
@@ -171,8 +237,8 @@ namespace NoHesi.Core
             var g = new WheelGrip();
             g.LoadFactor = LoadFactor(loadN, referenceLoadN);
             g.LeanFactor = LeanFactor(leanDeg);
-            g.WarmupFactor = WarmupFactor * (1f - cfg.WetCoolingLoss * wetness);
-            g.Mu = MathUtil.Max(0.05f, WetBlend(wetness) * MathUtil.Max(0f, surfaceGrip) * g.LoadFactor * g.LeanFactor * g.WarmupFactor);
+            g.WarmupFactor = TemperatureFactor(wetness);
+            g.Mu = FrictionCoefficient(loadN, referenceLoadN, leanDeg, wetness, surfaceGrip);
             float stiff = MathUtil.Max(cfg.MinStiffness, stiffnessMultiplier);
             g.Forward = new TireFrictionParams
             {

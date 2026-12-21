@@ -2,8 +2,8 @@ namespace NoHesi.Core
 {
     /// <summary>
     /// Pure state machine that turns per-step telemetry into wheelie events and a WheelieResult.
-    /// Idle → Lifting (front wheel airborne) → Active (airborne for StartAirborneS in total with pitch above
-    /// StartPitchDeg: Started, design §7.9) → ... (Updated each step) → Ended when the front has been back on the
+    /// Idle → Lifting (front wheel airborne) → Active (airborne for StartAirborneS in total, rear wheel on the ground,
+    /// with pitch above StartPitchDeg: Started, design §7.9) → ... (Updated each step) → Ended when the front has been back on the
     /// ground for EndGroundedS (a shorter touch is a hop and the lift or the wheelie continues), or at once on a
     /// loop-out or a crash. Lifts that never reach Active produce nothing, except a loop-out: going over backwards is a
     /// wheelie however short it was, so it ends as a counted, looped-out one (Ended without a Started). Distance and
@@ -51,6 +51,9 @@ namespace NoHesi.Core
         public struct Input
         {
             public bool FrontGrounded;
+            /// <summary>The rear wheel is off the ground as well (a jump). Flight does not count towards the 0.5 s that make
+            /// a wheelie; once a wheelie has counted, a rear wheel skipping over a crest does not interrupt it.</summary>
+            public bool RearAirborne;
             public float PitchDeg;
             public float PitchRateDegS;       // + nose up
             public float SpeedMs;
@@ -74,7 +77,7 @@ namespace NoHesi.Core
         {
             public bool FrontUp;
             public bool Counted;              // past the start threshold
-            public float AirborneS;
+            public float AirborneS;           // front up with the rear on the ground (the time that makes a wheelie count)
             public float DistanceM;
             public float DurationS;
             public float MaxAngleDeg;
@@ -175,6 +178,7 @@ namespace NoHesi.Core
                     wasGrounded = false;
                     phase = Phase.Lifting;
                     Accumulate(i, dt);
+                    if (!i.RearAirborne) airborneS += dt;
                     return Event.None;
 
                 case Phase.Lifting:
@@ -182,6 +186,7 @@ namespace NoHesi.Core
                     {
                         // Going over backwards before the lift had counted: still a wheelie, and a looped-out one.
                         Accumulate(i, dt);
+                        airborneS += dt;
                         count++;
                         Finalize(i, true, true);
                         return Event.Ended;
@@ -197,6 +202,8 @@ namespace NoHesi.Core
                     }
                     if (wasGrounded) { wasGrounded = false; groundedS = 0f; }
                     Accumulate(i, dt);
+                    if (i.RearAirborne) return Event.None;                                   // flying, not wheelying: the start timer waits
+                    airborneS += dt;
                     if (airborneS >= cfg.StartAirborneS && i.PitchDeg > cfg.StartPitchDeg)
                     {
                         phase = Phase.Active;
@@ -209,6 +216,7 @@ namespace NoHesi.Core
                     if (i.Crashed || i.LoopOut)
                     {
                         Accumulate(i, dt);                    // the loop-out angle is the wheelie's max angle
+                        airborneS += dt;
                         Finalize(i, i.LoopOut, true);
                         return Event.Ended;
                     }
@@ -238,13 +246,13 @@ namespace NoHesi.Core
                     // Airborne (again): a brief touch was a hop, keep going.
                     if (wasGrounded) { touchedDown = false; groundedS = 0f; wasGrounded = false; }
                     Accumulate(i, dt);
+                    airborneS += dt;
                     return Event.Updated;
             }
         }
 
         void Accumulate(in Input i, float dt)
         {
-            airborneS += dt;
             durationS += dt;
             sumPitch += i.PitchDeg * dt;
             sumSpeed += i.SpeedMs * dt;

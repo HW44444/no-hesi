@@ -27,10 +27,12 @@ namespace NoHesi
 
             [Header("Frame collider")]
             [Tooltip("Width of the frame box collider (m).")] public float frameWidthM = 0.42f;
-            [Tooltip("Height of the frame box collider (m).")] public float frameHeightM = 0.55f;
-            [Tooltip("Bottom of the frame box above the ground (m); must clear the ground on the wheels.")] public float frameBottomM = 0.33f;
+            [Tooltip("Height of the frame box collider (m) when its bottom sits at frameBottomM; the top stays where that puts it.")] public float frameHeightM = 0.55f;
+            [Tooltip("Lowest the bottom of the frame box may sit above the ground (m). The builder raises it per bike so the box's lower edge clears the road up to spec.maxLeanDeg + frameLeanClearanceDeg (cornering compression included).")] public float frameBottomM = 0.33f;
+            [Tooltip("Degrees past the spec's maximum lean that the frame box must still clear the road, so the tyres and not a collider edge decide what happens at full lean. Negative = do not raise the box.")] public float frameLeanClearanceDeg = 3f;
+            [Tooltip("Smallest height (m) the frame box may be squeezed to when its bottom is raised.")] public float frameMinHeightM = 0.25f;
             [Tooltip("Frame box length as a fraction of the wheelbase.")] public float frameLengthFraction = 0.72f;
-            [Tooltip("Static/dynamic friction of the frame so a downed bike slides.")] public float frameFriction = 0.15f;
+            [Tooltip("Static/dynamic friction of the frame against whatever it slides on (the frame material combines by Minimum, so this is the value in force on any grippier surface). About 0.35 is a faired bike sliding on asphalt.")] public float frameFriction = 0.35f;
 
             [Header("Wheels")]
             [Tooltip("Where the WheelCollider forces act, as a fraction of the wheel radius above the contact patch. 0 = contact patch (physically correct; drive/brake forces act below the CoM so wheelies and stoppies are emergent).")] [Range(0f, 1f)] public float forceAppPointFraction = 0f;
@@ -103,8 +105,10 @@ namespace NoHesi
             // ---- Frame collider (low friction so a downed bike slides) ----
             var box = go.GetComponent<BoxCollider>();
             if (box == null) box = go.AddComponent<BoxCollider>();
-            box.center = new Vector3(0f, s.frameBottomM + s.frameHeightM * 0.5f, 0f);
-            box.size = new Vector3(s.frameWidthM, s.frameHeightM, wb * s.frameLengthFraction);
+            float frameBottom = FrameBottomM(spec, s);
+            float frameTop = Mathf.Max(s.frameBottomM + s.frameHeightM, frameBottom + Mathf.Max(0.05f, s.frameMinHeightM));
+            box.center = new Vector3(0f, 0.5f * (frameBottom + frameTop), 0f);
+            box.size = new Vector3(s.frameWidthM, frameTop - frameBottom, wb * s.frameLengthFraction);
             var frameMat = box.material;                        // per-collider instance (type name differs across Unity versions)
             if (frameMat != null)
             {
@@ -112,6 +116,10 @@ namespace NoHesi
                 frameMat.dynamicFriction = s.frameFriction;
                 frameMat.staticFriction = s.frameFriction;
                 frameMat.bounciness = 0f;
+                // Minimum: the frame's own friction is the one in force against the road (Average with the road's default
+                // 0.6 would more than double a low value). The combine enum's type name differs across Unity versions
+                // (PhysicMaterialCombine / PhysicsMaterialCombine; Minimum = 2 in both), hence the inferred conversion.
+                frameMat.frictionCombine = CombineMode(frameMat.frictionCombine, CombineMinimum);
             }
 
             // Explicit inertia tensor: the box alone underestimates the real bike+rider inertia.
@@ -146,6 +154,19 @@ namespace NoHesi
             if (s.addRumbleDriver && go.GetComponent<RumbleDriver>() == null) go.AddComponent<RumbleDriver>();
         }
 
+        const int CombineMinimum = 2;
+
+        static T CombineMode<T>(T current, int value) where T : struct => (T)Enum.ToObject(typeof(T), value);
+
+        /// <summary>Height (m) of the frame box's bottom for a spec: BuildSettings.frameBottomM, raised as far as needed for the
+        /// box's lower edge to clear the road at spec.maxLeanDeg + frameLeanClearanceDeg (ChassisGeometry).</summary>
+        public static float FrameBottomM(BikeSpec spec, BuildSettings s)
+        {
+            if (s == null) s = new BuildSettings();
+            if (spec == null || s.frameLeanClearanceDeg < 0f) return s.frameBottomM;
+            return Mathf.Max(s.frameBottomM, ChassisGeometry.MinFrameBottomM(spec, s.frameWidthM, spec.maxLeanDeg + s.frameLeanClearanceDeg));
+        }
+
         /// <summary>Sets the rigidbody's mass and the explicit inertia tensor scaled to it (the settings describe a 275 kg
         /// bike+rider). Unity keeps a manually assigned tensor, so every mass change goes through here: build, re-spec,
         /// the crash system dropping the rider's mass and restoring it.</summary>
@@ -165,7 +186,7 @@ namespace NoHesi
         {
             travel = Mathf.Max(0.02f, travel);
             spring = Mathf.Max(1000f, spring);
-            float sag = Mathf.Clamp(staticLoad / spring, 0f, travel * 0.8f);
+            float sag = ChassisGeometry.StaticSagM(staticLoad, spring, travel);
             var go = new GameObject(name);
             go.layer = Layers.Bike;
             go.transform.SetParent(root, false);

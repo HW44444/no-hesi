@@ -81,7 +81,57 @@ namespace NoHesi.Tests.Physics
                 Assert.LessOrEqual(sim.Accel, liftAccel + 1e-3f);
             }
             Assert.Greater(cappedSteps, steps / 4, "a litre bike should hit the traction/wheelie ceiling through most of first gear");
-            Assert.Greater(sim.Accel, liftAccel * 0.9f, "at 25 m/s in first the bike is still pinned to the ceiling");
+            Assert.Greater(sim.Accel, liftAccel * 0.85f, "at 25 m/s in first the bike is still pinned to the ceiling");
+        }
+
+        [Test]
+        public void WheelieCeiling_CountsTheDragAboveTheCentreOfMass_AndTheLiftAtTheFront()
+        {
+            // The controller applies drag 0.1 m above the CoM and thrust at the contact patch, so at speed the front
+            // unloads at a thrust below m x LiftAccel; winglets (negative lift) raise it again.
+            var spec = Spec();
+            var sim = new LongitudinalSimulator(spec);
+            var wt = sim.Weight.Compute(new WeightTransferModel.Input { SpeedMs = 30f });
+            float m = spec.TotalMassKg;
+            float drag = 0.5f * 1.2f * wt.CdA * 30f * 30f, rolling = spec.rollingResistance * m * MathUtil.Gravity;
+            float lift = 0.5f * 1.2f * spec.liftCoefficient * 30f * 30f;
+            float expected = m * wt.LiftAccel + rolling - drag * 0.1f / wt.CgHeightM - lift * spec.wheelbaseM / wt.CgHeightM;
+            Assert.AreEqual(expected, sim.WheelieThrustN(wt, drag, rolling, 30f), 0.5f);
+            Assert.Less(sim.WheelieThrustN(wt, drag, rolling, 30f), m * wt.LiftAccel + drag + rolling, "below the old cap, which let the bike out-accelerate its own wheelie threshold");
+            Assert.AreEqual(m * wt.LiftAccel, sim.WheelieThrustN(wt, 0f, 0f, 0f), 1e-2f, "at standstill it is the textbook m·g·a/h");
+            // At the ceiling the net acceleration is below LiftAccel by exactly the drag's extra leverage.
+            float accelAtCap = (expected - drag - rolling) / m;
+            Assert.Less(accelAtCap, wt.LiftAccel);
+
+            var winglets = spec.Clone(); winglets.liftCoefficient = -0.03f;
+            var simW = new LongitudinalSimulator(winglets);
+            Assert.Greater(simW.WheelieThrustN(wt, drag, rolling, 60f), sim.WheelieThrustN(wt, drag, rolling, 60f) + 100f, "downforce at the front axle makes wheelies harder at speed (design §6.8)");
+
+            var cfg = sim.Config; cfg.AeroCentreHeightOffsetM = 0f; sim.Config = cfg;
+            Assert.Greater(sim.WheelieThrustN(wt, drag, rolling, 30f), expected, "drag through the CoM has no leverage");
+        }
+
+        [Test]
+        public void ColdTyres_AsEveryRunStarts_AreSlowerOffTheLineAndLongerToStop()
+        {
+            // The controller's ResetTo leaves the tyres cold (85 % grip for the first tireWarmupS of riding, design §6.6);
+            // the published numbers are for warm tyres. Both are pinned here so neither drifts unnoticed.
+            var sim = new LongitudinalSimulator(Spec());
+            float v100 = Units.KmhToMs(100f);
+            float warm = sim.TimeToSpeed(0f, v100);
+            float cold = sim.TimeToSpeed(0f, v100, false);
+            Assert.That(warm, Is.InRange(2.8f, 3.3f), "warm 0-100 km/h (the design's scenario-16 window): " + warm);
+            Assert.That(cold, Is.InRange(3.3f, 3.8f), "cold 0-100 km/h: " + cold);
+            Assert.Greater(cold, warm + 0.3f);
+            float warmStop = sim.BrakingDistance(v100, 1f, 1f);
+            float coldStop = sim.BrakingDistance(v100, 1f, 1f, false);
+            Assert.That(warmStop, Is.InRange(34f, 42f), "warm 100-0 km/h, both brakes (the scenario-16 window): " + warmStop);
+            Assert.That(coldStop, Is.InRange(40f, 46f), "cold 100-0 km/h, both brakes: " + coldStop);
+            Assert.Greater(coldStop, warmStop + 3f);
+            sim.Reset(0f, false);
+            Assert.AreEqual(0f, sim.Tires.Warmup01, 1e-6f);
+            sim.Reset(0f);
+            Assert.AreEqual(1f, sim.Tires.Warmup01, 1e-6f);
         }
 
         [Test]

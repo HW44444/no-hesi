@@ -10,7 +10,7 @@ namespace NoHesi.Tests.Wheelie
         static BikeSpec ReferenceSpec() => new BikeSpec
         {
             massKg = 200f, riderMassKg = 78f, wheelbaseM = 1.42f, cgHeightM = 0.58f, cgRearFraction = 0.66f / 1.42f,
-            wheelRadiusM = 0.32f, riderWeightShiftM = 0.16f, riderWeightShiftHeightM = 0.06f, wheelieEase = 1f,
+            wheelRadiusM = 0.32f, riderWeightShiftM = 0.16f, riderWeightShiftForwardM = 0.14f, riderWeightShiftHeightM = 0.06f, wheelieEase = 1f,
         };
 
         static LoopOutDetector Detector(out BalancePointModel model)
@@ -64,6 +64,28 @@ namespace NoHesi.Tests.Wheelie
             float b = m.BalanceAngleDeg(0f);
             for (int n = 0; n < 200; n++) Assert.IsFalse(d.Step(b + 11f, 150f, 0f, Dt));
             Assert.AreEqual(0f, d.OverS, 1e-6f);
+        }
+
+        [Test]
+        public void ZeroConfirmTime_CallsItOnTheFirstStepPastTheOffset_AndNeverBelowIt()
+        {
+            var d = Detector(out var m);
+            d.Config = new LoopOutDetector.Settings { OffsetDeg = 12f, ConfirmS = 0f };
+            float b = m.BalanceAngleDeg(0f);
+            Assert.IsFalse(d.Step(0f, 0f, 0f, Dt), "both wheels on the ground: nothing to call");
+            for (int n = 0; n < 200; n++) Assert.IsFalse(d.Step(b + 11f, 150f, 0f, Dt), "below the offset, whatever the rate");
+            Assert.IsFalse(d.Step(b + 13f, -20f, 0f, Dt), "past the offset but coming back down");
+            Assert.IsFalse(d.Step(b + 13f, 0f, 0f, Dt), "past the offset but not rotating nose-up");
+            Assert.IsFalse(d.LoopedOut);
+            Assert.IsTrue(d.Step(b + 13f, 20f, 0f, Dt), "past the offset and still rotating up: immediate with a zero confirm time");
+            Assert.IsTrue(d.LoopedOut);
+
+            // A negative time is a data error and behaves like zero: it neither fires at rest nor disables the rule.
+            var e = Detector(out var m2);
+            e.Config = new LoopOutDetector.Settings { OffsetDeg = 12f, ConfirmS = -1f };
+            Assert.IsFalse(e.Step(0f, 0f, 0f, Dt));
+            Assert.IsFalse(e.Step(m2.BalanceAngleDeg(0f) + 5f, 50f, 0f, Dt));
+            Assert.IsTrue(e.Step(m2.BalanceAngleDeg(0f) + 13f, 20f, 0f, Dt));
         }
 
         [Test]

@@ -204,6 +204,7 @@ namespace NoHesi.Tests.PlayMode
             try
             {
                 Spawn(35f);
+                bike.lean.limitLeanToGrip = false;       // the rider ignores the grip: by default the lean target is clamped to what the tyres hold
                 float crashTime = -1f, minAuthority = 1f;
                 yield return BikeTestRig.SimulateSeconds(6f, t =>
                 {
