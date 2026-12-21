@@ -166,7 +166,7 @@ namespace NoHesi.UI
             Section("GRAPHICS");
             valueGraphics = CycleRow("Quality preset", SettingsMath.GraphicsTierLabel(s.graphicsTier), () => { var d = CurrentSettings(); d.graphicsTier = SettingsMath.NextGraphicsTier(d.graphicsTier); valueGraphics.text = SettingsMath.GraphicsTierLabel(d.graphicsTier); Commit(d); });
             valueResolution = CycleRow("Resolution", SettingsMath.ResolutionLabel(s.resolutionWidth, s.resolutionHeight), NextResolution);
-            ToggleRow("Fullscreen", s.fullscreen, v => { var d = CurrentSettings(); d.fullscreen = v; Commit(d); });
+            ToggleRow("Fullscreen", s.fullscreen, v => { var d = CurrentSettings(); d.fullscreen = v; Commit(d); DisplaySettingsApplier.ApplyResolution(d); });
             ToggleRow("VSync", s.vsync, v => { var d = CurrentSettings(); d.vsync = v; Commit(d); });
             valueFrameCap = CycleRow("Frame cap", FrameCapLabel(s.targetFrameRate), () => { var d = CurrentSettings(); d.targetFrameRate = NextFrameCap(d.targetFrameRate); valueFrameCap.text = FrameCapLabel(d.targetFrameRate); Commit(d); });
             ToggleRow("Motion blur", s.motionBlur, v => { var d = CurrentSettings(); d.motionBlur = v; Commit(d); });
@@ -301,6 +301,7 @@ namespace NoHesi.UI
             else { d.resolutionWidth = resWidths[idx]; d.resolutionHeight = resHeights[idx]; }
             valueResolution.text = SettingsMath.ResolutionLabel(d.resolutionWidth, d.resolutionHeight);
             Commit(d);
+            DisplaySettingsApplier.ApplyResolution(d);
         }
 
         // ------------------------------------------------------------------ bindings
@@ -620,6 +621,7 @@ namespace NoHesi.UI
             if (save != null && save.Data != null) save.Data.settings = fresh;
             ReloadLiveBindings(fresh);
             Commit(fresh);
+            DisplaySettingsApplier.ApplyResolution(fresh);
             var cb = onClose;
             Hide();
             Show(cb);
@@ -657,18 +659,18 @@ namespace NoHesi.UI
     }
 
     /// <summary>
-    /// Applies the display part of <see cref="GameSettingsData"/> to Unity: the quality level of the preset,
-    /// vsync, frame cap, and the resolution / fullscreen mode when they differ from what was applied last.
-    /// The project ships three quality levels, so the Ultra preset is the top level with the LOD bias and
-    /// (built-in pipeline) shadow distance scaled up; the unscaled values are put back before the level changes
-    /// and when the application quits, so the scaling never accumulates (QualitySettings edits persist in the
-    /// Editor). Called by the Settings screen on every change and by <see cref="UiRoot"/> once per scene.
+    /// Applies the display part of <see cref="GameSettingsData"/> to Unity. <see cref="Apply"/> (the Settings
+    /// screen, on every change): the quality level of the preset, vsync and frame cap, the same values the scene
+    /// bootstraps apply at scene start. <see cref="ApplyPresetExtras"/>: the project ships three quality levels,
+    /// so the Ultra preset is the top level with the LOD bias and (built-in pipeline) shadow distance scaled up;
+    /// the unscaled values are put back before the level changes and when the application quits, so the scaling
+    /// never accumulates (QualitySettings edits persist in the Editor). <see cref="ApplyResolution"/>: resolution
+    /// and fullscreen, only when the player changes them (Unity itself restores the last screen mode at launch).
     /// </summary>
     public static class DisplaySettingsApplier
     {
         static bool ultraApplied, quitHooked;
         static float baseLodBias, baseShadowDistance;
-        static int appliedWidth = -1, appliedHeight = -1, appliedFullscreen = -1;
 
         /// <summary>True while the Ultra scales are on top of the current quality level.</summary>
         public static bool UltraApplied => ultraApplied;
@@ -677,9 +679,9 @@ namespace NoHesi.UI
         static void ResetStatics()
         {
             ultraApplied = false; quitHooked = false;
-            appliedWidth = appliedHeight = appliedFullscreen = -1;
         }
 
+        /// <summary>Quality level (with the Ultra extras), vsync and frame cap.</summary>
         public static void Apply(GameSettingsData s)
         {
             if (s == null) return;
@@ -687,33 +689,48 @@ namespace NoHesi.UI
             if (levels > 0)
             {
                 int level = SettingsMath.QualityLevelFor(s.graphicsTier, levels);
-                bool levelChanges = QualitySettings.GetQualityLevel() != level;
-                bool wantUltra = s.graphicsTier == GraphicsTier.Ultra;
-                if (ultraApplied && (levelChanges || !wantUltra)) RestoreUltra();
-                if (levelChanges) QualitySettings.SetQualityLevel(level, true);
-                if (wantUltra && !ultraApplied)
+                if (QualitySettings.GetQualityLevel() != level)
                 {
-                    baseLodBias = QualitySettings.lodBias;
-                    baseShadowDistance = QualitySettings.shadowDistance;
-                    QualitySettings.lodBias = baseLodBias * SettingsMath.UltraLodBiasScale;
-                    QualitySettings.shadowDistance = baseShadowDistance * SettingsMath.UltraShadowDistanceScale;
-                    ultraApplied = true;
-                    if (!quitHooked) { quitHooked = true; Application.quitting += RestoreUltra; }
+                    RestoreUltra();                       // the scaled values belong to the level being left
+                    QualitySettings.SetQualityLevel(level, true);
                 }
             }
+            ApplyPresetExtras(s);
             QualitySettings.vSyncCount = s.vsync ? 1 : 0;
             Application.targetFrameRate = s.vsync ? -1 : (s.targetFrameRate > 0 ? s.targetFrameRate : -1);
+        }
 
-            int fs = s.fullscreen ? 1 : 0;
-            if (s.resolutionWidth == appliedWidth && s.resolutionHeight == appliedHeight && fs == appliedFullscreen) return;
-            // The first call only records a save that says "native, fullscreen as it already is".
-            bool first = appliedWidth < 0;
-            appliedWidth = s.resolutionWidth; appliedHeight = s.resolutionHeight; appliedFullscreen = fs;
+        /// <summary>
+        /// The Ultra preset's extras on top of the active quality level. Does nothing unless that level is the one
+        /// the saved preset maps to (a scene whose bootstrap was told not to touch the display keeps its level and
+        /// gets no extras), and never changes the level, vsync or frame cap itself.
+        /// </summary>
+        public static void ApplyPresetExtras(GameSettingsData s)
+        {
+            if (s == null) return;
+            int levels = QualitySettings.names != null ? QualitySettings.names.Length : 0;
+            bool wantUltra = s.graphicsTier == GraphicsTier.Ultra && levels > 0
+                             && QualitySettings.GetQualityLevel() == SettingsMath.QualityLevelFor(GraphicsTier.Ultra, levels);
+            if (!wantUltra) { RestoreUltra(); return; }
+            if (ultraApplied) return;
+            baseLodBias = QualitySettings.lodBias;
+            baseShadowDistance = QualitySettings.shadowDistance;
+            QualitySettings.lodBias = baseLodBias * SettingsMath.UltraLodBiasScale;
+            QualitySettings.shadowDistance = baseShadowDistance * SettingsMath.UltraShadowDistanceScale;
+            ultraApplied = true;
+            if (!quitHooked) { quitHooked = true; Application.quitting += RestoreUltra; }
+        }
+
+        /// <summary>Switches to the saved resolution (0 × 0 = the display's native one) and fullscreen mode.</summary>
+        public static void ApplyResolution(GameSettingsData s)
+        {
+            if (s == null) return;
             bool native = s.resolutionWidth <= 0 || s.resolutionHeight <= 0;
-            if (first && native && Screen.fullScreen == s.fullscreen) return;
             int w = native ? Screen.currentResolution.width : s.resolutionWidth;
             int h = native ? Screen.currentResolution.height : s.resolutionHeight;
-            if (w > 0 && h > 0) Screen.SetResolution(w, h, s.fullscreen);
+            if (w <= 0 || h <= 0) return;
+            if (Screen.width == w && Screen.height == h && Screen.fullScreen == s.fullscreen) return;
+            Screen.SetResolution(w, h, s.fullscreen);
         }
 
         static void RestoreUltra()

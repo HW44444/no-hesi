@@ -24,7 +24,9 @@ namespace NoHesi
         bool shiftUpLatch, shiftDownLatch, cameraLatch, assistLatch, pauseLatch, restartLatch, unitsLatch;
         // Previous pressed state of the gamepad axes that act as buttons (edge detection).
         bool axShiftUp, axShiftDown, axCamera, axAssist, axPause, axRestart, axUnits;
-        InputBindings sourceBindings;
+        bool axesPrimed;
+        InputBindings sourceBindings, workingCopy;
+        bool sourceResolved;
 
         public RiderInput Current => current;
 
@@ -41,8 +43,14 @@ namespace NoHesi
         /// </summary>
         public void ReloadBindings(GameSettingsData settings)
         {
-            if (sourceBindings == null) sourceBindings = bindings;
-            bindings = sourceBindings != null ? Instantiate(sourceBindings) : InputBindings.CreateDefault();
+            // Whatever was assigned from outside (bootstrap, Inspector, a test) is the source; this component's own
+            // working copy never is, so "reset" really returns to the asset / code defaults.
+            if (!sourceResolved || !ReferenceEquals(bindings, workingCopy)) { sourceBindings = bindings; sourceResolved = true; }
+            if (workingCopy != null) Destroy(workingCopy);
+            workingCopy = sourceBindings != null ? Instantiate(sourceBindings) : InputBindings.CreateDefault();
+            workingCopy.name = "InputBindings (working copy)";
+            bindings = workingCopy;
+            axesPrimed = false;
             if (!applySavedBindings) return;
             if (settings == null)
             {
@@ -55,6 +63,7 @@ namespace NoHesi
         void OnDestroy()
         {
             if (ReferenceEquals(GameServices.Get<IRiderInputSource>(), this)) GameServices.Unregister<IRiderInputSource>();
+            if (workingCopy != null) Destroy(workingCopy);
         }
 
         void Update()
@@ -100,6 +109,13 @@ namespace NoHesi
             bool padCamera = AxisDown(b.joyCameraToggleAxis, th, ref axCamera), padAssist = AxisDown(b.joyWheelieAssistAxis, th, ref axAssist);
             bool padPause = AxisDown(b.joyPauseAxis, th, ref axPause), padRestart = AxisDown(b.joyRestartAxis, th, ref axRestart);
             bool padUnits = AxisDown(b.joyUnitsToggleAxis, th, ref axUnits);
+            if (!axesPrimed)
+            {
+                // First frame with these bindings: an axis that already rests past the threshold (a trigger on some
+                // pads) is its resting state, not a press.
+                axesPrimed = true;
+                padShiftUp = padShiftDown = padCamera = padAssist = padPause = padRestart = padUnits = false;
+            }
             if (padShiftUp || Input.GetKeyDown(b.shiftUp) || Input.GetKeyDown(b.joyShiftUp)) shiftUpLatch = true;
             if (padShiftDown || Input.GetKeyDown(b.shiftDown) || Input.GetKeyDown(b.joyShiftDown)) shiftDownLatch = true;
             if (padCamera || Input.GetKeyDown(b.cameraToggle) || Input.GetKeyDown(b.joyCameraToggle)) cameraLatch = true;

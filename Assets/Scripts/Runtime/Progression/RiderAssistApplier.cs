@@ -44,7 +44,8 @@ namespace NoHesi.Progression
             var engine = bike.Engine;
             var rear = bike.RearWheel;
             if (engine == null || rear == null) return;
-            engine.RearSlip = rear.GetGroundHit(out var hit) ? hit.forwardSlip : 0f;
+            // While the wheels are still being spun up after a reset their slip is an artefact, not wheelspin.
+            engine.RearSlip = bike.SpinUpStepsLeft <= 0 && rear.GetGroundHit(out var hit) ? hit.forwardSlip : 0f;
         }
 
         /// <summary>Applies the saved assists now. With force the values are written even when nothing changed.</summary>

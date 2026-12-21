@@ -10,7 +10,9 @@ namespace NoHesi.UI
 {
     /// <summary>
     /// Shop (design §13.2): three tabs driven by <see cref="ShopService"/>. Motorcycles: cards with rating
-    /// bars, price and Buy / Select. Upgrades: six tracks for the inspected bike with level pips, the next
+    /// bars, a numeric comparison against the selected bike (power, torque, mass, 0–100, top speed, braking,
+    /// lean response; green = better, red = worse), price and Buy / Select; buying a bike needs a second press
+    /// on the same button within <see cref="confirmTimeoutS"/> (purchase confirmation). Upgrades: six tracks for the inspected bike with level pips, the next
     /// tier's physical effect text, price and Buy. Rider gear: a card grid per slot with Buy / Equip. The
     /// wallet header, status line and Back button are always visible. Rebuilds the open tab whenever the
     /// service reports a change; everything is gamepad navigable through <see cref="UiNavigation"/>.
@@ -31,6 +33,10 @@ namespace NoHesi.UI
         [Tooltip("Title font size.")] public float titleFontSize = 52f;
         [Tooltip("Tab to open first.")] public Tab initialTab = Tab.Motorcycles;
 
+        [Header("Purchase confirmation")]
+        [Tooltip("Buying a bike needs a second press on the same Buy button (design §13.2).")] public bool confirmBikePurchases = true;
+        [Tooltip("Seconds the confirmation stays armed before the button returns to Buy (unscaled).")] public float confirmTimeoutS = 3f;
+
         ShopService service;
         VisualElement overlay, content;
         Label walletLabel, statusLabel, tabTitle;
@@ -41,6 +47,11 @@ namespace NoHesi.UI
         bool visible;
         readonly List<ShopService.GearRow> gearRows = new List<ShopService.GearRow>(16);
         readonly List<string> ownedBikes = new List<string>(8);
+        readonly ConfirmLatch confirm = new ConfirmLatch();
+        readonly Dictionary<string, Button> buyButtons = new Dictionary<string, Button>(8);
+        readonly Dictionary<string, BikeStats> statsCache = new Dictionary<string, BikeStats>(16);
+        readonly string[] deltaTexts = new string[BikeCompareFormat.MaxTerms];
+        readonly int[] deltaBetter = new int[BikeCompareFormat.MaxTerms];
 
         public bool IsVisible => visible;
         public Tab CurrentTab => tab;
@@ -52,6 +63,12 @@ namespace NoHesi.UI
         }
 
         void OnDisable() { if (visible) Hide(); }
+
+        void Update()
+        {
+            // A purchase confirmation that was not followed up returns to "Buy".
+            if (visible && confirm.Expire(Time.unscaledTime)) ResetBuyButtons();
+        }
 
         void EnsureService()
         {
@@ -108,8 +125,7 @@ namespace NoHesi.UI
             tabTitle.style.marginTop = 10;
             overlay.Add(tabTitle);
 
-            var scroll = new ScrollView(ScrollViewMode.Vertical);
-            scroll.style.flexGrow = 1;
+            var scroll = UiStyle.MakeScrollView();
             scroll.style.marginTop = 8;
             content = scroll.contentContainer;
             overlay.Add(scroll);
@@ -170,6 +186,8 @@ namespace NoHesi.UI
         {
             if (content == null) return;
             content.Clear();
+            confirm.Clear();
+            buyButtons.Clear();
             PopGroup();
             var ui = UiRoot.Current;
             int columns = tab == Tab.Upgrades ? 0 : Mathf.Max(1, gridColumns);
@@ -201,11 +219,86 @@ namespace NoHesi.UI
 
         void Nav(VisualElement e) { var ui = UiRoot.Current; if (group != null && ui != null && ui.Navigation != null) ui.Navigation.Add(group, e); }
 
+        /// <summary>Measured stats of a bike with the save's upgrades applied (cached per bike and upgrade levels).</summary>
+        BikeStats StatsOf(string bikeId, BikeSpec spec)
+        {
+            string key = BikeStatsCalculator.CacheKey(bikeId, service.Data.GetUpgrades(bikeId));
+            if (!statsCache.TryGetValue(key, out var stats))
+            {
+                stats = BikeStatsCalculator.Compute(spec ?? CurrentBikeProvider.GetStockSpec(bikeId));
+                statsCache[key] = stats;
+            }
+            return stats;
+        }
+
+        /// <summary>"vs Kestrel 650: +126 hp · +49 Nm · …" with each term coloured by whether it is better or worse.</summary>
+        void AddComparison(VisualElement card, in BikeStats candidate, in BikeStats selected, string selectedName, SpeedUnit units)
+        {
+            int n = BikeCompareFormat.Terms(BikeStatsCalculator.Delta(candidate, selected), units, deltaTexts, deltaBetter);
+            var wrap = new VisualElement { pickingMode = PickingMode.Ignore };
+            wrap.style.flexDirection = FlexDirection.Row;
+            wrap.style.flexWrap = Wrap.Wrap;
+            wrap.style.marginTop = 6;
+            var head = UiStyle.MakeLabel(n == 0 ? "Same numbers as " + selectedName : "vs " + selectedName + ":", fontSize * 0.7f, UiStyle.TextDim, FontStyle.Bold);
+            head.style.marginRight = 8;
+            wrap.Add(head);
+            for (int i = 0; i < n; i++)
+            {
+                var term = UiStyle.MakeLabel(deltaTexts[i], fontSize * 0.7f, deltaBetter[i] > 0 ? UiStyle.Green : UiStyle.Danger, FontStyle.Bold);
+                term.style.marginRight = 10;
+                wrap.Add(term);
+            }
+            card.Add(wrap);
+        }
+
+        /// <summary>First press arms ("Confirm $…?"), a second press on the same button within the timeout buys.</summary>
+        void PressBuyBike(string id, long price)
+        {
+            if (!confirmBikePurchases) { service.BuyBike(id); return; }
+            confirm.TimeoutS = Mathf.Max(0.5f, confirmTimeoutS);
+            if (confirm.Press(id, Time.unscaledTime)) { service.BuyBike(id); return; }
+            ResetBuyButtons();
+            if (buyButtons.TryGetValue(id, out var b) && b != null)
+            {
+                b.text = "Confirm " + HudFormat.FormatMoney(price) + "?";
+                b.style.color = UiStyle.Danger;
+            }
+            if (statusLabel != null)
+            {
+                statusLabel.text = "Press again to buy " + (BikeCatalog.Get(id)?.displayName ?? id);
+                statusLabel.style.color = UiStyle.Amber;
+            }
+        }
+
+        void ResetBuyButtons()
+        {
+            string armed = confirm.Pending(Time.unscaledTime);
+            foreach (var kv in buyButtons)
+            {
+                if (kv.Value == null || kv.Key == armed) continue;
+                kv.Value.text = "Buy";
+                kv.Value.style.color = kv.Value.enabledSelf ? UiStyle.Text : UiStyle.TextDim;
+            }
+            if (armed == null && statusLabel != null && statusLabel.text.StartsWith("Press again", StringComparison.Ordinal)) statusLabel.text = "";
+        }
+
         void BuildBikes()
         {
             tabTitle.text = "MOTORCYCLES";
             var grid = Grid();
             var bikes = service.Bikes;
+            // The bike every card is compared against: the selected one.
+            BikeStats selectedStats = default;
+            string selectedName = "";
+            bool hasSelected = false;
+            for (int i = 0; i < bikes.Count; i++)
+            {
+                if (!bikes[i].Selected) continue;
+                selectedStats = StatsOf(bikes[i].Id, bikes[i].Spec);
+                selectedName = bikes[i].Name;
+                hasSelected = true;
+                break;
+            }
             for (int i = 0; i < bikes.Count; i++)
             {
                 var row = bikes[i];
@@ -228,6 +321,7 @@ namespace NoHesi.UI
                 Rating(card, "Wheelie", spec.ratingWheelie);
                 var units = service.Data.settings.speedUnit;
                 card.Add(UiStyle.MakeLabel(Mathf.RoundToInt(spec.peakPowerHp) + " hp  ·  " + Mathf.RoundToInt(spec.massKg) + " kg  ·  " + HudFormat.FormatSpeedWithUnit(Units.KmhToMs(spec.topSpeedKmh), units) + (row.UpgradeLevelsTotal > 0 ? "  ·  " + row.UpgradeLevelsTotal + " upgrades" : ""), fontSize * 0.75f, UiStyle.TextDim));
+                if (hasSelected && !row.Selected) AddComparison(card, StatsOf(row.Id, row.Spec), selectedStats, selectedName, units);
 
                 var footer = UiStyle.Row();
                 footer.style.justifyContent = Justify.SpaceBetween;
@@ -236,8 +330,10 @@ namespace NoHesi.UI
                 if (!row.Owned)
                 {
                     footer.Add(UiStyle.MakeLabel(HudFormat.FormatMoney(row.Price), fontSize, row.Affordable ? UiStyle.Green : UiStyle.Danger, FontStyle.Bold));
-                    var buy = UiStyle.MakeButton("Buy", () => service.BuyBike(id), fontSize, 140f);
+                    long price = row.Price;
+                    var buy = UiStyle.MakeButton("Buy", () => PressBuyBike(id, price), fontSize, 140f);
                     UiStyle.SetButtonEnabled(buy, row.Affordable);
+                    buyButtons[id] = buy;
                     footer.Add(buy); Nav(buy);
                 }
                 else

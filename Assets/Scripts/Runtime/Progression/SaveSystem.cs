@@ -9,7 +9,8 @@ namespace NoHesi.Progression
     /// Persistence service (design.md §12.6). A DontDestroyOnLoad singleton that owns the live
     /// <see cref="SaveData"/>, reads/writes <c>persistentDataPath/nohesi_save.json</c> through
     /// <see cref="SaveSerializer"/>, writes atomically (temp file, then replace with a .bak of the
-    /// previous file), recovers from corrupt files (renamed to .bak, fresh save, player notified) and
+    /// previous file), recovers from corrupt files (renamed to .bak, fresh save, and a notice that stays pending
+    /// until the main menu or the HUD shows it to the player) and
     /// auto-saves after every run. Registers itself as <see cref="ISaveService"/> in Awake. Works with no
     /// inspector wiring: <see cref="EnsureExists"/> creates one at runtime.
     /// </summary>
@@ -51,9 +52,9 @@ namespace NoHesi.Progression
         public bool persistAcrossScenes = true;
         [Tooltip("Add a RiderAssistApplier beside this component: it carries the saved assists (automatic gearbox, ABS, stability, traction control) into the player's bike in every scene.")]
         public bool applyAssistSettings = true;
-        [Tooltip("Raise a RunEvents.Notification toast when a corrupt save had to be replaced.")]
+        [Tooltip("Tell the player when a corrupt save had to be replaced: the notice stays pending until a screen shows it (the main menu's banner, or a HUD toast), because the load happens in the boot scene where nothing can display it.")]
         public bool notifyOnRecovery = true;
-        [Tooltip("Text of the recovery toast.")]
+        [Tooltip("Text of the recovery notice.")]
         public string recoveryMessage = "Save file was damaged and has been reset (backup kept).";
 
         string savePathOverride;
@@ -81,6 +82,21 @@ namespace NoHesi.Progression
         /// <summary>Message of the last IO failure ("" when the last operation succeeded).</summary>
         public string LastError { get; private set; } = "";
         public int SaveCount { get; private set; }
+        /// <summary>True while the "save was damaged and reset" notice has not been shown to the player yet.</summary>
+        public bool RecoveryNoticePending { get; private set; }
+
+        /// <summary>
+        /// Hands the pending recovery notice to the screen that is about to show it (design §12.6: a corrupt
+        /// file is renamed .bak, a fresh save is created and the player is told). Returns true exactly once per
+        /// recovery; the main menu and the HUD both call this, so whichever the player reaches first tells them.
+        /// </summary>
+        public bool ConsumeRecoveryNotice(out string message)
+        {
+            message = recoveryMessage;
+            if (!RecoveryNoticePending) return false;
+            RecoveryNoticePending = false;
+            return true;
+        }
 
         public event Action<SaveData> Loaded;
         public event Action<SaveData> Saved;
@@ -151,7 +167,7 @@ namespace NoHesi.Progression
                     LastLoadRecoveredFromCorruption = true;
                     BackupCorruptFile(path);
                     Debug.LogWarning("[SaveSystem] Save file was corrupt; a fresh save was created and the old file kept as " + BackupPath);
-                    if (notifyOnRecovery) RunEvents.RaiseNotification(recoveryMessage);
+                    if (notifyOnRecovery) RecoveryNoticePending = true;
                 }
                 else LastLoadWasFresh = true;
             }

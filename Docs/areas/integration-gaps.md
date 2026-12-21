@@ -228,3 +228,22 @@ Limitations:
 - Minimap lane-drop tapers are shown as orange markers at the taper start, not drawn as tapers; traffic/police dots come only from TrafficManager.Active and PoliceSystem's pool.
 - RunSummary carries no speed-at-crash, so the failure description quotes top speed / max angle / distance rather than the exact impact speed.
 - PlayMode tests are compile-checked only (Unity not installed here); scene transitions assume scenes named MainMenu/Gameplay/Shop in the build settings and fall back to staying in place (shop opens as overlay) when they are missing.
+
+## Resolved in the review pass (Progression, UI, Camera, Audio, Shared)
+
+Entries above are the area agents' original reports; these of them no longer hold:
+
+- Save schema (Progression / Shared): `GameSettingsData` now carries the assists (`autoGearbox`, `abs`, `stabilityAssist`, `tractionControl`), `chill`, the Ultra preset, rain quality, environment / effects / UI volumes, resolution, fullscreen and the key / gamepad binding tables, and `SaveData` carries `lastRun`; `SaveSerializer` maps all of them (schema v2, v1 files migrate). `RiderAssistApplier` (beside the SaveSystem) applies the assists to the bike; `RunDirector` already read `chill`.
+- Settings (UI): rows for every assist, chill, resolution, fullscreen, rain quality and the three extra volumes; bindings are rebound with a press-a-key capture (keyboard) and a button / axis capture (gamepad) and stored in the save. `AudioSettingsApplier` maps the new volumes onto the Environment / Effects / UI channels.
+- Units action (Shared / UI): `RiderInput.UnitsToggle` (U / d-pad down) exists and the HUD flips and saves the unit.
+- Main menu (UI): Garage and Stats screens exist; the shop compares each bike with the selected one and asks for a second press before buying a bike.
+- Quit to menu (UI / Police): the pause menu ends the run through `RunDirector.EndRun(RunEndReason.Quit)`, so the run is credited and saved.
+- Corrupt-save notice (Progression / UI): the notice stays pending on the `SaveSystem` until the main menu (dialog) or the HUD (toast) shows it.
+- Helmet overlay (Camera / UI): the visor frame and the droplets are UI Toolkit elements at the bottom of the HUD layer; the opening follows the equipped helmet's aperture and the droplets are individual (accumulate, run, blown off with speed).
+- First-person view (Camera): the eye rides the mounted rider's head; head lead 35 %, counter-rotation 60 %; chase roll 70 %, FOV 65–78°.
+- Minimap camera (Camera / UI): the HUD's centreline minimap is the one shown; `RiderCamera.createMinimapCamera` is off by default so no unseen RenderTexture is rendered.
+- Camera view source (Camera / Audio): `RiderCamera` registers `ICameraViewSource` (live mode and rider tuck).
+- Thunder and visor ticks (Environment / Audio): `WeatherAudio` plays thunder `distance / 343` s after `WeatherSystem.LightningStruck` and droplet ticks in first person.
+- Engine synthesis (Audio): the engine is a real-time `OnAudioFilterRead` per-cylinder generator; the pitched loops remain as the Low-preset fallback.
+- ECU (Progression / Physics): tier 1 is the throttle map sharpness, tier 3 fits traction control and launch control (`BikeSpec` fields applied by `EngineModel`).
+- UI Toolkit theme (UI): `Assets/Resources/UnityDefaultRuntimeTheme.tss` exists and the built-in controls' parts are also styled inline.

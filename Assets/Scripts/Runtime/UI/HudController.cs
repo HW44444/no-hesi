@@ -407,6 +407,15 @@ namespace NoHesi.UI
                 if (tach != null) tach.RedlineFraction = GaugeMath.RpmFraction(lastSpec != null ? lastSpec.redlineRpm : 14000f, dialMaxRpm);
             }
             if (isActiveAndEnabled) BindUnitsSource(player as MotorcycleController);
+            ShowPendingSaveNotice();
+        }
+
+        /// <summary>A save that had to be reset at boot is announced here when the player reaches a run before any menu (design §12.6).</summary>
+        void ShowPendingSaveNotice()
+        {
+            var saveSystem = NoHesi.Progression.SaveSystem.Instance;
+            if (saveSystem == null || !saveSystem.RecoveryNoticePending || toasts == null) return;
+            if (saveSystem.ConsumeRecoveryNotice(out string message) && !string.IsNullOrEmpty(message)) toasts.Push(message, Time.unscaledTime, ToastKind.Info);
         }
 
         // ------------------------------------------------------------------ units action

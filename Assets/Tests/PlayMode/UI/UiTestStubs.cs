@@ -24,6 +24,17 @@ namespace NoHesi.Tests.PlayMode.UI
         }
     }
 
+    /// <summary>In-memory save (a new game) for menu tests; counts the writes.</summary>
+    public sealed class MemorySaveService : ISaveService
+    {
+        public SaveData data = Economy.NewGame();
+        public int saves;
+        public SaveData Data => data;
+        public void Save() { saves++; }
+        public void Load() { }
+        public void ResetAll() { data = Economy.NewGame(); }
+    }
+
     /// <summary>Run clock stand-in (no RunDirector needed).</summary>
     public sealed class StubRunClock : IRunClock
     {

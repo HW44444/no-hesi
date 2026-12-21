@@ -12,11 +12,13 @@ gained and filtered. Nothing allocates per frame after the clips are built.
 Core (NoHesi.Core.Audio, no UnityEngine)            Runtime (NoHesi.Audio)
  Synth        oscillators/noise/filters/envelopes    ProceduralAudio   static clip cache (AudioClip.Create + SetData), WarmAll, Override
  SynthClips   one recipe per sound (asset swap pt)   AudioSourceFactory
- EngineSoundModel  rpm/throttle/shift → layers       EngineAudio   on the bike: 4 loops + AudioLowPassFilter + clack/pop one-shots
+ EngineSoundModel  rpm/throttle/shift → layers       EngineAudio   on the bike: real-time voice (EngineSynthFilter) or 4 loops + low-pass; clack/pop one-shots
+ EngineSynth  per-cylinder pulse train, airbox      EngineSynthFilter  OnAudioFilterRead → EngineSynth.Render
  WindModel, TyreSoundModel                           BikeAudio     wind, tyre roll, squeal/hiss, suspension bumps, rain-on-helmet
  TrafficAudioModel (hum, drones, pass-by)            WorldAudio    hum bed, 8 pooled 3D drones, whoosh, horn (needs TrafficManager, optional)
  SirenModel                                          PoliceAudio   distant 2D siren by threat, 3D wail/yelp on ISirenSource emitters, global muffle
  ImpactAudioModel                                    CrashAudio    crash impact, relay impacts, scrape loop, ragdoll thuds (+ CollisionImpulseRelay)
+ WeatherAudioModel (thunder delay, visor ticks)      WeatherAudio  thunder after WeatherSystem.LightningStruck, visor droplet ticks in first person
                                                      AudioSettingsApplier  GameSettingsData volumes → AudioMix / AudioListener.volume
                                                      AudioRig.Create(bike) one-call bootstrap
 ```
@@ -50,7 +52,23 @@ Loops are seamless by construction: periodic recipes render a whole number of cy
 the head so sample `n-1` → sample `0` is the original continuation. The EditMode test checks every loop's seam
 step against its largest internal step.
 
-### Engine (`EngineSoundModel`)
+### Engine (`EngineSoundModel`, `EngineSynth`, `EngineAudio`)
+
+Two renderers share the model below; `EngineAudio.synthesis` picks one (Auto = real-time, loops on the Low preset).
+
+* **Real-time voice (design §14, default).** `EngineSynthFilter` sits beside an AudioSource playing a silent carrier
+  loop and replaces the buffer in `OnAudioFilterRead` with the Core `EngineSynth`: a per-cylinder pulse train (each
+  cylinder fires once per 720° of crank at its place in the firing order and contributes a pulse-windowed saw whose
+  leading edge is band-limited with a polyBLEP), a DC blocker, a resonant "airbox" state-variable band-pass whose
+  centre climbs with rpm, white noise through a second band-pass for the intake, a one-pole low-pass and a soft clip.
+  Layouts (`EngineSynth.Voice.For`): twin = 2 cylinders at 0° / 270° (270 / 450 intervals: the thump), triple = 3 at
+  even 240° (the howl), inline four = 4 at even 180° with a little cylinder-to-cylinder spread (the scream plus a
+  half-order rumble), V4 = 4 at 0° / 90° / 290° / 380° (two close pairs: the bark). Firing frequency =
+  `rpm/60 · cylinders/2`. `EngineAudio` calls `SetTargets(rpm, throttle, rpmFraction, OverallLevel·gain,
+  IntakeGain·gain, cutoff)` every frame; the audio thread smooths every parameter per sample (12 ms), never
+  allocates and calls no Unity API.
+* **Loop layers (Low preset fallback).** Four pre-rendered looping clips pitched and gained by the model, as
+  described in the bullets below.
 
 * Fundamental `f = rpm / 60 × firingsPerRev` (inline four 2, twin 1, triple 1.5, picked from the catalog's
   `manufacturerStyle` by `CharacterFromStyle`). Layer pitch = `f / ReferenceHz` (240 Hz for fours, 180 for the
@@ -119,9 +137,22 @@ step against its largest internal step.
 ### Mix
 
 `AudioMix` holds channel volumes (Master, Engine, Environment, Effects, Music, Ui). `AudioSettingsApplier`
-copies `GameSettingsData.masterVolume/engineVolume/musicVolume` (re-read every 0.5 s from `GameServices.Save`,
-or `Apply(...)` directly), puts the master on `AudioListener.volume` and leaves environment/effects/UI at their
-Inspector levels. No AudioMixer asset exists; all levels are plain `AudioSource.volume` scaling.
+copies `GameSettingsData.masterVolume / engineVolume / environmentVolume / effectsVolume / uiVolume / musicVolume`
+(re-read every 0.5 s from `GameServices.Save`, or `Apply(...)` directly), puts the master on `AudioListener.volume`
+and multiplies the environment / effects / UI settings with their Inspector trims. No AudioMixer asset exists; all
+levels are plain `AudioSource.volume` scaling.
+
+### Weather one-shots (`WeatherAudioModel`, `WeatherAudio`)
+
+* **Thunder** (design §5.6): `WeatherAudio` subscribes to `WeatherSystem.LightningStruck(distance)`; the Core model
+  queues the strike (up to 8) and reports it `distance / 343` seconds later with a gain (1 at ≤ 300 m → 0.25 at
+  ≥ 4 km) and a low-pass cutoff (6 kHz → 500 Hz) that make a near strike a crack and a far one a roll, and a random
+  pitch 0.8–1.15. The clip (`SynthClips.Thunder`, 4.5 s) is a broadband crack with two later reports over a brown
+  noise rumble under 160 Hz that swells and decays. Two voices overlap.
+* **Visor droplet ticks** (design §14): in first person (`ICameraViewSource`, else the saved camera mode) the model
+  fires irregular ticks at `16/s × IWeatherState.VisorDroplets` (none below 0.03), each with its own gain, pan and
+  one of three pitch voices; `SynthClips.DropletTick` is a 30 ms click through a 4.2 kHz band-pass with a short
+  ring. Both play on the Environment channel.
 
 ## 2. Tuning guide
 
@@ -173,23 +204,35 @@ cleanly on their own. The engine layers are expected at `EngineSoundModel.Settin
   override, engine pitch/filter/duck from scripted telemetry, shift dip, no-player silence, wind by speed and view
   (saved camera mode fallback), squeal/hiss by slip and wetness, rain by weather, crash impact/scrape/relay
   suppression/ragdoll thud via a Rider-layer rigidbody, distant siren and global muffle by threat, pursuit slot
-  assignment through the registry, near-miss whoosh without traffic, settings applier, `AudioRig.Create`.
+  assignment through the registry, near-miss whoosh without traffic, settings applier, `AudioRig.Create`; the
+  real-time engine path (default; firing frequency and gain from telemetry, the bike's cylinder layout, live fall
+  back to the loops on the Low preset) and the weather one-shots (thunder one second after a 343 m strike, visor
+  ticks only in first person and only in rain).
+* EditMode additions: `EngineSynthTests` (cylinder counts and firing orders, output bounded and periodic with the
+  engine cycle, even firing repeats at the firing interval while the twin and V4 do not, pitch follows rpm,
+  throttle / gain / intake, block-boundary continuity, stereo interleave, parameter glide, extreme rpm, reset) and
+  `WeatherAudioModelTests` (thunder delay, distance gain and cutoff, queue, tick rate, irregularity and bounds,
+  determinism, the two clips).
 
 ## 4. Limitations
 
 * Everything is synthesised: it reads as a stylised engine/wind/siren, not a recording. The recipes are the swap
   point; authored clips drop in by name.
-* The engine is sample-based layering (pitched loops), not the per-cylinder `OnAudioFilterRead` stream the design
-  sketches. Pitch is continuous but very low pitches (< 0.15, twin idle) sound grainy.
-* No AudioMixer: the "environment/effects/UI" channels have no player setting (Inspector levels only); the
-  threat muffle is applied by each component's own `AudioLowPassFilter`, so sources from other areas are not muffled.
+* The real-time engine is one voice per bike layout (pulse train + airbox + intake noise); exhaust pops and gear
+  clacks are still one-shots, and the wind stays a filtered loop rather than a second streaming generator. On the
+  Low preset the pitched loops play, where very low pitches (< 0.15, twin idle) sound grainy.
+* `OnAudioFilterRead` only runs with an audio device: on a host without one `EngineSynthFilter.RenderedFrames`
+  stays 0 and the PlayMode tests assert the targets, not the rendered samples (those are covered in EditMode).
+* No AudioMixer: the threat muffle is applied by each component's own `AudioLowPassFilter` (the engine synth takes
+  it through its cutoff), so sources from other areas are not muffled.
+* Thunder is not occluded or reverberated by tunnels; the rain bed itself is cut there by the weather values.
 * Pass-by and horn directions use `panStereo`, not HRTF; vehicle drones use Unity's logarithmic rolloff.
 * `WorldAudio` reads `TrafficManager.Active` and `FindNearest` (Traffic area); without it the hum, drones and
   horn are silent but near-miss whooshes still play from `RunEvents`.
 * Pursuit sirens appear only if the Police area registers `ISirenSource` emitters in the registry; otherwise only
   the distant threat siren plays.
-* First-person detection without a Camera-area `ICameraViewSource` follows the saved setting, so a runtime camera
-  toggle that does not write the save is not heard until it does (or the bootstrap sets `BikeAudio.viewMode`).
-* `AudioRig.EnsureListener` uses `FindObjectOfType` once at bootstrap (one allocation, documented); the
+* First-person detection and the rider tuck come from the Camera area's `RiderCamera` (`ICameraViewSource`); with
+  no rider camera in the scene the saved camera mode is used and the tuck is 0.
+* `AudioRig.EnsureListener` uses `FindFirstObjectByType` once at bootstrap (one allocation, documented); the
   crash-time ragdoll search is `OverlapSphereNonAlloc` and allocation-free.
 * PlayMode tests are compile-checked here and execute only inside Unity.

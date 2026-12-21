@@ -49,6 +49,7 @@ namespace NoHesi.Tests.PlayMode.Audio
         }
 
         static IEnumerator Frames(int n) { for (int i = 0; i < n; i++) yield return null; }
+        static IEnumerator Seconds(float s) { float t = 0f; while (t < s) { t += Time.deltaTime; yield return null; } }
 
         // ------------------------------------------------------------------ clip cache
 
@@ -94,9 +95,11 @@ namespace NoHesi.Tests.PlayMode.Audio
         public IEnumerator EngineAudio_PitchAndGainFollowTelemetry()
         {
             var engine = audioGo.AddComponent<EngineAudio>();
+            engine.synthesis = EngineAudio.SynthesisMode.Loops;        // the pre-rendered layer path (Low preset fallback)
             player.telemetry.Rpm = 3000f; player.telemetry.ThrottleApplied = 0.2f; player.telemetry.Gear = 1;
             yield return Frames(30);
             Assert.IsTrue(engine.HasPlayer);
+            Assert.IsFalse(engine.UsingRealTimeSynthesis);
             var low = engine.Layer(EngineSoundModel.LayerLow);
             Assert.IsNotNull(low.clip);
             float pitchLow = low.pitch, cutoffLow = engine.Lowpass.cutoffFrequency, midLow = engine.Layer(EngineSoundModel.LayerMid).volume;
@@ -117,6 +120,7 @@ namespace NoHesi.Tests.PlayMode.Audio
         public IEnumerator EngineAudio_ShiftDipsGainThenRecovers()
         {
             var engine = audioGo.AddComponent<EngineAudio>();
+            engine.synthesis = EngineAudio.SynthesisMode.Loops;
             player.telemetry.Rpm = 9000f; player.telemetry.ThrottleApplied = 0.8f; player.telemetry.Gear = 2;
             yield return Frames(60);
             var low = engine.Layer(EngineSoundModel.LayerLow);
@@ -138,6 +142,75 @@ namespace NoHesi.Tests.PlayMode.Audio
             yield return Frames(10);
             Assert.IsFalse(engine.HasPlayer);
             Assert.AreEqual(0f, engine.Layer(0).volume, 1e-6f);
+            Assert.AreEqual(0f, engine.SynthFilter.Synth.TargetGain, 0f, "the real-time voice is muted as well");
+        }
+
+        [UnityTest]
+        public IEnumerator EngineAudio_RealTimeSynthesis_IsTheDefault_FollowsTelemetry_AndFallsBackToLoopsOnTheLowPreset()
+        {
+            player.spec.manufacturerStyle = "entry twin";
+            var engine = audioGo.AddComponent<EngineAudio>();
+            player.telemetry.Rpm = 3000f; player.telemetry.ThrottleApplied = 0.2f; player.telemetry.Gear = 1;
+            yield return Frames(30);
+            Assert.IsTrue(engine.UsingRealTimeSynthesis, "Medium preset: the per-cylinder generator runs");
+            var filter = engine.SynthFilter;
+            Assert.IsNotNull(filter);
+            Assert.AreEqual(EngineCharacter.Twin, filter.Character, "the bike's layout picks the cylinder count and firing order");
+            Assert.AreEqual(2, filter.Synth.CurrentVoice.Cylinders);
+            Assert.AreEqual(3000f / 60f * 1f, filter.Synth.TargetFiringHz, 0.5f, "RPM/60 · cylinders/2");
+            float gainLow = filter.Synth.TargetGain;
+            Assert.Greater(gainLow, 0.01f);
+            for (int i = 0; i < EngineSoundModel.LayerCount; i++) Assert.AreEqual(0f, engine.Layer(i).volume, 1e-6f, "the loop layers are silent while the generator plays");
+
+            player.telemetry.Rpm = 9000f; player.telemetry.ThrottleApplied = 1f;
+            yield return Frames(60);
+            Assert.AreEqual(9000f / 60f, filter.Synth.TargetFiringHz, 0.5f, "pitch follows rpm");
+            Assert.Greater(filter.Synth.TargetGain, gainLow * 1.2f, "louder on the throttle");
+            Assert.Less(AudioMix.EnvironmentDuck, 0.95f, "the side-chain duck works on this path too");
+
+            // Low quality preset: the cheaper pre-rendered loops take over, live.
+            save.data.settings.graphicsTier = GraphicsTier.Low;
+            yield return Frames(5);
+            Assert.IsFalse(engine.UsingRealTimeSynthesis);
+            Assert.AreEqual(0f, filter.Synth.TargetGain, 0f);
+            Assert.Greater(engine.Layer(EngineSoundModel.LayerLow).volume, 0.01f);
+            save.data.settings.graphicsTier = GraphicsTier.Ultra;
+            yield return Frames(5);
+            Assert.IsTrue(engine.UsingRealTimeSynthesis);
+        }
+
+        // ------------------------------------------------------------------ weather one-shots
+
+        [UnityTest]
+        public IEnumerator WeatherAudio_ThunderFollowsTheFlashByDistance_AndVisorTicksOnlyInFirstPerson()
+        {
+            var wa = audioGo.AddComponent<WeatherAudio>();
+            wa.viewMode = AudioViewMode.ThirdPerson;
+            weather.rain = 1f;
+            yield return Seconds(0.5f);
+            Assert.AreEqual(0, wa.TicksPlayed, "no visor ticks in third person");
+
+            // A strike 343 m away is heard one second after its flash, not with it.
+            wa.OnLightning(343f);
+            yield return null;
+            Assert.AreEqual(0, wa.ThunderPlayed, "silent at the flash");
+            Assert.AreEqual(1, wa.Model.PendingThunder);
+            float waited = 0f;
+            while (wa.ThunderPlayed == 0 && waited < 3f) { waited += Time.deltaTime; yield return null; }
+            Assert.AreEqual(1, wa.ThunderPlayed);
+            Assert.AreEqual(1f, waited, 0.15f, "distance / 343 m/s");
+            Assert.Greater(wa.LastThunderGain, 0.5f, "a near strike is loud");
+            Assert.Greater(wa.LastThunderCutoffHz, 3000f, "and bright");
+
+            wa.viewMode = AudioViewMode.FirstPerson;
+            yield return Seconds(2f);
+            Assert.Greater(wa.TicksPlayed, 3, "individual droplet ticks on the visor in first person");
+            int ticks = wa.TicksPlayed;
+            weather.rain = 0f;
+            yield return Seconds(0.5f);
+            Assert.AreEqual(ticks, wa.TicksPlayed, "no rain, no ticks");
+            Assert.IsNotNull(ProceduralAudio.Get(AudioClipNames.Thunder));
+            Assert.IsNotNull(ProceduralAudio.Get(AudioClipNames.DropletTick));
         }
 
         // ------------------------------------------------------------------ bike
@@ -364,6 +437,7 @@ namespace NoHesi.Tests.PlayMode.Audio
             extraGo = rig.Root;
             yield return Frames(3);
             Assert.IsNotNull(rig.Settings); Assert.IsNotNull(rig.World); Assert.IsNotNull(rig.Police); Assert.IsNotNull(rig.Crash);
+            Assert.IsNotNull(rig.Weather, "thunder and visor ticks are part of the rig");
             Assert.IsNotNull(rig.Engine); Assert.IsNotNull(rig.Bike);
             Assert.AreSame(playerGo, rig.Engine.gameObject, "engine audio lives on the bike");
             Assert.IsTrue(rig.Engine.HasPlayer);

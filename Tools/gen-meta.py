@@ -119,6 +119,22 @@ ShaderImporter:
   assetBundleName: 
   assetBundleVariant: 
 """
+# UI Toolkit assets are imported by built-in ScriptedImporters; the meta names the importer by its fileID in the
+# editor's built-in script table (StyleSheetImporter 12385, ThemeStyleSheetImporter 12388, UXML importer 13804).
+# A DefaultImporter meta would leave a .tss/.uss/.uxml unimported (Resources.Load<ThemeStyleSheet> returns null).
+UITK = """fileFormatVersion: 2
+guid: {guid}
+ScriptedImporter:
+  internalIDToNameTable: []
+  externalObjects: {{}}
+  serializedVersion: 2
+  userData: 
+  assetBundleName: 
+  assetBundleVariant: 
+  script: {{fileID: {importer}, guid: 0000000000000000e000000000000000, type: 0}}
+  disableValidation: 0
+"""
+UITK_IMPORTERS = {".uss": 12385, ".tss": 12388, ".uxml": 13804}
 TEXT = """fileFormatVersion: 2
 guid: {guid}
 TextScriptImporter:
@@ -152,8 +168,8 @@ def meta_text(rel, full):
         return NATIVE.format(guid=g, mainid=main)
     if ext == ".shader":
         return SHADER.format(guid=g)
-    if ext in (".uss", ".uxml", ".tss"):
-        return DEFAULT.format(guid=g)
+    if ext in UITK_IMPORTERS:
+        return UITK.format(guid=g, importer=UITK_IMPORTERS[ext])
     if ext in (".json", ".txt", ".md"):
         return TEXT.format(guid=g)
     return DEFAULT.format(guid=g)

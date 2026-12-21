@@ -49,12 +49,19 @@ UiNavigation (0)            focus-group stack; keys + d-pad/stick move the highl
 ### Runtime (`NoHesi.UI`)
 
 * **`UiRoot`** – `EnsureExists()` finds or creates the document. `HudLayer`, `MenuLayer`, `ToastLayer`, `CreateLayer()`,
-  `Font`, `Navigation`. `createLegacyEventSystem` adds a uGUI `EventSystem` + `StandaloneInputModule` **only if**
+  `Font`, `Navigation`. The panel's theme is `Assets/Resources/UnityDefaultRuntimeTheme.tss` (the default runtime theme,
+  `@import url("unity-theme://default")`; its `.meta` names the `ThemeStyleSheetImporter`, and `Tools/gen-meta.py` writes
+  that importer for `.tss` / `.uss` / `.uxml`). A missing theme logs a warning and the UI still works, because `UiStyle`
+  styles the parts of the built-in controls inline. When the saved preset is Ultra and its quality level is active,
+  the preset's extras are added once per scene through `DisplaySettingsApplier.ApplyPresetExtras` (`applyPresetExtras`);
+  the level, vsync and frame cap are applied by the scene bootstraps. `createLegacyEventSystem` adds a uGUI `EventSystem` + `StandaloneInputModule` **only if**
   `UnityEngine.UI` is present (types resolved by name; the project's compile check has no uGUI). Without it, UI
   Toolkit's own runtime event system handles pointer/keyboard input.
 * **`UiStyle`** – palette and builders: `MakeLabel`, `MakeButton` (hover + focus ring; the click action is kept in
-  `userData` for gamepad submit), `MakeToggle`, `MakeSlider`, `MakeBar`/`SetBar`, `MakePanel`, `MakeOverlay`,
-  `Absolute`, border/radius/padding helpers.
+  `userData` for gamepad submit), `MakeToggle` (the checkmark box gets an explicit size and border and is filled
+  when on), `MakeSlider` (input / drag container stretch, tracker bar and a round dragger with real sizes),
+  `MakeScrollView` (viewport `overflow: hidden`, column content that may be taller than the view, slim scroll bar),
+  `MakeBar`/`SetBar`, `MakePanel`, `MakeOverlay`, `Absolute`, border/radius/padding helpers.
 * **`HudElements.cs`** – `UiMeshBuffer`, `TachometerElement`, `WheelieGaugeElement`, `MinimapElement`.
 * **`HudController`** – public: `Bind(IPlayerMotorcycle)`, `BindRunClock(IRunClock)`, `SetUnits(SpeedUnit)`,
   `ForceTextRefresh()`, `SetMinimalHud(bool)`, `Toast(text, kind, amount)`, `SpeedText`, `GearText`, `Minimap`,
@@ -63,19 +70,50 @@ UiNavigation (0)            focus-group stack; keys + d-pad/stick move the highl
   `TrafficManager.Active` and `PoliceSystem.GetVehicle(i)` lazily every 0.5 s and works with any of them missing.
   Subscribes to `RunEvents.Notification / NearMiss / LaneSplit / WheelieEnded / RunStarted`. The visor overlay uses
   `HelmetOverlay.GenerateDroplets` for its texture and is hidden in first person when the camera's overlay exists.
+  *Units action* (design §3.1): `RiderInput.UnitsToggle` (U / d-pad down) is seen through the controller's
+  `LastInput` in `TelemetryUpdated` (or edge-polled without a controller) and calls `ToggleUnits()`, which flips
+  `settings.speedUnit`, writes the save and toasts the new unit. A pending "save was reset" notice of the
+  `SaveSystem` is shown as a toast when the player reaches a run before any menu.
 * **`PauseMenuController`** – follows `RunDirector.PauseChanged`; without a director it toggles `Time.timeScale`
   itself from `RiderInput.Pause`. While shown it sets `director.handlePause = false` and `Resume()` consumes the
   input latches, so Escape/Start inside the menu or the Settings dialog never double-toggles. Restart and Quit
   require a confirming second press (3 s timeout). `SetPaused`, `Resume`, `Restart`, `OpenSettings`, `QuitToMenu`.
+  Quit to menu ends the run through `RunDirector.EndRun(RunEndReason.Quit)` first, so `RunEvents.RunEnded` fires and
+  the `SaveSystem` credits the abandoned run (money, distance, bests, `lastRun.cause = "quit"`) before the scene changes.
 * **`RunSummaryController`** – `Show(RunSummary)` / `Hide()`; auto-shows `showDelayS` after `RunEnded`.
-* **`MainMenuController`** – `Ride`, `OpenShop` (loads the Shop scene, or opens the `ShopController` overlay when the
-  scene is not in the build or `shopAsOverlay`), `OpenSettings`, `Quit`, `Refresh`.
+* **`MainMenuController`** – Ride, Garage, Shop, Stats, Settings, Quit (design §13.2): `Ride`, `OpenGarage`,
+  `OpenShop` (loads the Shop scene, or opens the `ShopController` overlay when the scene is not in the build or
+  `shopAsOverlay`), `OpenStats`, `OpenSettings`, `Quit`, `Refresh`. When the boot scene had to reset a damaged save,
+  the `SaveSystem`'s pending notice is shown here as a dialog with an OK button (`showSaveRecoveryNotice`).
+* **`GarageController`** – `Show(onClose)` / `Hide()` / `Step(±1)` / `Focus(bikeId)`. The owned bikes as a carousel
+  (◄ / ► and one chip per bike), the focused bike's nine stat bars with measured values (`BikeStatsCalculator`),
+  fitted upgrade tiers, equipped gear, Select, and the next-run options (camera, automatic gearbox, ABS, stability,
+  wheelie assist). The save is written when the screen closes.
+* **`StatsController`** – `Show(onClose)` / `Hide()`: personal bests, lifetime totals and the last run from the save.
 * **`ShopController`** – `Show(onClose)` / `Hide()` / `SetTab()`; `startVisible` for the Shop scene. Uses
-  `GameServices.Get<ShopService>()` or creates one (which in turn finds/creates the `SaveSystem`).
+  `GameServices.Get<ShopService>()` or creates one (which in turn finds/creates the `SaveSystem`). Every bike card
+  lists the numeric differences against the selected bike (power, torque, mass, 0–100, top speed, braking, lean
+  response; green = better, red = worse, from `BikeStatsCalculator` / `BikeCompareFormat`). Buying a bike takes a
+  second press on the same button within `confirmTimeoutS` (`ConfirmLatch`; the button reads "Confirm $…?").
 * **`SettingsController`** – `Show(onClose)` / `Hide()` / `ApplyToSystems(GameSettingsData)`; `applySavedOnStart`
-  for a boot scene.
+  for a boot scene. Gameplay: units, camera, automatic gearbox, ABS, stability, wheelie assist, traction control,
+  chill, minimap. Graphics: quality preset Low … Ultra, resolution (the display's modes, or native), fullscreen,
+  vsync, frame cap, motion blur, rain quality. Audio: master, engine, environment, effects, UI, ambience.
+  Controls: steer sensitivity, weight inversion and the rebinding table: a keyboard button and (where one exists) a
+  gamepad button per action. Selecting one starts a capture ("Press a key…" / "Button or axis…"): navigation is
+  suspended, the press that opened it must be released, then the first key (keyboard), joystick button or generic
+  joystick axis that moves `captureAxisThreshold` from its resting value (`JoyAxis1…10` in the Input Manager; the
+  direction is stored as the sign) is bound; Escape or `captureTimeoutS` cancels. A key that was already bound swaps
+  with the action that had it. Bindings go into `GameSettingsData.bindings` / `gamepadBindings` and are applied to
+  the live `LegacyInputSource` at once.
+* **`DisplaySettingsApplier`** – `Apply`: quality level for the preset, vsync, frame cap (the Settings screen, on
+  every change). `ApplyPresetExtras`: Ultra is the top quality level with the LOD bias ×1.5 and (built-in pipeline)
+  shadow distance ×4/3; the unscaled values are restored before a level change and on quit. `ApplyResolution`:
+  resolution / fullscreen, only when the player changes them in Settings (Unity restores the last screen mode at
+  launch by itself).
 * **`UiNavigation`** – `Push(name, onCancel, columns)`, `Pop(group)`, `Add(group, element)`, `ClearItems`,
-  `SetIndex`, `Active`. Reads arrow/WASD keys, the `Horizontal`/`Vertical` axes (missing axes ignored), gamepad
+  `SetIndex`, `Active`, `Suspended` (set during a rebinding capture). The highlighted element is scrolled into view
+  when it sits in a `ScrollView`. Reads arrow/WASD keys, the `Horizontal`/`Vertical` axes (missing axes ignored), gamepad
   A/B/Start, Enter/Space/Escape/Backspace, with key repeat. Suppresses UI Toolkit's own `NavigationMoveEvent`
   while a group is active so a press never moves the highlight twice.
 * **`UiScenes`** – `TryLoad` / `SaveAndLoad` / `CanLoad` (checks the build settings, restores the time scale).
@@ -131,14 +169,18 @@ minimap heading, projection for every heading (ahead = up, right = right), exten
 road width; count-up convergence (exact landing, monotone, bounded step counts), min rate, retargeting over 5000
 random steps; toast lifecycle, alpha continuity, overflow, merging, 5000-push bound; police warning tiers, clamps,
 pulse bounds, strobe duty; upcoming arrows/labels/curve classes/rounding/urgency/relevance; settings quality mapping
-round trips, snapping, cycles.
+round trips (Ultra shares the top level), snapping, cycles, resolution cycling, rain quality; the shop comparison
+terms (text, sign, better / worse, units) and the purchase confirmation latch.
 
 PlayMode (`Assets/Tests/PlayMode/UI`, Unity only, compile-checked here): `UiRoot` creates the document with a
 runtime `PanelSettings` and layered root; the HUD bound to a stub `IPlayerMotorcycle` at 100/3.6 m/s shows "100"
 in km/h (and "62" after switching to mph), gear "3"; the wheelie gauge fades in while `WheelieActive`, places the
 marker at θ/θ_b from the telemetry pair, colours it amber and never writes back; toasts appear on
 `RunEvents.Notification`/`NearMiss` and expire; the HUD runs with no services at all; the pause menu shows/hides
-with `Time.timeScale` and the navigation group; the summary appears after `RunEnded`.
+with `Time.timeScale` and the navigation group; the summary appears after `RunEnded`; the main menu offers Garage
+and Stats and opens them (carousel stepping, Select, next-run toggles); buying a bike takes two presses and an armed
+confirmation lapses; the settings screen lists the assists, sliders with sized draggers and the rebinding buttons,
+and a capture suspends navigation; the units action flips the saved unit.
 
 ## 4. Limitations
 
@@ -148,12 +190,14 @@ with `Time.timeScale` and the navigation group; the summary appears after `RunEn
 * A uGUI `EventSystem` + `StandaloneInputModule` is created only when the `UnityEngine.UI` package is present in
   the player (resolved by reflection; the package is not available to the compile check). Without it UI Toolkit's
   `DefaultEventSystem` handles input, and `UiNavigation` polls the legacy Input Manager for gamepad/keyboard focus.
-* The design's "Minimal HUD" is an Inspector/runtime toggle on `HudController` (`minimalHud`), not a persisted setting:
-  `GameSettingsData` is serialised field-by-field by the Progression area's `SaveSerializer`, so a new field there
-  would not round-trip without touching that area.
-* Key rebinding is display-only: the settings screen lists the `InputBindings` of the `LegacyInputSource`; a
-  "press a key" capture flow would need the Shared `InputBindings` to be writable into the save, which the save
-  schema does not hold.
+* The design's "Minimal HUD" is an Inspector/runtime toggle on `HudController` (`minimalHud`), not a persisted setting.
+* Rebinding covers one keyboard key per action (the alternate keys of `InputBindings`, e.g. the arrow keys, keep
+  their defaults) and one gamepad control per action. Gamepad axis capture reads the ten generic `JoyAxisN` entries
+  of the Input Manager (joystick axes 1–10 of any pad).
+* The Ultra preset shares the High quality level (the project ships three URP assets): it adds LOD bias and the
+  largest rain budget; under URP the shadow distance belongs to the pipeline asset and stays at High's 150 m.
+* The garage's bike chips select which bike the detail panel shows; the 3D showcase bike behind the menu belongs to
+  the Scenes area and changes when that area rebuilds it for the new selection.
 * Money toasts and the money/distance counters allocate one short string per displayed change (≤ 30/s during a
   tick-up); gauges, speed, rpm, gear and event distances never allocate (int→string cache, literal labels).
 * The visor droplet texture is square and stretched over the 16:9 screen (drops are slightly elongated); it fades

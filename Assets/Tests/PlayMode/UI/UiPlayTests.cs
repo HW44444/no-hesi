@@ -186,5 +186,180 @@ namespace NoHesi.Tests.PlayMode.UI
             Assert.IsFalse(summary.IsShown);
             Object.Destroy(go);
         }
+            // ------------------------------------------------------------------ menus (design §13.2)
+
+        MemorySaveService RegisterSave(long money = 0)
+        {
+            var save = new MemorySaveService();
+            save.data.money = money;
+            GameServices.Register<ISaveService>(save);
+            return save;
+        }
+
+        static void Press(UnityEngine.UIElements.VisualElement button) => ((System.Action)button.userData)();
+
+        [UnityTest]
+        public IEnumerator MainMenu_OffersGarageAndStats_AndOpensThemAsOverlays()
+        {
+            var save = RegisterSave(50000);
+            save.data.ownedBikeIds.Add(BikeCatalog.Kestrel650);
+            save.data.stats.runs = 7; save.data.stats.bestDistanceM = 12400f;
+            save.data.lastRun = new LastRunData { seed = 5, distanceM = 800f, money = 120, cause = "quit" };
+            var go = new GameObject("Menu");
+            var menu = go.AddComponent<MainMenuController>();
+            yield return null;
+            Assert.IsTrue(menu.IsBuilt);
+            Assert.AreEqual("main-menu", ui.Navigation.Active.Name);
+            Assert.AreEqual(6, ui.Navigation.Active.Items.Count, "Ride, Garage, Shop, Stats, Settings, Quit");
+            Assert.AreEqual("Garage", ((UnityEngine.UIElements.Button)ui.Navigation.Active.Items[1]).text);
+            Assert.AreEqual("Stats", ((UnityEngine.UIElements.Button)ui.Navigation.Active.Items[3]).text);
+
+            menu.OpenGarage();
+            yield return null;
+            var garage = go.GetComponent<GarageController>();
+            Assert.IsNotNull(garage);
+            Assert.IsTrue(garage.IsVisible);
+            Assert.AreEqual("garage", ui.Navigation.Active.Name);
+            Assert.AreEqual(2, garage.OwnedBikes.Count, "the carousel holds the owned bikes");
+            Assert.AreEqual(BikeCatalog.StarterBikeId, garage.FocusedBikeId, "opens on the selected bike");
+            garage.Step(1);
+            Assert.AreEqual(BikeCatalog.Kestrel650, garage.FocusedBikeId);
+            garage.Step(1);
+            Assert.AreEqual(BikeCatalog.StarterBikeId, garage.FocusedBikeId, "the carousel wraps");
+            garage.Focus(BikeCatalog.Kestrel650);
+            // The Select button of the focused bike selects it for the next run.
+            UnityEngine.UIElements.Button select = null;
+            foreach (var item in ui.Navigation.Active.Items) if (item is UnityEngine.UIElements.Button b && b.text == "Select") select = b;
+            Assert.IsNotNull(select, "an unselected owned bike offers Select");
+            Press(select);
+            Assert.AreEqual(BikeCatalog.Kestrel650, save.data.selectedBikeId);
+            // The next-run assist toggles write the saved settings.
+            UnityEngine.UIElements.Toggle firstToggle = null;
+            foreach (var item in ui.Navigation.Active.Items) if (firstToggle == null && item is UnityEngine.UIElements.Toggle t) firstToggle = t;
+            Assert.IsNotNull(firstToggle);
+            Assert.IsTrue(save.data.settings.autoGearbox);
+            firstToggle.value = false;
+            Assert.IsFalse(save.data.settings.autoGearbox, "automatic gearbox toggled for the next run");
+            ui.Navigation.Active.OnCancel();
+            yield return null;
+            Assert.IsFalse(garage.IsVisible);
+            Assert.AreEqual("main-menu", ui.Navigation.Active.Name);
+            Assert.Greater(save.saves, 0, "closing the garage writes the save");
+
+            menu.OpenStats();
+            yield return null;
+            var stats = go.GetComponent<StatsController>();
+            Assert.IsTrue(stats.IsVisible);
+            Assert.AreEqual("stats", ui.Navigation.Active.Name);
+            Assert.GreaterOrEqual(stats.RowCount, 16, "bests, lifetime totals and the last run");
+            Assert.AreEqual("Quit to the menu", StatsController.CauseLabel("quit"));
+            ui.Navigation.Active.OnCancel();
+            yield return null;
+            Assert.IsFalse(stats.IsVisible);
+            Object.Destroy(go);
+        }
+
+        [UnityTest]
+        public IEnumerator Shop_BuyingABikeNeedsASecondPress_AndListsTheComparison()
+        {
+            var save = RegisterSave(200000);
+            var go = new GameObject("Shop");
+            var shop = go.AddComponent<ShopController>();
+            shop.menuSceneName = "";
+            yield return null;
+            Assert.IsTrue(shop.IsVisible);
+            Assert.AreEqual(ShopController.Tab.Motorcycles, shop.CurrentTab);
+            // Items follow the roster: [0] the owned starter bike's Select, [1] the Kestrel's Buy.
+            var buy = (UnityEngine.UIElements.Button)ui.Navigation.Active.Items[1];
+            Assert.AreEqual("Buy", buy.text);
+            Press(buy);
+            Assert.IsFalse(save.data.OwnsBike(BikeCatalog.Kestrel650), "one press does not spend the money");
+            Assert.AreEqual(200000, save.data.money);
+            StringAssert.StartsWith("Confirm", buy.text);
+            // Pressing another bike's Buy moves the confirmation there.
+            var buy2 = (UnityEngine.UIElements.Button)ui.Navigation.Active.Items[2];
+            Press(buy2);
+            Assert.AreEqual("Buy", buy.text);
+            StringAssert.StartsWith("Confirm", buy2.text);
+            Press(buy2);
+            Assert.IsTrue(save.data.OwnsBike(BikeCatalog.Strada900), "the second press buys");
+            Assert.Less(save.data.money, 200000);
+            yield return null;
+
+            // An armed confirmation lapses back to Buy.
+            shop.confirmTimeoutS = 0.5f;
+            buy = (UnityEngine.UIElements.Button)ui.Navigation.Active.Items[1];
+            Press(buy);
+            StringAssert.StartsWith("Confirm", buy.text);
+            float t = 0f;
+            while (t < 1f) { yield return null; t += Time.unscaledDeltaTime; }
+            Assert.AreEqual("Buy", buy.text);
+            Assert.IsFalse(save.data.OwnsBike(BikeCatalog.Kestrel650));
+            Object.Destroy(go);
+        }
+
+        [UnityTest]
+        public IEnumerator Settings_ListsAssistsGraphicsAudioAndRebinding_AndCaptureSuspendsNavigation()
+        {
+            var save = RegisterSave();
+            var go = new GameObject("Settings");
+            var settings = go.AddComponent<SettingsController>();
+            yield return null;
+            settings.Show();
+            yield return null;
+            Assert.IsTrue(settings.IsVisible);
+            var items = ui.Navigation.Active.Items;
+            int toggles = 0, sliders = 0, buttons = 0;
+            foreach (var item in items)
+            {
+                if (item is UnityEngine.UIElements.Toggle) toggles++;
+                else if (item is UnityEngine.UIElements.Slider) sliders++;
+                else if (item is UnityEngine.UIElements.Button) buttons++;
+            }
+            Assert.GreaterOrEqual(toggles, 11, "assists, chill, minimap, fullscreen, vsync, motion blur, invert");
+            Assert.GreaterOrEqual(sliders, 7, "six volumes and the steer sensitivity");
+            Assert.GreaterOrEqual(buttons, 6 + 16 + 12, "cycle rows, a keyboard binding per action and the gamepad bindings");
+
+            // A slider and a toggle carry explicit geometry for their parts, with or without the theme.
+            UnityEngine.UIElements.Slider slider = null;
+            foreach (var item in items) if (slider == null && item is UnityEngine.UIElements.Slider s) slider = s;
+            var dragger = UnityEngine.UIElements.UQueryExtensions.Q(slider, className: UnityEngine.UIElements.BaseSlider<float>.draggerUssClassName);
+            Assert.IsNotNull(dragger);
+            Assert.Greater(dragger.style.width.value.value, 4f, "the dragger has a real size");
+
+            // Selecting a keyboard binding starts a capture: navigation is suspended until it ends.
+            UnityEngine.UIElements.Button binding = null;
+            foreach (var item in items) if (binding == null && item is UnityEngine.UIElements.Button b && b.text == "W") binding = b;
+            Assert.IsNotNull(binding, "the throttle key is listed");
+            Press(binding);
+            Assert.IsTrue(settings.IsCapturing);
+            Assert.IsTrue(ui.Navigation.Suspended);
+            StringAssert.StartsWith("Press a key", binding.text);
+            settings.Hide();
+            Assert.IsFalse(settings.IsCapturing);
+            Assert.IsFalse(ui.Navigation.Suspended);
+            Assert.Greater(save.saves, 0);
+            Object.Destroy(go);
+        }
+
+        [UnityTest]
+        public IEnumerator Hud_UnitsToggle_FlipsTheSavedUnit()
+        {
+            var save = RegisterSave();
+            SpawnPlayer(27.78f);
+            var h = SpawnHud();
+            h.Bind(player);
+            yield return null;
+            h.ForceTextRefresh();
+            Assert.AreEqual(SpeedUnit.Kmh, h.DisplayUnit);
+            Assert.AreEqual("100", h.SpeedText);
+            h.ToggleUnits();
+            Assert.AreEqual(SpeedUnit.Mph, save.data.settings.speedUnit, "stored in the save");
+            Assert.AreEqual(1, save.saves);
+            Assert.AreEqual(SpeedUnit.Mph, h.DisplayUnit);
+            Assert.AreEqual("62", h.SpeedText);
+            h.ToggleUnits();
+            Assert.AreEqual(SpeedUnit.Kmh, save.data.settings.speedUnit);
+        }
     }
 }

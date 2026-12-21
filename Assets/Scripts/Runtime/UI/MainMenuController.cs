@@ -7,9 +7,12 @@ using UnityEngine.UIElements;
 namespace NoHesi.UI
 {
     /// <summary>
-    /// Main menu (design §13.2): "NO HESI" title, Ride / Shop / Settings / Quit, wallet, selected bike card
-    /// with rating bars, best distance and lifetime stats. Scenes load through <see cref="UiScenes"/>; when
-    /// the shop scene is not in the build the shop opens as an overlay in this scene instead.
+    /// Main menu (design §13.2): "NO HESI" title, Ride / Garage / Shop / Stats / Settings / Quit, wallet,
+    /// selected bike card with rating bars and best distance. Garage (owned-bike carousel), Stats and Settings
+    /// open as overlays; scenes load through <see cref="UiScenes"/>, and when the shop scene is not in the
+    /// build the shop opens as an overlay in this scene instead. If the save had to be reset because the file
+    /// was damaged, a notice with an OK button says so here (design §12.6), since the load happened in the boot
+    /// scene where nothing could show it.
     /// </summary>
     [DefaultExecutionOrder(410)]
     public sealed class MainMenuController : MonoBehaviour
@@ -26,14 +29,24 @@ namespace NoHesi.UI
         [Tooltip("Button font size.")] public float buttonFontSize = 34f;
         [Tooltip("Card font size.")] public float cardFontSize = 26f;
 
+        [Header("Notices")]
+        [Tooltip("Show a dismissible notice when the save file was damaged and had to be reset (SaveSystem's pending recovery notice).")] public bool showSaveRecoveryNotice = true;
+
         VisualElement layer;
         UiNavigation.FocusGroup group;
         SettingsController settings;
         ShopController shop;
+        GarageController garage;
+        StatsController stats;
         Label walletLabel, bestLabel;
+        VisualElement notice;
+        UiNavigation.FocusGroup noticeGroup;
+        string pendingNotice;
         bool built;
 
         public bool IsBuilt => built;
+        /// <summary>True while the "save was reset" notice is on screen.</summary>
+        public bool IsNoticeShown => notice != null;
 
         void OnEnable() { Build(); }
         void OnDisable() { Teardown(); }
@@ -60,10 +73,12 @@ namespace NoHesi.UI
             st.style.marginTop = -16; st.style.marginBottom = 40;
             left.Add(st);
             var ride = UiStyle.MakeButton("Ride", Ride, buttonFontSize, 360f);
+            var garageB = UiStyle.MakeButton("Garage", OpenGarage, buttonFontSize, 360f);
             var shopB = UiStyle.MakeButton("Shop", OpenShop, buttonFontSize, 360f);
+            var statsB = UiStyle.MakeButton("Stats", OpenStats, buttonFontSize, 360f);
             var settingsB = UiStyle.MakeButton("Settings", OpenSettings, buttonFontSize, 360f);
             var quit = UiStyle.MakeButton("Quit", Quit, buttonFontSize, 360f);
-            foreach (var b in new[] { ride, shopB, settingsB, quit }) { b.style.alignSelf = Align.FlexStart; left.Add(b); }
+            foreach (var b in new[] { ride, garageB, shopB, statsB, settingsB, quit }) { b.style.alignSelf = Align.FlexStart; left.Add(b); }
             layer.Add(left);
 
             // ---- right: wallet + bike card ----
@@ -94,26 +109,73 @@ namespace NoHesi.UI
             var units = data != null ? data.settings.speedUnit : SpeedUnit.Kmh;
             card.Add(UiStyle.MakeLabel("Top speed " + HudFormat.FormatSpeedWithUnit(Units.KmhToMs(spec.topSpeedKmh), units), cardFontSize * 0.85f, UiStyle.TextDim));
 
-            var stats = data != null ? data.stats : new PlayerStats();
-            bestLabel = UiStyle.MakeLabel("Best distance  " + HudFormat.FormatDistanceWithUnit(stats.bestDistanceM, units), cardFontSize, UiStyle.Amber, FontStyle.Bold);
+            var playerStats = data != null ? data.stats : new PlayerStats();
+            bestLabel = UiStyle.MakeLabel("Best distance  " + HudFormat.FormatDistanceWithUnit(playerStats.bestDistanceM, units), cardFontSize, UiStyle.Amber, FontStyle.Bold);
             bestLabel.style.marginTop = 18;
             card.Add(bestLabel);
-            card.Add(UiStyle.MakeLabel(stats.runs + " runs  ·  " + HudFormat.FormatDistanceWithUnit(stats.totalDistanceM, units) + " ridden  ·  " + HudFormat.FormatMoney(stats.totalEarned) + " earned", cardFontSize * 0.75f, UiStyle.TextDim));
             right.Add(card);
             layer.Add(right);
 
             if (ui.Navigation != null)
             {
                 group = ui.Navigation.Push("main-menu", null);
-                ui.Navigation.Add(group, ride); ui.Navigation.Add(group, shopB); ui.Navigation.Add(group, settingsB); ui.Navigation.Add(group, quit);
+                ui.Navigation.Add(group, ride); ui.Navigation.Add(group, garageB); ui.Navigation.Add(group, shopB);
+                ui.Navigation.Add(group, statsB); ui.Navigation.Add(group, settingsB); ui.Navigation.Add(group, quit);
             }
             built = true;
+            ShowSaveRecoveryNotice(ui);
+        }
+
+        /// <summary>
+        /// The save is loaded in the boot scene, where no screen exists; if that load had to throw a damaged file
+        /// away, the notice is still pending and is shown here until the player acknowledges it.
+        /// </summary>
+        void ShowSaveRecoveryNotice(UiRoot ui)
+        {
+            if (!showSaveRecoveryNotice) return;
+            var saveSystem = SaveSystem.Instance;
+            if (pendingNotice == null && saveSystem != null && saveSystem.ConsumeRecoveryNotice(out string message) && !string.IsNullOrEmpty(message)) pendingNotice = message;
+            if (pendingNotice == null || notice != null) return;
+
+            notice = UiStyle.MakeOverlay(UiStyle.Overlay);
+            var panel = UiStyle.MakePanel(32f, UiStyle.PanelBgSolid, 12f);
+            panel.style.alignItems = Align.Center;
+            panel.style.maxWidth = 900;
+            panel.Add(UiStyle.MakeLabel("SAVE FILE RESET", cardFontSize * 1.5f, UiStyle.Amber, FontStyle.Bold, TextAnchor.MiddleCenter));
+            var text = UiStyle.MakeLabel(pendingNotice, cardFontSize, UiStyle.Text, FontStyle.Normal, TextAnchor.MiddleCenter);
+            text.style.whiteSpace = WhiteSpace.Normal; text.style.marginTop = 12; text.style.marginBottom = 18;
+            panel.Add(text);
+            var ok = UiStyle.MakeButton("OK", DismissNotice, buttonFontSize, 200f);
+            panel.Add(ok);
+            notice.Add(panel);
+            ui.MenuLayer.Add(notice);
+            if (ui.Navigation != null)
+            {
+                noticeGroup = ui.Navigation.Push("save-notice", DismissNotice);
+                ui.Navigation.Add(noticeGroup, ok);
+            }
+        }
+
+        void DismissNotice()
+        {
+            pendingNotice = null;
+            RemoveNotice();
+        }
+
+        void RemoveNotice()
+        {
+            var ui = UiRoot.Current;
+            if (ui != null && ui.Navigation != null && noticeGroup != null) ui.Navigation.Pop(noticeGroup);
+            noticeGroup = null;
+            if (notice != null) notice.RemoveFromHierarchy();
+            notice = null;
         }
 
         void Teardown()
         {
             if (!built) return;
             built = false;
+            RemoveNotice();          // rebuilt with the menu while it has not been acknowledged
             var ui = UiRoot.Current;
             if (ui != null && ui.Navigation != null && group != null) ui.Navigation.Pop(group);
             group = null;
@@ -145,6 +207,18 @@ namespace NoHesi.UI
             if (!shopAsOverlay && UiScenes.CanLoad(shopSceneName) && !string.IsNullOrEmpty(shopSceneName)) { UiScenes.SaveAndLoad(shopSceneName); return; }
             if (shop == null) { shop = GetComponent<ShopController>(); if (shop == null) { shop = gameObject.AddComponent<ShopController>(); shop.startVisible = false; } }
             shop.Show(Refresh);
+        }
+
+        public void OpenGarage()
+        {
+            if (garage == null) { garage = GetComponent<GarageController>(); if (garage == null) garage = gameObject.AddComponent<GarageController>(); }
+            garage.Show(Refresh);
+        }
+
+        public void OpenStats()
+        {
+            if (stats == null) { stats = GetComponent<StatsController>(); if (stats == null) stats = gameObject.AddComponent<StatsController>(); }
+            stats.Show();
         }
 
         public void OpenSettings()
