@@ -17,7 +17,9 @@ subsystems; `Docs/areas/*.md` describe each subsystem's design, tuning fields an
 ## Controls
 
 Bindings live in `InputBindings` (a ScriptableObject under `Assets/Resources/InputBindings.asset` once generated; code
-defaults otherwise) and are read through the legacy Input Manager (`ProjectSettings/InputManager.asset`).
+defaults otherwise) and are read through the legacy Input Manager (`ProjectSettings/InputManager.asset`). The
+defaults are below; Settings > Controls rebinds one keyboard key and one gamepad button or axis per action
+(press-to-capture) and stores the result in the save.
 
 | Action | Keyboard | Gamepad | Notes |
 |---|---|---|---|
@@ -29,8 +31,9 @@ defaults otherwise) and are read through the legacy Input Manager (`ProjectSetti
 | Shift up / down | `E` / `Q` | RB / X | Automatic gearbox is on by default |
 | Clutch | `Left Ctrl` | - | Optional |
 | Camera toggle | `C` | Y | Chase / helmet cam, works mid-run |
-| Wheelie assist toggle | `T` | - | Pays 60 % of the wheelie bonus |
-| Look back | `X` (hold) | - | Helmet cam mirror view |
+| Wheelie assist toggle | `T` | D-pad up | Pays 60 % of the wheelie bonus |
+| Look back | `X` (hold) | Right stick click | Helmet cam mirror view |
+| Units toggle | `U` | D-pad down | MPH / KM/H, saved |
 | Pause | `Esc` | Start | Pause menu (resume, settings, restart, quit) |
 | Restart | `R` | Back | Reloads the gameplay scene |
 
@@ -95,9 +98,9 @@ hand. Thresholds are Inspector fields on the runner (`ScenarioThresholds`).
 
 ### Compile and test outside Unity
 
-Unity is not required for the inner loop. `Tools/CompileCheck` compiles the Core, Runtime and PlayMode test sources
-against real `UnityEngine` reference assemblies with the dotnet SDK, and `Tools/CoreTests` runs the EditMode tests
-under NUnit:
+Unity is not required for the inner loop. `Tools/CompileCheck` compiles the Core, Runtime, Scenes, Editor and
+PlayMode test sources against real `UnityEngine` / `UnityEditor` reference assemblies with the dotnet SDK, and
+`Tools/CoreTests` runs the EditMode tests under NUnit:
 
 ```bash
 Tools/CompileCheck/compile.sh                 # Core + Runtime + Scenes + Editor + PlayMode tests
@@ -144,15 +147,18 @@ project without URP). The menu item can also be run on its own.
 `ProjectSettings/QualitySettings.asset` defines Low / Medium / High, each bound to a URP pipeline asset under
 `Assets/Settings` (`URP-Low`, `URP-Medium`, `URP-High`, sharing `URP-Renderer` in Forward+): 40 / 80 / 150 m shadow
 distance, 1 / 2 / 4 cascades, MSAA off / 2x / 4x, HDR off / on / on, render scale 0.85 / 1 / 1. The saved graphics
-tier selects the level at boot, and every scene bootstrap re-applies tier, v-sync and frame cap after loading the save. **No Hesi > Regenerate URP Assets**
-rebuilds the same assets through the URP API in case the hand-written YAML drifts from the installed URP version.
+tier selects the level at boot, and every scene bootstrap re-applies tier, v-sync and frame cap after loading the
+save. The settings screen's fourth preset, Ultra, uses the High level with a larger LOD bias and the largest rain
+budget (there is no fourth URP asset). **No Hesi > Regenerate URP Assets** rebuilds the same assets through the URP
+API in case the hand-written YAML drifts from the installed URP version.
 
 Motion blur is driven by the Camera area's `MotionBlurDriver.Current` (0..1 from speed, events and the saved
 setting). `MotionBlurVolumeBinder` (`Assets/Scripts/Runtime/Scenes`) creates a global `Volume` with a `MotionBlur`
 override in code and copies the driver value into it every frame. Its URP-dependent body is wrapped in
 `#if UNITY_RENDER_PIPELINE_UNIVERSAL`, a define the `NoHesi.Scenes` assembly definition sets through `versionDefines`
-when the URP package is installed; the dotnet compile check (which has no URP assemblies) sees an empty component.
-Without URP the driver's speed-line particles remain as the fallback.
+when the URP package is installed; the dotnet compile check sets the same define and compiles that body against
+`Tools/CompileCheck/UrpShim/UrpShim.cs`, a copy of the few URP members it uses. Without URP the component is empty
+and the driver's speed-line particles remain as the fallback.
 
 ## Project structure
 
@@ -195,17 +201,22 @@ the event bus (`RunEvents`) and the layer/tag constants are described in `Docs/a
   **No Hesi > Rebuild Scenes** / **Regenerate URP Assets**, which produce the same content through the editor API.
   Scene and settings GUIDs are fixed (see `ProjectSettings/EditorBuildSettings.asset` and `QualitySettings.asset`).
 * Art is placeholder: bikes, cars and the rider are boxes, cylinders and capsules; buildings are cubes with emissive
-  windows; the road is a generated mesh. Audio is synthesised (`ProceduralAudio`): the engine is layered pitched
-  loops, not recordings. Swap points: `MotorcycleBuilder` / `VehicleBuilder` / `CityGenerator` for meshes and
-  prefabs, `PrimitiveFactory.Lit/Emissive` for materials, `ProceduralAudio.Override(name, clip)` for clips.
-* Input is the legacy Input Manager only (no Input System package, no rebinding UI; bindings are edited on the
-  `InputBindings` asset). No touch controls, PC only.
-* The Editor assembly (`AssetGenerator`, `BuildScript`) is not covered by the compile check; it was written against
-  the documented UnityEditor API and should be checked on first open.
-* The URP-dependent code (`MotionBlurVolumeBinder`, the URP part of `AssetGenerator`) compiles only inside Unity with
-  the package installed; the dotnet check skips it through the `UNITY_RENDER_PIPELINE_UNIVERSAL` define.
-* Known per-area gaps and limitations (traffic does not yield to police, no highside, chill mode not persisted,
-  minimap tapers as markers, and more) are collected in `Docs/areas/integration-gaps.md`.
+  windows; the road is a generated mesh. Audio is synthesised, not recorded: the engine is a real-time per-cylinder
+  generator (`EngineSynthFilter`), with pre-rendered pitched loops as the Low-preset fallback, and every other sound
+  is a generated clip (`ProceduralAudio`). Swap points: `MotorcycleBuilder` / `VehicleBuilder` / `CityGenerator` for
+  meshes and prefabs, `PrimitiveFactory.Lit/Emissive` for materials, `ProceduralAudio.Override(name, clip)` for clips.
+* Input is the legacy Input Manager only (no Input System package). Rebinding covers one keyboard key and one
+  gamepad control per action; the fixed alternate keys (arrows, left shift) are not rebindable, and the legacy
+  Input Manager has no vibration API, so `RumbleDriver` computes rumble that no pad receives. No touch controls,
+  PC only.
+* The Editor assembly (`AssetGenerator`, `BuildScript`, `AlwaysIncludedShadersPreprocessor`) is compile-checked
+  against a Unity 2021.1 `UnityEditor.dll`, and the URP-dependent code (`MotionBlurVolumeBinder`, the URP part of
+  `AssetGenerator`) against `Tools/CompileCheck/UrpShim`, a hand-copied slice of the URP 17 API. That catches wrong
+  members and signatures, not behaviour: both should be checked on first open with the real packages.
+* Known per-area gaps and limitations (civilian traffic does not yield to police, the difficulty ramp reaches
+  traffic and road only through `Difficulty01`, minimap lane drops are markers rather than drawn tapers, Minimal HUD
+  and Expert steering are Inspector toggles without a saved setting, Ultra shares the High quality level, and more)
+  are collected in `Docs/areas/integration-gaps.md`, which also lists the reported gaps that have since been closed.
 * Save files are plain JSON in `Application.persistentDataPath/nohesi_save.json` without checksum.
 
 ## Credits

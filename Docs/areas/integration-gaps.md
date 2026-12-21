@@ -2,6 +2,8 @@
 
 Collected automatically from each area agent's structured report. The Scenes bootstrap and the final integration pass work through this list.
 
+The per-area sections are the agents' original reports and are kept as written. The two "Resolved" sections at the end list the entries that no longer hold, and "Still open" lists the reported gaps the code still has.
+
 ## Environment
 
 Gaps / expectations of other areas:
@@ -247,3 +249,36 @@ Entries above are the area agents' original reports; these of them no longer hol
 - Engine synthesis (Audio): the engine is a real-time `OnAudioFilterRead` per-cylinder generator; the pitched loops remain as the Low-preset fallback.
 - ECU (Progression / Physics): tier 1 is the throttle map sharpness, tier 3 fits traction control and launch control (`BikeSpec` fields applied by `EngineModel`).
 - UI Toolkit theme (UI): `Assets/Resources/UnityDefaultRuntimeTheme.tss` exists and the built-in controls' parts are also styled inline.
+
+## Resolved by the Scenes bootstrap and the final integration pass
+
+Checked against the code in the final pass (full `compile.sh` green with no warnings, `test.sh` 1201 passed,
+`gen-meta.py` 0 created). These original entries no longer hold either:
+
+- Missing areas (Environment / Wheelie / Camera / UI): `MotorcycleController`, `CrashSystem`, `RiderRagdoll`, `PoliceSystem`, `RunDirector` and the five bootstraps exist. "No ... exists yet" and "the ... area did not exist" notes describe the order the areas were written in, not the shipped code.
+- Scene wiring (Wheelie / Crash / Police / Camera / Audio / UI): `GameplayBootstrap` adds `WheelieSystem`, `CrashSystem`, `BikeDamageVisual`, the near-miss and lane-split detectors, `RunDirector`, `PoliceSystem`, `DifficultyApplier`, `RiderCamera`, `HudController`, `PauseMenuController` and `RunSummaryController`, and calls `AudioRig.Create(bike)`. `MainMenuBootstrap` and `ShopBootstrap` add the menu and shop controllers; `BootBootstrap` creates the save.
+- Failing tests (Environment / Physics): the Physics `EngineModel` tests and Progression's `BikeCatalogTests.TopGear_ReachesTopSpeedNearThePowerPeak` pass; the EditMode suite has no failures.
+- Wheelie payout inputs (Progression / Wheelie): `WheelieTracker` fills `WheelieResult.AverageAngleDeg`, `AverageSpeedMs` and `BalancePointDeg`, so the Economy no longer uses its fallback factors for a tracked wheelie.
+- Run economy (Progression / Police): `RunDirector` advances `RunStats`, shows `Economy.LiveMoney` and builds the summary with `Economy.BuildSummary`.
+- Loop-out hand-over (Wheelie / Crash): `CrashSystem` consumes a `Crashed(LoopOut)` raised by `WheelieSystem` (checks `LoopOutRaised`) and does not raise a second one.
+- Pursuit sirens (Audio / Police): `PoliceVehicle` implements `ISirenEmitter : ISirenSource` and `PoliceSystem` registers its active cars in the `ISirenSourceRegistry` (creating one when `PoliceAudio` has not).
+- Motion blur (Camera / Scenes): `MotionBlurVolumeBinder` creates a global URP `Volume` with a `MotionBlur` override and copies `MotionBlurDriver.Current` into it every frame.
+- Always Included Shaders (Camera / Scenes): `ProjectSettings/GraphicsSettings.asset` lists the URP shaders and `Skybox/Procedural`, and `AlwaysIncludedShadersPreprocessor` adds any missing entry of `AssetGenerator.RequiredShaders` before every player build.
+- Off-road rule (Police / Scenes): `PlayerTracker` with the Core `WorldBoundsModel` ends the run after 3 s off the carriageway (design §2.4) and when the bike falls out of the world.
+- First-person eye and crash focus (Camera / Crash): `RiderCamera` follows the registered `RiderRagdoll` (`GameServices.Get<RiderRagdoll>()`), not only a Rider-layer scan.
+- Compile check (Wheelie / Scenes / Tools): `compile.sh` builds several areas in one call (`compile.sh Physics Wheelie`), and compiles `NoHesi.Scenes` and `NoHesi.Editor` as their own projects against the URP shim and a `UnityEditor.dll` reference. The Editor assembly and the URP branches are no longer outside the check.
+- Meta files (Traffic / Tools): every asset has a `.meta`; `python3 Tools/gen-meta.py` creates none.
+
+## Still open
+
+Reported gaps that the code still has (the per-area "Limitations" lists above stay valid unless named in a resolved section):
+
+- Shared / Traffic / Environment: `IRoadNetwork` has no opposite-carriageway or taper-length members. Traffic binds `RoadNetwork.SampleOpposite`, `OppositeLaneCount`, `HasOncomingTrafficAt` and `RainEffects.VehicleSpray` by name, and `TrafficManager.laneDropTaperM` must be kept equal to `RoadNetwork.taperLengthM` by hand.
+- Police / Traffic / Environment: `DifficultyApplier` pushes nothing into other areas. The ramp reaches traffic, road and weather only through `IRunClock.Difficulty01`, and civilian traffic does not yield to pursuit cars.
+- Physics / UI: Expert steering (`lean.expertInvertSteer`) and the rumble intensity have no `GameSettingsData` field or settings row, and no input backend sends `RumbleDriver`'s motor values to a pad.
+- UI / Progression: Minimal HUD is an Inspector / runtime toggle, not a saved setting. The Ultra preset shares the High quality level.
+- UI / Police: `RunSummary` has no speed-at-end or crash-object field, so the failure text quotes top speed, not impact speed.
+- UI: minimap lane drops are orange markers at the taper start, not drawn tapers.
+- Progression / Scenes: no `CatalogAsset`, bike assets or `InputBindings` asset is committed; **No Hesi > Generate Catalog Assets** creates them and the runtime uses the identical in-code data until then.
+- Tools: `compile.sh Crash` on its own fails because the area references `MotorcycleController` and `WheelieSystem`; build it with `compile.sh Physics Wheelie Crash` or the full build.
+- All areas: nothing has run inside Unity. PlayMode tests, scene YAML, URP assets and Editor menu items are compile-checked or hand-written only.
