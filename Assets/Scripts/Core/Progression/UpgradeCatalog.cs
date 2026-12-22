@@ -6,9 +6,10 @@ namespace NoHesi.Core
     /// Six upgrade tracks × three tiers (design.md §12.4). Prices are a fraction of the bike price
     /// (8 / 15 / 25 %), floored at <see cref="Settings.MinimumBikeValue"/> so the free starter bike still
     /// has meaningful upgrade prices. <see cref="Apply"/> produces a modified <b>copy</b> of a
-    /// <see cref="BikeSpec"/>; the input is never touched. Every effect is monotonic in the tier
-    /// (a higher tier is never worse on any affected field) and multiplicative so it composes
-    /// with any catalog bike.
+    /// <see cref="BikeSpec"/>; the input is never touched. Every effect composes with any
+    /// catalog bike, and a higher tier is never worse on the road: UpgradeEffectTests measures stopping distance,
+    /// acceleration, top speed and lean response per tier on every bike instead of trusting the fields.
+    /// The 0..10 shop ratings follow the upgrades too (<see cref="ApplyRatings"/>).
     /// </summary>
     public static class UpgradeCatalog
     {
@@ -38,21 +39,33 @@ namespace NoHesi.Core
             public float EcuThrottleMapSharpness = 1.0f;
             /// <summary>Tier 3 traction control: rear slip target (design: 15 %).</summary>
             public float EcuTier3TractionControlSlip = 0.15f;
-            /// <summary>Tier 3 launch control: hold rpm as a fraction of the redline.</summary>
-            public float EcuTier3LaunchRpmFraction = 0.6f;
-            /// <summary>Tier 3 "rev limiter softer": multiplier on the soft limiter band.</summary>
+            /// <summary>Tier 3 launch control: hold rpm as a fraction of the redline on a bike whose launch is limited by engine torque
+            /// (neutral lift ratio in first at or below <see cref="EcuTier3LaunchLiftRatioLow"/>): the clutch then bites near the torque peak.</summary>
+            public float EcuTier3LaunchRpmFraction = 0.55f;
+            /// <summary>Hold rpm fraction on a bike whose launch is limited by the front wheel lifting (lift ratio at or above
+            /// <see cref="EcuTier3LaunchLiftRatioHigh"/>). Extra torque buys nothing there, and a higher rpm only adds the time the
+            /// engine needs to spin up to it when the throttle is opened from idle.</summary>
+            public float EcuTier3LaunchRpmFractionLiftLimited = 0.38f;
+            /// <summary>Lift ratios (thrust over the thrust that lifts the front, first gear, neutral rider) between which the hold rpm is blended.</summary>
+            public float EcuTier3LaunchLiftRatioLow = 1.15f, EcuTier3LaunchLiftRatioHigh = 1.30f;
+            /// <summary>Tier 3 "rev limiter softer": multiplier on the soft limiter band. Capped in Apply so the band never reaches below
+            /// the automatic gearbox's upshift rpm, where it would hold the bike in the lower gear.</summary>
             public float EcuTier3LimiterSoftBandScale = 1.5f;
 
             // Suspension
             public float[] SuspensionSpringGain = { 0.10f, 0.20f, 0.30f };
             public float[] SuspensionDamperGain = { 0.15f, 0.30f, 0.45f };
             public float[] SuspensionTravelGain = { 0.0f, 0.04f, 0.08f };
-            /// <summary>τ_lean −5/−10/−15 %: in the lean model the roll-rate cap is the lever, so the lean rate is raised by this fraction.</summary>
-            public float[] SuspensionLeanRateGain = { 0.05f, 0.10f, 0.15f };
+            /// <summary>Quicker lean (design: −5/−10/−15 %): in the lean model the roll-rate cap is the lever, so the lean rate is raised by
+            /// this fraction, about twice the change of τ_lean it gives.</summary>
+            public float[] SuspensionLeanRateGain = { 0.08f, 0.18f, 0.30f };
 
             // Brakes
             public float[] BrakeTorqueGain = { 0.10f, 0.20f, 0.30f };
-            public float[] BrakeAbsGain = { 0.08f, 0.16f, 0.25f };
+            /// <summary>Fraction by which the ABS intervention (absStrength) is reduced. The factory systems release the brake at 12–16 % slip,
+            /// short of the tyre's grip peak at 20 %; a sport calibration steps in later, so the wheel works closer to the peak and the
+            /// stop gets shorter. Never reaches 0 (0 = no ABS) and never past the peak (AbsModel.WeakReleaseSlip).</summary>
+            public float[] BrakeAbsInterventionCut = { 0.35f, 0.62f, 0.88f };
 
             // Tyres (1.25 → 1.29 / 1.33 / 1.38 dry, 0.62 → 0.66 / 0.69 / 0.72 wet floor)
             public float[] TireDryGripGain = { 0.032f, 0.064f, 0.104f };
@@ -61,10 +74,12 @@ namespace NoHesi.Core
             public float[] TireWarmupReduction = { 0.10f, 0.20f, 0.35f };
 
             // Handling
-            /// <summary>Race geometry (tier 3) must make the 45° lean response at least 10 % quicker (design scenario 5); +35 % roll-rate cap does that in the lean model.</summary>
+            /// <summary>Roll-rate cap. Race geometry (tier 3) must make the 45° lean response at least 10 % quicker (design scenario 5).</summary>
             public float[] HandlingLeanRateGain = { 0.04f, 0.10f, 0.35f };
             public float[] HandlingSteerResponseGain = { 0.02f, 0.05f, 0.10f };
             public float[] HandlingCountersteerGain = { 0.03f, 0.06f, 0.10f };
+            /// <summary>Steering damper: raises leanDamping and, by the same share, leanResponse. The lean model turns their ratio into the
+            /// roll-rate demand, so together they track the rider's command more firmly; damping alone would slow the lean.</summary>
             public float[] HandlingDampingGain = { 0.15f, 0.15f, 0.15f };
             public float[] HandlingSelfRightingGain = { 0.0f, 0.0f, 0.10f };
             public float[] HandlingMassReductionKg = { 0f, 2.5f, 5f };
@@ -110,19 +125,30 @@ namespace NoHesi.Core
                 case UpgradeCategory.Engine:
                     return tier >= 3 ? $"+{Pct(s.EngineTorqueGain[i])} torque, +{s.EngineTier3RedlineRpm:0} rpm redline" : $"+{Pct(s.EngineTorqueGain[i])} torque across the curve";
                 case UpgradeCategory.Ecu:
-                    if (tier == 1) return $"Throttle map sharpness {Num(s.EcuThrottleMapSharpness)}: direct part-throttle response, torque-curve dips filled";
+                    if (tier == 1) return $"Throttle map sharpness {Num(s.EcuThrottleMapSharpness)}: direct part-throttle response, same full-throttle power";
                     if (tier == 2) return $"Quickshifter: {s.EcuQuickshifterShiftTimeS * 1000f:0} ms clutchless shifts";
-                    return $"Launch control, traction control (rear slip held to {Pct(s.EcuTier3TractionControlSlip)}; fewer power wheelies when on), softer limiter with +{s.EcuTier3RedlineHeadroomRpm:0} rpm headroom";
+                    return $"Launch control (clutch in, throttle pinned: the revs wait at the launch rpm), traction control (rear slip held to {Pct(s.EcuTier3TractionControlSlip)}; fewer power wheelies when on), softer limiter with +{s.EcuTier3RedlineHeadroomRpm:0} rpm headroom";
                 case UpgradeCategory.Suspension:
-                    return $"+{Pct(s.SuspensionSpringGain[i])} spring, +{Pct(s.SuspensionDamperGain[i])} damping, {Pct(s.SuspensionLeanRateGain[i])} quicker lean";
+                    return $"+{Pct(s.SuspensionSpringGain[i])} spring, +{Pct(s.SuspensionDamperGain[i])} damping, +{Pct(s.SuspensionLeanRateGain[i])} lean rate";
                 case UpgradeCategory.Brakes:
-                    return $"+{Pct(s.BrakeTorqueGain[i])} brake torque, stronger ABS";
+                    return $"+{Pct(s.BrakeTorqueGain[i])} brake torque, sport ABS that steps in later and works nearer the tyres' grip peak";
                 case UpgradeCategory.Tires:
                     return $"+{Pct(s.TireDryGripGain[i])} dry grip, +{Pct(s.TireWetGripGain[i])} wet grip, {Pct(s.TireWarmupReduction[i])} faster warm-up";
                 default:
-                    return $"+{Pct(s.HandlingLeanRateGain[i])} lean rate, +{Pct(s.HandlingSteerResponseGain[i])} steering, −{s.HandlingMassReductionKg[i]:0.#} kg";
+                {
+                    string text = "";
+                    if (s.HandlingDampingGain[i] > 0f) text = Join(text, $"steering damper +{Pct(s.HandlingDampingGain[i])}");
+                    if (s.HandlingLeanRateGain[i] > 0f) text = Join(text, $"+{Pct(s.HandlingLeanRateGain[i])} lean rate");
+                    if (s.HandlingSteerResponseGain[i] > 0f) text = Join(text, $"+{Pct(s.HandlingSteerResponseGain[i])} steering");
+                    if (s.HandlingSelfRightingGain[i] > 0f) text = Join(text, $"+{Pct(s.HandlingSelfRightingGain[i])} self-righting");
+                    if (s.HandlingWheelMassReduction[i] > 0f) text = Join(text, $"{Pct(s.HandlingWheelMassReduction[i])} lighter wheels");
+                    if (s.HandlingMassReductionKg[i] > 0f) text = Join(text, "−" + s.HandlingMassReductionKg[i].ToString("0.#", System.Globalization.CultureInfo.InvariantCulture) + " kg");
+                    return text.Length == 0 ? "" : char.ToUpperInvariant(text[0]) + text.Substring(1);
+                }
             }
         }
+
+        static string Join(string a, string b) => a.Length == 0 ? b : a + ", " + b;
 
         static string Num(float f) => f.ToString("0.0#", System.Globalization.CultureInfo.InvariantCulture);
         static string Pct(float f) => (f * 100f).ToString("0.#", System.Globalization.CultureInfo.InvariantCulture) + " %";
@@ -162,8 +188,31 @@ namespace NoHesi.Core
             ApplyBrakes(spec, state.brakes);
             ApplyTires(spec, state.tires);
             ApplyHandling(spec, state.handling);
+            ApplyRatings(spec, stock);
             return spec;
         }
+
+        /// <summary>
+        /// Moves the 0..10 shop ratings with the upgrades: each is the stock rating times how much the quantity it stands for
+        /// changed (acceleration and wheelie: thrust per kilogram; top speed; braking: usable grip; handling: the mean of the
+        /// lean-rate and steering gains, less the mass), capped at 10. A stock bike keeps its ratings exactly.
+        /// </summary>
+        static void ApplyRatings(BikeSpec s, BikeSpec stock)
+        {
+            float mass = stock.TotalMassKg / MathUtil.Max(1f, s.TotalMassKg);
+            float thrust = s.peakTorqueNm / MathUtil.Max(1f, stock.peakTorqueNm) * mass;
+            float top = s.topSpeedKmh / MathUtil.Max(1f, stock.topSpeedKmh);
+            float braking = s.tireGripDry * BikeStatsCalculator.AbsGripUtilisation(s.absStrength)
+                          / MathUtil.Max(0.01f, stock.tireGripDry * BikeStatsCalculator.AbsGripUtilisation(stock.absStrength));
+            float handling = 0.5f * (s.leanRateDegPerS / MathUtil.Max(1f, stock.leanRateDegPerS) + s.steerResponse / MathUtil.Max(0.01f, stock.steerResponse)) * mass;
+            s.ratingAcceleration = Rating(stock.ratingAcceleration, thrust);
+            s.ratingTopSpeed = Rating(stock.ratingTopSpeed, top);
+            s.ratingBraking = Rating(stock.ratingBraking, braking);
+            s.ratingHandling = Rating(stock.ratingHandling, handling);
+            s.ratingWheelie = Rating(stock.ratingWheelie, thrust);
+        }
+
+        static float Rating(float stock, float ratio) => MathUtil.Clamp(stock * ratio, 0f, 10f);
 
         /// <summary>Applies a single category at a level to a copy (used by shop previews).</summary>
         public static BikeSpec ApplyOne(BikeSpec stock, UpgradeCategory category, int level)
@@ -203,12 +252,18 @@ namespace NoHesi.Core
                 s.redlineRpm += current.EcuTier3RedlineHeadroomRpm;
                 s.engineBrakingNm *= current.EcuTier3EngineBrakingScale;
                 s.tractionControlSlip = s.tractionControlSlip > 0f ? MathUtil.Min(s.tractionControlSlip, current.EcuTier3TractionControlSlip) : current.EcuTier3TractionControlSlip;
-                s.launchControlRpm = MathUtil.Max(s.launchControlRpm, s.redlineRpm * MathUtil.Clamp01(current.EcuTier3LaunchRpmFraction));
-                s.limiterSoftBandScale = MathUtil.Max(s.limiterSoftBandScale, current.EcuTier3LimiterSoftBandScale);
+                float liftLimited = MathUtil.InverseLerp(current.EcuTier3LaunchLiftRatioLow, current.EcuTier3LaunchLiftRatioHigh, BikeStatsCalculator.PeakLiftRatio(s, 1, 0f));
+                float launch = MathUtil.Lerp(current.EcuTier3LaunchRpmFraction, current.EcuTier3LaunchRpmFractionLiftLimited, liftLimited);
+                s.launchControlRpm = MathUtil.Max(s.launchControlRpm, s.redlineRpm * MathUtil.Clamp01(launch));
+                // The band starts cutting at redline − band; keep that at or above the automatic upshift point.
+                var engine = EngineModel.Settings.Default;
+                float roomRpm = s.redlineRpm * MathUtil.Max(0f, 1f - engine.UpshiftRpmFraction);
+                float widest = roomRpm / MathUtil.Max(1f, engine.LimiterSoftBandRpm);
+                s.limiterSoftBandScale = MathUtil.Max(s.limiterSoftBandScale, MathUtil.Min(current.EcuTier3LimiterSoftBandScale, widest));
             }
         }
 
-        /// <summary>Raises every interior key that sits below the average of its neighbours (fills dips); never lowers a key.</summary>
+        /// <summary>Raises every interior key that sits below the average of its neighbours (fills dips; the catalog curves have next to none, an edited bike may); never lowers a key.</summary>
         static void SmoothCurveDips(Curve c, float amount)
         {
             if (c == null || c.KeyCount < 3 || amount <= 0f) return;
@@ -243,7 +298,7 @@ namespace NoHesi.Core
             float torque = 1f + current.BrakeTorqueGain[i];
             s.frontBrakeTorqueNm *= torque;
             s.rearBrakeTorqueNm *= torque;
-            s.absStrength = MathUtil.Clamp01(s.absStrength + current.BrakeAbsGain[i]);
+            s.absStrength *= 1f - MathUtil.Clamp(current.BrakeAbsInterventionCut[i], 0f, 0.95f);
         }
 
         static void ApplyTires(BikeSpec s, int level)
@@ -267,6 +322,7 @@ namespace NoHesi.Core
             s.steerResponse *= 1f + current.HandlingSteerResponseGain[i];
             s.countersteerGain *= 1f + current.HandlingCountersteerGain[i];
             s.leanDamping *= 1f + current.HandlingDampingGain[i];
+            s.leanResponse *= 1f + current.HandlingDampingGain[i];
             s.selfRightingGain *= 1f + current.HandlingSelfRightingGain[i];
             s.massKg = MathUtil.Max(50f, s.massKg - current.HandlingMassReductionKg[i]);
             float wheel = 1f - MathUtil.Clamp01(current.HandlingWheelMassReduction[i]);

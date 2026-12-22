@@ -3,9 +3,10 @@ using System;
 namespace NoHesi.Core.Audio
 {
     /// <summary>
-    /// Wind noise against the rider: gain grows with the cube of speed (aerodynamic pressure × velocity),
-    /// the low-pass cutoff opens with speed, first person is louder with a helmet resonance and a muffling
-    /// low-pass, and a stereo flutter appears above a threshold speed. Pure maths for <c>BikeAudio</c>.
+    /// Wind noise against the rider: gain grows with the cube of speed (aerodynamic pressure × velocity) and the
+    /// low-pass cutoff opens in proportion to it. In first person the helmet shell muffles the wind (its cutoff still
+    /// rises with speed, but only to <c>HelmetCutoffHz</c>), it is louder, and a second layer, the shell's own low
+    /// resonance, booms with it. A stereo flutter appears above a threshold speed. Pure maths for <c>BikeAudio</c>.
     /// </summary>
     public sealed class WindModel
     {
@@ -18,8 +19,10 @@ namespace NoHesi.Core.Audio
             public float FirstPersonBoost;
             /// <summary>Low-pass cutoff (Hz) at rest and at full-gain speed.</summary>
             public float CutoffMinHz, CutoffMaxHz;
-            /// <summary>Extra low-pass applied in first person (helmet muffling, Hz); the effective cutoff is the minimum.</summary>
+            /// <summary>Low-pass cutoff at full-gain speed in first person (helmet muffling, Hz).</summary>
             public float HelmetCutoffHz;
+            /// <summary>Gain of the helmet resonance layer relative to the wind gain, in first person only.</summary>
+            public float HelmetResonance;
             /// <summary>Speed (m/s) above which the stereo flutter starts and the speed at which it is fully developed.</summary>
             public float FlutterStartMs, FlutterFullMs;
             /// <summary>Flutter rate (Hz) and pan depth (0..1).</summary>
@@ -34,9 +37,9 @@ namespace NoHesi.Core.Audio
             public static Settings Default => new Settings
             {
                 FullGainSpeedMs = 70f,
-                FirstPersonBoost = 1.6f,
+                FirstPersonBoost = 2.2f,
                 CutoffMinHz = 250f, CutoffMaxHz = 6000f,
-                HelmetCutoffHz = 2200f,
+                HelmetCutoffHz = 1800f, HelmetResonance = 0.8f,
                 FlutterStartMs = 41.7f, FlutterFullMs = 75f,
                 FlutterHz = 11f, FlutterDepth = 0.35f,
                 PitchMin = 0.7f, PitchMax = 1.35f,
@@ -46,19 +49,21 @@ namespace NoHesi.Core.Audio
         }
 
         readonly Settings cfg;
-        float gain, pan, cutoff, pitch, flutterPhase;
+        float gain, resonance, pan, cutoff, pitch, flutterPhase;
 
         public WindModel() : this(Settings.Default) { }
         public WindModel(Settings settings) { cfg = settings; Reset(); }
 
         public Settings Config => cfg;
         public float Gain => gain;
+        /// <summary>Smoothed gain 0..1 of the helmet resonance layer (0 in third person).</summary>
+        public float ResonanceGain => resonance;
         /// <summary>Stereo pan -1..1 from the flutter (0 = centre).</summary>
         public float Pan => pan;
         public float CutoffHz => cutoff;
         public float Pitch => pitch;
 
-        public void Reset() { gain = 0f; pan = 0f; cutoff = cfg.CutoffMinHz; pitch = cfg.PitchMin; flutterPhase = 0f; }
+        public void Reset() { gain = 0f; resonance = 0f; pan = 0f; cutoff = cfg.CutoffMinHz; pitch = cfg.PitchMin; flutterPhase = 0f; }
 
         /// <summary>Instantaneous (unsmoothed) wind gain for a speed and view; cubic in speed, clamped to 0..1.</summary>
         public float TargetGain(float speedMs, bool firstPerson, float tuck01 = 0f)
@@ -74,8 +79,8 @@ namespace NoHesi.Core.Audio
         public float TargetCutoff(float speedMs, bool firstPerson)
         {
             float x = MathUtil.Clamp01(MathUtil.Abs(speedMs) / MathUtil.Max(1f, cfg.FullGainSpeedMs));
-            float c = MathUtil.Lerp(cfg.CutoffMinHz, cfg.CutoffMaxHz, MathUtil.Sqrt(x));
-            return firstPerson ? MathUtil.Min(c, cfg.HelmetCutoffHz) : c;
+            float max = firstPerson ? MathUtil.Min(cfg.CutoffMaxHz, cfg.HelmetCutoffHz) : cfg.CutoffMaxHz;
+            return MathUtil.Lerp(cfg.CutoffMinHz, max, x);
         }
 
         /// <summary>Flutter amount 0..1 for a speed.</summary>
@@ -85,7 +90,9 @@ namespace NoHesi.Core.Audio
         {
             dt = MathUtil.Max(0f, dt);
             float x = MathUtil.Clamp01(MathUtil.Abs(speedMs) / MathUtil.Max(1f, cfg.FullGainSpeedMs));
-            gain = MathUtil.Damp(gain, TargetGain(speedMs, firstPerson, tuck01), cfg.Smoothing, dt);
+            float target = TargetGain(speedMs, firstPerson, tuck01);
+            gain = MathUtil.Damp(gain, target, cfg.Smoothing, dt);
+            resonance = MathUtil.Damp(resonance, firstPerson ? MathUtil.Clamp01(target * cfg.HelmetResonance) : 0f, cfg.Smoothing, dt);
             cutoff = MathUtil.Damp(cutoff, TargetCutoff(speedMs, firstPerson), cfg.Smoothing, dt);
             pitch = MathUtil.Lerp(cfg.PitchMin, cfg.PitchMax, x);
             float flutter = FlutterAmount(speedMs);

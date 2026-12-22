@@ -4,8 +4,10 @@ namespace NoHesi.Core
     public enum BikeStat { Power, Torque, Weight, Acceleration, TopSpeed, Braking, Handling, LeanResponse, Wheelie }
 
     /// <summary>
-    /// Measured numbers of a bike as specified (stock or with upgrades applied): what the roster table of design
-    /// §12.3 lists, obtained from the same Core models the game rides on rather than typed in. The shop compares
+    /// The numbers of a bike as specified (stock or with upgrades applied) that the roster table of design §12.3 lists.
+    /// Acceleration, braking and lean response are measured with the same Core models the game rides on; power, torque,
+    /// mass, top speed, balance point and the two 0..10 ratings are read from the spec, where <see cref="UpgradeCatalog"/>
+    /// has already applied the upgrades (BikeCatalogTests keeps the listed top speeds honest). The shop compares
     /// two of these (design §13.2 "comparisons against the selected bike"); the garage shows them as bars.
     /// </summary>
     public struct BikeStats
@@ -19,7 +21,7 @@ namespace NoHesi.Core
         public float TopSpeedKmh;
         /// <summary>Stopping distance from 100 km/h with both brakes on a dry road (m).</summary>
         public float Braking100To0M;
-        /// <summary>Lean response at 100 km/h: time from a full steer input to 63 % of a 30° lean (s).</summary>
+        /// <summary>Lean response at 100 km/h: the time constant τ of a step to a 30° lean, i.e. the time to 63 % of it (s).</summary>
         public float TauLeanS;
         public float HandlingRating;     // 0..10 from the spec
         public float WheelieRating;      // 0..10 from the spec
@@ -53,7 +55,7 @@ namespace NoHesi.Core
     {
         public const int StatCount = 9;
         public const float HundredKmhMs = 100f / 3.6f;
-        /// <summary>Lean angle of the lean-response measurement (deg) and the fraction of it that defines τ.</summary>
+        /// <summary>Commanded lean angle of the lean-response measurement (deg) and the fraction of it that defines τ.</summary>
         public const float TauLeanTargetDeg = 30f, TauFraction = 0.632f;
 
         // Bar scales: the values at which a bar is empty / full (chosen to span the roster with headroom for upgrades).
@@ -62,7 +64,12 @@ namespace NoHesi.Core
         public const float BarAccelSlowS = 7f, BarAccelQuickS = 2.4f;
         public const float BarTopSpeedLowKmh = 120f, BarTopSpeedHighKmh = 340f;
         public const float BarBrakingLongM = 52f, BarBrakingShortM = 30f;
-        public const float BarTauSlowS = 0.40f, BarTauQuickS = 0.22f;
+        public const float BarTauSlowS = 0.44f, BarTauQuickS = 0.20f;
+
+        /// <summary>Share of the peak grip an ABS stop uses at vanishing intervention, and how much of it full intervention costs: a stronger
+        /// system releases the brake at less slip, further from the tyre's peak. Fitted to the wheel-level simulation of AbsModel
+        /// and TireModel; UpgradeEffectTests checks the fit.</summary>
+        public const float AbsUtilisationAtZero = 0.865f, AbsUtilisationLoss = 0.275f;
 
         static readonly string[] statNames = { "Power", "Torque", "Weight", "Acceleration", "Top speed", "Braking", "Handling", "Lean response", "Wheelie" };
 
@@ -72,7 +79,9 @@ namespace NoHesi.Core
         public static BikeStats Compute(BikeSpec spec)
         {
             if (spec == null) return default;
-            var lon = new LongitudinalSimulator(spec);
+            var cfg = LongitudinalSimulator.Settings.Default;
+            cfg.AbsGripUtilisation = AbsGripUtilisation(spec.absStrength);
+            var lon = new LongitudinalSimulator(spec, cfg);
             var s = new BikeStats
             {
                 PowerHp = spec.peakPowerHp,
@@ -89,19 +98,60 @@ namespace NoHesi.Core
             return s;
         }
 
-        /// <summary>Time (s) from a full steer step at 100 km/h to 63 % of a 30° lean, with the game's lean model.</summary>
+        /// <summary>Average share of the peak grip (0..1) a full-lever stop uses with an ABS of the given strength.</summary>
+        public static float AbsGripUtilisation(float absStrength) => AbsUtilisationAtZero - AbsUtilisationLoss * MathUtil.Clamp01(absStrength);
+
+        /// <summary>
+        /// Lean time constant τ (s) at 100 km/h, design §12.3: the bars are stepped to the input whose target is a 30° lean and the
+        /// time to 63 % of it is taken, with the game's lean model. (A full-steer flick would mostly measure the start of the
+        /// roll, where every bike accelerates alike.)
+        /// </summary>
         public static float TauLean(BikeSpec spec)
         {
-            var sim = new LeanResponseSimulator(spec, new LeanModel(spec));
+            var model = new LeanModel(spec);
+            var sim = new LeanResponseSimulator(spec, model);
             var cfg = sim.Config; cfg.Dt = 0.002f; sim.Config = cfg;
+            float lo = 0f, hi = 1f;
+            for (int i = 0; i < 16; i++)
+            {
+                float mid = 0.5f * (lo + hi);
+                if (model.TargetLeanDeg(mid, HundredKmhMs, 1f) < TauLeanTargetDeg) lo = mid; else hi = mid;
+            }
             sim.Reset(HundredKmhMs);
-            float target = TauLeanTargetDeg * TauFraction;
+            float reached = TauLeanTargetDeg * TauFraction;
             while (sim.Time < 3f)
             {
-                sim.Step(1f);
-                if (MathUtil.Abs(sim.LeanDeg) >= target) return sim.Time;
+                sim.Step(hi);
+                if (MathUtil.Abs(sim.LeanDeg) >= reached) return sim.Time;
             }
             return 3f;
+        }
+
+        /// <summary>
+        /// How far the engine can lift the front wheel in a gear: the largest ratio, over the rev range, of the full-throttle
+        /// thrust to the thrust that just unloads the front wheel (drag, aerodynamic lift and rolling resistance included, rider
+        /// weight −1 back .. +1 forward as the wheelie system applies it). Above 1 the bike power-wheelies there.
+        /// </summary>
+        public static float PeakLiftRatio(BikeSpec spec, int gear, float riderWeight)
+        {
+            if (spec == null || spec.OverallRatio(gear) <= 0f) return 0f;
+            var lon = new LongitudinalSimulator(spec);
+            new BalancePointModel(spec).RiderOffset(riderWeight, out float offsetY, out float offsetZ);
+            float thrustPerNm = spec.OverallRatio(gear) * MathUtil.Clamp(spec.drivelineEfficiency, 0.1f, 1f) / MathUtil.Max(0.05f, spec.wheelRadiusM);
+            float msPerRpm = Units.RpmToRadPerSec(1f) / spec.OverallRatio(gear) * spec.wheelRadiusM;
+            float limit = spec.redlineRpm - EngineModel.Settings.Default.LimiterSoftBandRpm * spec.limiterSoftBandScale;
+            float best = 0f;
+            for (float rpm = spec.idleRpm * 1.5f; rpm <= limit; rpm += 50f)
+            {
+                float v = rpm * msPerRpm;
+                var load = lon.Weight.Compute(new WeightTransferModel.Input { SpeedMs = v, RiderWeight = riderWeight, RiderOffset = new PhysicsVec3(0f, offsetY, offsetZ) });
+                float drag = 0.5f * BikeCatalog.AirDensity * load.CdA * v * v;
+                float rolling = spec.rollingResistance * spec.TotalMassKg * MathUtil.Gravity;
+                float needed = lon.WheelieThrustN(load, drag, rolling, v);
+                float ratio = spec.EngineTorque(rpm, 1f) * thrustPerNm / MathUtil.Max(1f, needed);
+                if (ratio > best) best = ratio;
+            }
+            return best;
         }
 
         public static BikeStatsDelta Delta(in BikeStats candidate, in BikeStats reference) => new BikeStatsDelta

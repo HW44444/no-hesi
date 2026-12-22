@@ -6,9 +6,10 @@ namespace NoHesi.Core
     /// The six stock motorcycles of design.md §12.3 as fully populated <see cref="BikeSpec"/>s.
     /// The numbers are physically coherent with each other: the normalised torque curve times the
     /// peak torque produces the listed peak power (±5 %), the drag-limited top speed solved from
-    /// 0.5·ρ·CdA·v³ + Crr·m·g·v = P·η lands within ±8 % of the listed top speed, the top gear
-    /// reaches that speed near the power peak, and atan(a/h) of the centre of mass matches the
-    /// listed wheelie balance point. Specs are immutable from the outside: <see cref="Get"/> and
+    /// 0.5·ρ·CdA·v³ + Crr·m·g·v = P·η and the straight-line simulator both land within 2 % of the listed
+    /// top speed, the top gear reaches that speed near the power peak, atan(a/h) of the centre of mass matches the
+    /// listed wheelie balance point, the thrust lifts the front wheel in the gears the description names, and the
+    /// lean response (τ_lean, set by leanRateDegPerS) rises from the light twin to the hyperbike as in §12.3. Specs are immutable from the outside: <see cref="Get"/> and
     /// <see cref="All"/> hand out clones so a caller (upgrades, tests) can never corrupt the catalog.
     /// </summary>
     public static class BikeCatalog
@@ -65,6 +66,14 @@ namespace NoHesi.Core
             for (int i = 0; i < ids.Length; i++)
                 if (string.Equals(ids[i], id, System.StringComparison.OrdinalIgnoreCase)) return i;
             return -1;
+        }
+
+        /// <summary>The catalog's own spelling of an id (ids are matched case-insensitively), or null when it is unknown.
+        /// Saves and purchases store this spelling, so the exact comparisons in <see cref="SaveData"/> always work.</summary>
+        public static string CanonicalId(string id)
+        {
+            int i = IndexOf(id);
+            return i < 0 ? null : ids[i];
         }
 
         /// <summary>Price of a bike (0 for unknown ids).</summary>
@@ -139,15 +148,15 @@ namespace NoHesi.Core
                 frontWheelMassKg = 9f, rearWheelMassKg = 11f, seatHeightM = 0.785f,
                 peakPowerHp = 45f, peakTorqueNm = 37f, idleRpm = 1300f, redlineRpm = 10500f, engineBrakingNm = 9f, engineInertia = 0.045f,
                 torqueCurve = new Curve((1500f, 0.55f), (3000f, 0.70f), (5000f, 0.88f), (6500f, 1.0f), (8000f, 0.97f), (9500f, 0.91f), (10500f, 0.80f)),
-                primaryRatio = 2.0f, gearRatios = new[] { 2.90f, 2.05f, 1.60f, 1.33f, 1.20f, 1.12f }, finalDriveRatio = 2.9f,
+                primaryRatio = 2.0f, gearRatios = new[] { 3.40f, 2.20f, 1.65f, 1.40f, 1.25f, 1.12f }, finalDriveRatio = 2.9f,
                 drivelineEfficiency = 0.9f, shiftTimeS = 0.14f, quickshifter = 0f,
-                dragCdA = 0.49f, dragCdAUpright = 0.62f, rollingResistance = 0.015f, liftCoefficient = 0.03f,
+                dragCdA = 0.49f, dragCdAUpright = 0.51f, rollingResistance = 0.015f, liftCoefficient = 0.03f,
                 frontBrakeTorqueNm = 1150f, rearBrakeTorqueNm = 480f, absStrength = 0.5f,
                 tireGripDry = 1.15f, tireGripWet = 0.78f, tireLoadSensitivity = 0.07f, frontTireStiffness = 0.85f, rearTireStiffness = 0.85f, tireWarmupS = 12f,
                 frontSpringN = 22000f, rearSpringN = 42000f, frontDamperNs = 1700f, rearDamperNs = 3000f, frontTravelM = 0.12f, rearTravelM = 0.13f, rakeDeg = 24.7f, trailM = 0.092f,
-                maxLeanDeg = 52f, leanRateDegPerS = 95f, leanDamping = 5f, leanResponse = 1.08f, selfRightingGain = 1.15f, steerResponse = 1.15f, countersteerGain = 0.85f,
+                maxLeanDeg = 52f, leanRateDegPerS = 85f, leanDamping = 5f, leanResponse = 1.08f, selfRightingGain = 1.15f, steerResponse = 1.15f, countersteerGain = 0.85f,
                 maxSteerDeg = 35f, lowSpeedStabilityMs = 3.5f, highSpeedStabilityMs = 32f,
-                wheelieEase = 0.6f, balancePointDeg = 52f, riderWeightShiftM = 0.27f, riderWeightShiftHeightM = 0.07f, wheelieControlAuthority = 1.2f,
+                wheelieEase = 1.1f, balancePointDeg = 52f, riderWeightShiftM = 0.30f, riderWeightShiftHeightM = 0.07f, wheelieControlAuthority = 1.2f,
                 ratingAcceleration = 3f, ratingTopSpeed = 2f, ratingBraking = 5f, ratingHandling = 8f, ratingWheelie = 3f, topSpeedKmh = 165f,
             };
             vespo.cgRearFraction = RearFractionFor(vespo.balancePointDeg, vespo.cgHeightM, vespo.wheelbaseM);
@@ -161,13 +170,13 @@ namespace NoHesi.Core
                 frontWheelMassKg = 10f, rearWheelMassKg = 13f, seatHeightM = 0.81f,
                 peakPowerHp = 72f, peakTorqueNm = 64f, idleRpm = 1250f, redlineRpm = 11000f, engineBrakingNm = 14f, engineInertia = 0.06f,
                 torqueCurve = new Curve((1500f, 0.60f), (3500f, 0.78f), (5500f, 0.92f), (7000f, 1.0f), (8500f, 0.92f), (9500f, 0.845f), (11000f, 0.70f)),
-                primaryRatio = 1.9f, gearRatios = new[] { 2.85f, 2.00f, 1.55f, 1.30f, 1.15f, 1.04f }, finalDriveRatio = 2.75f,
+                primaryRatio = 1.9f, gearRatios = new[] { 2.85f, 2.00f, 1.55f, 1.32f, 1.18f, 1.04f }, finalDriveRatio = 2.75f,
                 drivelineEfficiency = 0.9f, shiftTimeS = 0.13f, quickshifter = 0f,
                 dragCdA = 0.42f, dragCdAUpright = 0.56f, rollingResistance = 0.015f, liftCoefficient = 0.025f,
                 frontBrakeTorqueNm = 1450f, rearBrakeTorqueNm = 560f, absStrength = 0.55f,
                 tireGripDry = 1.20f, tireGripWet = 0.82f, tireLoadSensitivity = 0.075f, frontTireStiffness = 0.92f, rearTireStiffness = 0.92f, tireWarmupS = 15f,
                 frontSpringN = 26000f, rearSpringN = 48000f, frontDamperNs = 2100f, rearDamperNs = 3600f, frontTravelM = 0.125f, rearTravelM = 0.13f, rakeDeg = 24.5f, trailM = 0.097f,
-                maxLeanDeg = 55f, leanRateDegPerS = 90f, leanDamping = 5.5f, leanResponse = 1.0f, selfRightingGain = 1.05f, steerResponse = 1.05f, countersteerGain = 0.95f,
+                maxLeanDeg = 55f, leanRateDegPerS = 74f, leanDamping = 5.5f, leanResponse = 1.0f, selfRightingGain = 1.05f, steerResponse = 1.05f, countersteerGain = 0.95f,
                 maxSteerDeg = 34f, lowSpeedStabilityMs = 3.8f, highSpeedStabilityMs = 35f,
                 wheelieEase = 0.8f, balancePointDeg = 50f, riderWeightShiftM = 0.26f, riderWeightShiftHeightM = 0.075f, wheelieControlAuthority = 1.1f,
                 ratingAcceleration = 5f, ratingTopSpeed = 4f, ratingBraking = 6f, ratingHandling = 7f, ratingWheelie = 5f, topSpeedKmh = 205f,
@@ -189,7 +198,7 @@ namespace NoHesi.Core
                 frontBrakeTorqueNm = 1700f, rearBrakeTorqueNm = 620f, absStrength = 0.6f,
                 tireGripDry = 1.25f, tireGripWet = 0.85f, tireLoadSensitivity = 0.08f, frontTireStiffness = 1.0f, rearTireStiffness = 1.0f, tireWarmupS = 18f,
                 frontSpringN = 30000f, rearSpringN = 52000f, frontDamperNs = 2400f, rearDamperNs = 4000f, frontTravelM = 0.12f, rearTravelM = 0.135f, rakeDeg = 24.2f, trailM = 0.096f,
-                maxLeanDeg = 56f, leanRateDegPerS = 88f, leanDamping = 5.5f, leanResponse = 1.0f, selfRightingGain = 1.0f, steerResponse = 1.1f, countersteerGain = 1.0f,
+                maxLeanDeg = 56f, leanRateDegPerS = 70f, leanDamping = 5.5f, leanResponse = 1.0f, selfRightingGain = 1.0f, steerResponse = 1.1f, countersteerGain = 1.0f,
                 maxSteerDeg = 33f, lowSpeedStabilityMs = 4f, highSpeedStabilityMs = 38f,
                 wheelieEase = 1.1f, balancePointDeg = 48f, riderWeightShiftM = 0.25f, riderWeightShiftHeightM = 0.08f, wheelieControlAuthority = 1.05f,
                 ratingAcceleration = 7f, ratingTopSpeed = 6f, ratingBraking = 7f, ratingHandling = 8f, ratingWheelie = 8f, topSpeedKmh = 240f,
@@ -206,12 +215,12 @@ namespace NoHesi.Core
                 peakPowerHp = 198f, peakTorqueNm = 113f, idleRpm = 1300f, redlineRpm = 14500f, engineBrakingNm = 25f, engineInertia = 0.08f,
                 torqueCurve = new Curve((1000f, 0.55f), (4000f, 0.78f), (7000f, 0.90f), (10000f, 1.0f), (12000f, 0.97f), (13500f, 0.92f), (14500f, 0.82f)),
                 primaryRatio = 1.65f, gearRatios = new[] { 2.58f, 2.00f, 1.67f, 1.44f, 1.29f, 1.18f }, finalDriveRatio = 2.8f,
-                drivelineEfficiency = 0.9f, shiftTimeS = 0.12f, quickshifter = 1f,
+                drivelineEfficiency = 0.9f, shiftTimeS = 0.12f, quickshifter = 0.5f,
                 dragCdA = 0.38f, dragCdAUpright = 0.55f, rollingResistance = 0.015f, liftCoefficient = 0.02f,
                 frontBrakeTorqueNm = 1800f, rearBrakeTorqueNm = 650f, absStrength = 0.6f,
                 tireGripDry = 1.25f, tireGripWet = 0.85f, tireLoadSensitivity = 0.08f, frontTireStiffness = 1.0f, rearTireStiffness = 1.0f, tireWarmupS = 20f,
                 frontSpringN = 32000f, rearSpringN = 55000f, frontDamperNs = 2600f, rearDamperNs = 4200f, frontTravelM = 0.12f, rearTravelM = 0.13f, rakeDeg = 24f, trailM = 0.098f,
-                maxLeanDeg = 58f, leanRateDegPerS = 85f, leanDamping = 6f, leanResponse = 1.0f, selfRightingGain = 1.0f, steerResponse = 1.0f, countersteerGain = 1.0f,
+                maxLeanDeg = 58f, leanRateDegPerS = 65f, leanDamping = 6f, leanResponse = 1.0f, selfRightingGain = 1.0f, steerResponse = 1.0f, countersteerGain = 1.0f,
                 maxSteerDeg = 32f, lowSpeedStabilityMs = 4f, highSpeedStabilityMs = 40f,
                 wheelieEase = 1.0f, balancePointDeg = 47f, riderWeightShiftM = 0.25f, riderWeightShiftHeightM = 0.08f, wheelieControlAuthority = 1.0f,
                 ratingAcceleration = 9f, ratingTopSpeed = 8f, ratingBraking = 8f, ratingHandling = 8f, ratingWheelie = 7f, topSpeedKmh = 299f,
@@ -222,18 +231,18 @@ namespace NoHesi.Core
             var corsa = new BikeSpec
             {
                 id = CorsaV4S, displayName = "Corsa V4 S", manufacturerStyle = "superbike", price = 85000,
-                description = "A razor. Winglets plant the front above 200 km/h, so the lift comes in third and the braking is brutal.",
+                description = "A razor. Winglets plant the front above 200 km/h, so the lift comes in third with your weight back, and the braking is brutal.",
                 massKg = 198f, riderMassKg = 75f, wheelbaseM = 1.45f, cgHeightM = 0.63f, wheelRadiusM = 0.32f,
                 frontWheelMassKg = 11f, rearWheelMassKg = 14f, seatHeightM = 0.845f,
                 peakPowerHp = 214f, peakTorqueNm = 124f, idleRpm = 1350f, redlineRpm = 15000f, engineBrakingNm = 28f, engineInertia = 0.075f,
                 torqueCurve = new Curve((1000f, 0.50f), (4000f, 0.72f), (7000f, 0.86f), (10500f, 1.0f), (12500f, 0.96f), (13500f, 0.91f), (15000f, 0.80f)),
                 primaryRatio = 1.8f, gearRatios = new[] { 2.55f, 1.95f, 1.62f, 1.40f, 1.26f, 1.17f }, finalDriveRatio = 2.6f,
-                drivelineEfficiency = 0.9f, shiftTimeS = 0.10f, quickshifter = 1f,
+                drivelineEfficiency = 0.9f, shiftTimeS = 0.10f, quickshifter = 0.5f,
                 dragCdA = 0.385f, dragCdAUpright = 0.54f, rollingResistance = 0.015f, liftCoefficient = -0.03f,
                 frontBrakeTorqueNm = 2000f, rearBrakeTorqueNm = 660f, absStrength = 0.7f,
                 tireGripDry = 1.30f, tireGripWet = 0.86f, tireLoadSensitivity = 0.085f, frontTireStiffness = 1.08f, rearTireStiffness = 1.08f, tireWarmupS = 24f,
                 frontSpringN = 36000f, rearSpringN = 60000f, frontDamperNs = 2900f, rearDamperNs = 4600f, frontTravelM = 0.12f, rearTravelM = 0.13f, rakeDeg = 24.5f, trailM = 0.10f,
-                maxLeanDeg = 60f, leanRateDegPerS = 92f, leanDamping = 6.5f, leanResponse = 1.05f, selfRightingGain = 1.05f, steerResponse = 0.95f, countersteerGain = 1.1f,
+                maxLeanDeg = 60f, leanRateDegPerS = 67f, leanDamping = 6.5f, leanResponse = 1.05f, selfRightingGain = 1.05f, steerResponse = 0.95f, countersteerGain = 1.1f,
                 maxSteerDeg = 30f, lowSpeedStabilityMs = 4.2f, highSpeedStabilityMs = 42f,
                 wheelieEase = 0.95f, balancePointDeg = 46f, riderWeightShiftM = 0.24f, riderWeightShiftHeightM = 0.085f, wheelieControlAuthority = 1.0f,
                 ratingAcceleration = 10f, ratingTopSpeed = 9f, ratingBraking = 10f, ratingHandling = 9f, ratingWheelie = 6f, topSpeedKmh = 305f,
@@ -249,13 +258,13 @@ namespace NoHesi.Core
                 frontWheelMassKg = 13f, rearWheelMassKg = 17f, seatHeightM = 0.80f,
                 peakPowerHp = 205f, peakTorqueNm = 158f, idleRpm = 1100f, redlineRpm = 11000f, engineBrakingNm = 34f, engineInertia = 0.11f,
                 torqueCurve = new Curve((1000f, 0.62f), (3000f, 0.85f), (5000f, 0.97f), (7500f, 1.0f), (9000f, 0.98f), (10000f, 0.92f), (11000f, 0.82f)),
-                primaryRatio = 1.55f, gearRatios = new[] { 2.45f, 1.85f, 1.50f, 1.30f, 1.18f, 1.10f }, finalDriveRatio = 2.35f,
-                drivelineEfficiency = 0.9f, shiftTimeS = 0.11f, quickshifter = 1f,
+                primaryRatio = 1.55f, gearRatios = new[] { 2.45f, 1.95f, 1.57f, 1.34f, 1.20f, 1.10f }, finalDriveRatio = 2.35f,
+                drivelineEfficiency = 0.9f, shiftTimeS = 0.11f, quickshifter = 0.5f,
                 dragCdA = 0.342f, dragCdAUpright = 0.50f, rollingResistance = 0.015f, liftCoefficient = 0.01f,
                 frontBrakeTorqueNm = 2000f, rearBrakeTorqueNm = 720f, absStrength = 0.7f,
                 tireGripDry = 1.25f, tireGripWet = 0.85f, tireLoadSensitivity = 0.09f, frontTireStiffness = 1.05f, rearTireStiffness = 1.1f, tireWarmupS = 22f,
                 frontSpringN = 38000f, rearSpringN = 64000f, frontDamperNs = 3100f, rearDamperNs = 5000f, frontTravelM = 0.12f, rearTravelM = 0.125f, rakeDeg = 23.5f, trailM = 0.094f,
-                maxLeanDeg = 54f, leanRateDegPerS = 72f, leanDamping = 7f, leanResponse = 0.9f, selfRightingGain = 1.1f, steerResponse = 0.9f, countersteerGain = 1.15f,
+                maxLeanDeg = 54f, leanRateDegPerS = 45f, leanDamping = 7f, leanResponse = 0.9f, selfRightingGain = 1.1f, steerResponse = 0.9f, countersteerGain = 1.15f,
                 maxSteerDeg = 30f, lowSpeedStabilityMs = 4.5f, highSpeedStabilityMs = 45f,
                 wheelieEase = 1.15f, balancePointDeg = 45f, riderWeightShiftM = 0.23f, riderWeightShiftHeightM = 0.07f, wheelieControlAuthority = 0.85f,
                 ratingAcceleration = 9f, ratingTopSpeed = 10f, ratingBraking = 7f, ratingHandling = 6f, ratingWheelie = 8f, topSpeedKmh = 312f,

@@ -36,7 +36,7 @@ namespace NoHesi.Core
         public static JsonNode Of(bool v) => new JsonNode { Kind = JsonKind.Bool, Bool = v };
         public static JsonNode Of(long v) => new JsonNode { Kind = JsonKind.Number, Number = v, Integer = v, IsInteger = true };
         public static JsonNode Of(int v) => Of((long)v);
-        public static JsonNode Of(double v) => new JsonNode { Kind = JsonKind.Number, Number = v, Integer = (long)v, IsInteger = Math.Floor(v) == v && Math.Abs(v) < 9.0e15 };
+        public static JsonNode Of(double v) => new JsonNode { Kind = JsonKind.Number, Number = v, Integer = Math.Abs(v) < 9.0e15 ? (long)v : 0, IsInteger = Math.Floor(v) == v && Math.Abs(v) < 9.0e15 };
         public static JsonNode Of(float v) => Of((double)v);
         public static JsonNode Of(string v) => v == null ? Null() : new JsonNode { Kind = JsonKind.String, String = v };
         public static JsonNode NewArray() => new JsonNode { Kind = JsonKind.Array, Items = new List<JsonNode>() };
@@ -98,7 +98,7 @@ namespace NoHesi.Core
         {
             switch (Kind)
             {
-                case JsonKind.Number: return IsInteger ? Integer : (double.IsNaN(Number) || double.IsInfinity(Number) ? def : (long)Math.Round(Number));
+                case JsonKind.Number: return IsInteger ? Integer : ToLong(Number, def);
                 case JsonKind.Bool: return Bool ? 1 : 0;
                 case JsonKind.String: return long.TryParse(String, NumberStyles.Integer, CultureInfo.InvariantCulture, out var l) ? l : def;
                 default: return def;
@@ -115,11 +115,22 @@ namespace NoHesi.Core
         {
             switch (Kind)
             {
-                case JsonKind.Number: return double.IsNaN(Number) || double.IsInfinity(Number) ? def : (float)Number;
+                case JsonKind.Number: return Finite((float)Number, def);      // a double beyond the float range turns infinite here
                 case JsonKind.Bool: return Bool ? 1f : 0f;
-                case JsonKind.String: return float.TryParse(String, NumberStyles.Float, CultureInfo.InvariantCulture, out var f) ? f : def;
+                case JsonKind.String: return float.TryParse(String, NumberStyles.Float, CultureInfo.InvariantCulture, out var f) ? Finite(f, def) : def;
                 default: return def;
             }
+        }
+
+        static float Finite(float v, float def) => float.IsNaN(v) || float.IsInfinity(v) ? def : v;
+
+        /// <summary>Rounds, saturating at the ends of the long range (the plain cast wraps to a negative number there).</summary>
+        static long ToLong(double v, long def)
+        {
+            if (double.IsNaN(v) || double.IsInfinity(v)) return def;
+            if (v >= 9.2e18) return long.MaxValue;
+            if (v <= -9.2e18) return long.MinValue;
+            return (long)Math.Round(v);
         }
 
         public double AsDouble(double def = 0) => Kind == JsonKind.Number ? Number : (Kind == JsonKind.String && double.TryParse(String, NumberStyles.Float, CultureInfo.InvariantCulture, out var d) ? d : def);

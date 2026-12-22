@@ -243,7 +243,8 @@ namespace NoHesi.Core.Audio
         /// <summary>
         /// One cylinder's exhaust pulse at cycle position <paramref name="p"/> since it fired (wrapped into 0..1):
         /// jumps to 1 at the firing and decays linearly to 0 over the pulse width. The jump is band-limited with a
-        /// polyBLEP of one sample either side.
+        /// polyBLEP of one sample either side. The residual is half the textbook one, which is written for the
+        /// -1..+1 step of a full-scale saw; this step is 0..1, so the two sides meet at 0.5 on the firing itself.
         /// </summary>
         static float Pulse(float p, float inc, float invWidth)
         {
@@ -252,8 +253,8 @@ namespace NoHesi.Core.Audio
             float v = x < 1f ? 1f - x : 0f;
             if (inc > 0f)
             {
-                if (p < inc) { float t = p / inc; v += t + t - t * t - 1f; }
-                else if (p > 1f - inc) { float t = (p - 1f) / inc; v += t * t + t + t + 1f; }
+                if (p < inc) { float t = p / inc; v += 0.5f * (t + t - t * t - 1f); }
+                else if (p > 1f - inc) { float t = (p - 1f) / inc; v += 0.5f * (t * t + t + t + 1f); }
             }
             return v;
         }

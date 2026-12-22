@@ -30,6 +30,8 @@ namespace NoHesi.Core.Audio
             public float PassLateralM, PassMinRelativeMs, PassCooldownS;
             /// <summary>Relative speed (m/s) at which the whoosh gain reaches 1.</summary>
             public float PassFullRelativeMs;
+            /// <summary>Lateral distance (m) at and below which a pass is at full gain, and the gain left at the edge of the window.</summary>
+            public float PassNearLateralM, PassEdgeGain;
             /// <summary>Smoothing for the hum (1/s).</summary>
             public float Smoothing;
 
@@ -44,6 +46,7 @@ namespace NoHesi.Core.Audio
                 BikeGain = 0.5f, CarGain = 0.7f, TruckGain = 1f,
                 PassLateralM = 3f, PassMinRelativeMs = 8f, PassCooldownS = 1.5f,
                 PassFullRelativeMs = 30f,
+                PassNearLateralM = 1.4f, PassEdgeGain = 0.55f,
                 Smoothing = 3f,
             };
         }
@@ -157,10 +160,25 @@ namespace NoHesi.Core.Audio
             slotCooldown[slot] = cfg.PassCooldownS;
             result.Fired = true;
             result.VehicleId = v.Id;
-            result.Gain = MathUtil.Clamp01(MathUtil.InverseLerp(cfg.PassMinRelativeMs, cfg.PassFullRelativeMs, rel) * 0.7f + 0.3f);
+            // Centre-to-centre distance: skimming a mirror is louder than passing in the next lane.
+            float near = MathUtil.Lerp(1f, cfg.PassEdgeGain, MathUtil.InverseLerp(cfg.PassNearLateralM, cfg.PassLateralM, MathUtil.Abs(v.Lateral)));
+            result.Gain = MathUtil.Clamp01((MathUtil.InverseLerp(cfg.PassMinRelativeMs, cfg.PassFullRelativeMs, rel) * 0.7f + 0.3f) * near);
             result.Pan = MathUtil.Clamp(v.Lateral / cfg.PassLateralM, -1f, 1f);
             result.Pitch = MathUtil.Lerp(0.8f, 1.3f, MathUtil.InverseLerp(cfg.PassMinRelativeMs, cfg.PassFullRelativeMs, rel));
             return result;
+        }
+
+        /// <summary>True while this vehicle's last pass-by is within its cooldown: its whoosh has been played.</summary>
+        public bool PassedRecently(int vehicleId)
+        {
+            for (int i = 0; i < slotId.Length; i++) if (slotId[i] == vehicleId) return slotCooldown[i] > 0f;
+            return false;
+        }
+
+        /// <summary>Notes that this vehicle's pass was sounded by something else (the near-miss event), so its crossing does not sound again.</summary>
+        public void MarkPassed(int vehicleId)
+        {
+            for (int i = 0; i < slotId.Length; i++) if (slotId[i] == vehicleId) { slotCooldown[i] = cfg.PassCooldownS; return; }
         }
 
         /// <summary>Ends the frame: smooths the hum from the aggregate counts; releases slots not seen.</summary>

@@ -38,8 +38,12 @@ namespace NoHesi.Core.Audio
             public float IntakeGainMax;
             /// <summary>Low-pass cutoff (Hz) at closed throttle / idle and at full throttle / redline.</summary>
             public float LowpassClosedHz, LowpassOpenHz;
-            /// <summary>Gain multiplier during a shift and how fast it recovers (1/s).</summary>
+            /// <summary>Gain multiplier during the ignition cut of a shift and how fast it recovers afterwards (1/s).</summary>
             public float ShiftDipGain, ShiftRecoveryRate;
+            /// <summary>Length of that cut (s) without a quickshifter, and the fraction of it a full quickshifter saves (design §14: 50 ms, shortened).</summary>
+            public float ShiftCutS, QuickshiftCutReduction;
+            /// <summary>Exhaust pops of a quickshifted full-throttle upshift (the unburnt charge of the cut); 0 = none.</summary>
+            public int QuickshiftPops;
             /// <summary>Throttle must fall from above 'PopThrottleFrom' to below 'PopThrottleTo' within 'PopWindowS' to arm pops.</summary>
             public float PopThrottleFrom, PopThrottleTo, PopWindowS;
             /// <summary>Rpm fraction (of redline) above which a throttle close pops.</summary>
@@ -67,7 +71,8 @@ namespace NoHesi.Core.Audio
                 ClosedThrottleLevel = 0.55f,
                 IntakeGainMax = 0.7f,
                 LowpassClosedHz = 900f, LowpassOpenHz = 9000f,
-                ShiftDipGain = 0.35f, ShiftRecoveryRate = 14f,
+                ShiftDipGain = 0.05f, ShiftRecoveryRate = 35f,
+                ShiftCutS = 0.05f, QuickshiftCutReduction = 0.6f, QuickshiftPops = 1,
                 PopThrottleFrom = 0.6f, PopThrottleTo = 0.15f, PopWindowS = 0.25f,
                 PopMinRpmFraction = 0.6f,
                 PopCountMin = 1, PopCountMax = 4,
@@ -103,16 +108,18 @@ namespace NoHesi.Core.Audio
         public struct Input
         {
             public float Rpm;
-            public float Throttle;         // 0..1 applied
+            public float Throttle;         // 0..1 applied (after the shift, limiter and traction cuts)
             public bool IsShifting;
             public int Gear;
             public float RevLimiterCut;    // 0..1
+            public float Quickshifter01;   // 0 = clutch shift, 1 = full quickshifter
         }
 
         /// <summary>Per-frame events; the MonoBehaviour fires one-shots for these.</summary>
         public struct Events
         {
             public bool ShiftClack;        // a gear change began this step
+            public float ClutchChirp;      // 0..1 clutch / driveline chirp of that change (0 with a full quickshifter)
             public bool Pop;               // an exhaust pop fires this step
             public float PopGain;          // 0..1
         }
@@ -125,6 +132,7 @@ namespace NoHesi.Core.Audio
         readonly float[] smoothGain = new float[LayerCount];
 
         float shiftDip = 1f;
+        float shiftCutLeft;
         bool wasShifting;
         int lastGear;
         float stutterPhase;
@@ -191,7 +199,7 @@ namespace NoHesi.Core.Audio
         public void Reset()
         {
             for (int i = 0; i < LayerCount; i++) { pitch[i] = 1f; gain[i] = 0f; targetGain[i] = 0f; smoothGain[i] = 0f; }
-            shiftDip = 1f; wasShifting = false; lastGear = 0; stutterPhase = 0f;
+            shiftDip = 1f; shiftCutLeft = 0f; wasShifting = false; lastGear = 0; stutterPhase = 0f;
             lowpassHz = cfg.LowpassClosedHz; intakeGain = 0f; overallLevel = 0f; smoothLevel = 0f; fundamentalHz = Fundamental(idleRpm);
             throttleWasHigh = -1f; popsPending = 0; popTimer = 0f; popSpacing = 0.1f;
             events = default;
@@ -217,11 +225,20 @@ namespace NoHesi.Core.Audio
             // ---- shift dip + clack
             bool shiftStarted = input.IsShifting && !wasShifting;
             if (!shiftStarted && input.Gear != lastGear && lastGear != 0 && input.Gear != 0) shiftStarted = true;
-            if (shiftStarted) { shiftDip = cfg.ShiftDipGain; events.ShiftClack = true; }
+            float quickshifter = MathUtil.Clamp01(input.Quickshifter01);
+            bool upshift = shiftStarted && input.Gear > lastGear && lastGear > 0;
+            if (shiftStarted)
+            {
+                shiftCutLeft = cfg.ShiftCutS * (1f - MathUtil.Clamp01(cfg.QuickshiftCutReduction) * quickshifter);
+                events.ShiftClack = true;
+                events.ClutchChirp = (1f - quickshifter) * MathUtil.Lerp(0.3f, 1f, r);
+            }
             wasShifting = input.IsShifting;
             lastGear = input.Gear;
-            if (!input.IsShifting) shiftDip = MathUtil.Damp(shiftDip, 1f, cfg.ShiftRecoveryRate, dt);
-            else shiftDip = MathUtil.Min(shiftDip, cfg.ShiftDipGain);
+            // The cut is its own short silence, not the whole shift time: a clutch shift then stays on the closed-throttle
+            // level for as long as the physics keep the throttle cut, a quickshifter is back on the power at once.
+            if (shiftCutLeft > 0f) { shiftDip = cfg.ShiftDipGain; shiftCutLeft -= dt; }
+            else shiftDip = MathUtil.Damp(shiftDip, 1f, cfg.ShiftRecoveryRate, dt);
 
             // ---- limiter stutter
             float stutter = 1f;
@@ -258,9 +275,18 @@ namespace NoHesi.Core.Audio
             lowpassHz = MathUtil.Lerp(cfg.LowpassClosedHz, cfg.LowpassOpenHz, open * open);
 
             // ---- exhaust pops on throttle close at high rpm
+            // The applied throttle also drops to zero in the gearbox and limiter cuts. Those are not the rider closing the
+            // throttle: they neither arm the pops nor use up the window.
+            bool engineCut = input.IsShifting || cut > 0.05f;
             if (throttle > cfg.PopThrottleFrom) throttleWasHigh = 0f;
-            else if (throttleWasHigh >= 0f) throttleWasHigh += dt;
-            if (throttleWasHigh >= 0f && throttleWasHigh <= cfg.PopWindowS && throttle < cfg.PopThrottleTo && r >= cfg.PopMinRpmFraction && popsPending == 0)
+            else if (throttleWasHigh >= 0f && !engineCut) throttleWasHigh += dt;
+            if (upshift && quickshifter >= 0.5f && throttle > cfg.PopThrottleFrom && r >= cfg.PopMinRpmFraction && popsPending == 0 && cfg.QuickshiftPops > 0)
+            {
+                popsPending = cfg.QuickshiftPops;
+                popTimer = shiftCutLeft;                    // as the ignition comes back
+                popSpacing = 0.05f;
+            }
+            else if (!engineCut && throttleWasHigh >= 0f && throttleWasHigh <= cfg.PopWindowS && throttle < cfg.PopThrottleTo && r >= cfg.PopMinRpmFraction && popsPending == 0)
             {
                 popsPending = (int)rng.Range(cfg.PopCountMin, cfg.PopCountMax + 0.999f);
                 if (popsPending < 1) popsPending = 1;

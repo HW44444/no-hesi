@@ -62,6 +62,13 @@ namespace NoHesi.Core
         public float LaneSplitMaxClearanceM = 1.4f;
         /// <summary>Bike width subtracted from the reported vehicle gap to get the clearance.</summary>
         public float LaneSplitBikeWidthM = 0.8f;
+
+        // Combo chain shared by near misses and lane splits
+        /// <summary>Longest pause (s) between two tricks of a chain.</summary>
+        public float ComboWindowS = 2f;
+        /// <summary>Multiplier added per trick of a chain, and its cap.</summary>
+        public float ComboStepGain = 0.1f;
+        public float ComboMaxMultiplier = 2f;
     }
 
     /// <summary>
@@ -71,7 +78,18 @@ namespace NoHesi.Core
     /// </summary>
     public sealed class Economy
     {
-        public static readonly Economy Default = new Economy(new EconomySettings());
+        static Economy active = new Economy(new EconomySettings());
+
+        /// <summary>
+        /// The economy in force, used by everything that prices an event without being handed one (the traffic detectors,
+        /// the combo chains, the accounting fallbacks). The SaveSystem installs the one built from its Inspector settings.
+        /// Never null; assigning null restores the design defaults.
+        /// </summary>
+        public static Economy Default
+        {
+            get => active;
+            set => active = value ?? new Economy(new EconomySettings());
+        }
 
         readonly EconomySettings s;
         readonly List<GearItem> slotScratch = new List<GearItem>(8);
@@ -315,24 +333,36 @@ namespace NoHesi.Core
             if (d.lastRun == null) d.lastRun = new LastRunData();
             if (d.settings.bindings == null) d.settings.bindings = new List<BindingOverride>();
             if (d.settings.gamepadBindings == null) d.settings.gamepadBindings = new List<BindingOverride>();
-            if (d.money < 0) d.money = 0;
+            d.money = ClampMoney(d.money);
+            RepairStats(d.stats);
+            d.lastRun.distanceM = NonNegative(d.lastRun.distanceM);
+            d.lastRun.money = ClampMoney(d.lastRun.money);
 
+            // Ids: the catalog's spelling, known ones only, each once.
+            KeepValidIds(d.ownedBikeIds, true);
             if (!d.ownedBikeIds.Contains(BikeCatalog.StarterBikeId)) d.ownedBikeIds.Insert(0, BikeCatalog.StarterBikeId);
-            for (int i = d.ownedBikeIds.Count - 1; i >= 0; i--) if (!BikeCatalog.Contains(d.ownedBikeIds[i])) d.ownedBikeIds.RemoveAt(i);
-            if (!BikeCatalog.Contains(d.selectedBikeId) || !d.OwnsBike(d.selectedBikeId)) d.selectedBikeId = BikeCatalog.StarterBikeId;
+            d.selectedBikeId = BikeCatalog.CanonicalId(d.selectedBikeId);
+            if (d.selectedBikeId == null || !d.OwnsBike(d.selectedBikeId)) d.selectedBikeId = BikeCatalog.StarterBikeId;
 
-            for (int i = d.upgrades.Count - 1; i >= 0; i--)
+            for (int i = 0; i < d.upgrades.Count; i++)
             {
                 var u = d.upgrades[i];
-                if (u == null || !BikeCatalog.Contains(u.bikeId)) { d.upgrades.RemoveAt(i); continue; }
+                string id = u == null ? null : BikeCatalog.CanonicalId(u.bikeId);
+                if (id == null) { d.upgrades.RemoveAt(i--); continue; }
+                u.bikeId = id;
+                BikeUpgradeState first = null;
+                for (int k = 0; k < i && first == null; k++) if (d.upgrades[k].bikeId == id) first = d.upgrades[k];
                 for (int c = 0; c < UpgradeCatalog.CategoryCount; c++)
                 {
                     var cat = (UpgradeCategory)c;
-                    u.SetLevel(cat, MathUtil.Clamp(u.GetLevel(cat), 0, UpgradeCatalog.MaxLevel));
+                    int level = MathUtil.Clamp(u.GetLevel(cat), 0, UpgradeCatalog.MaxLevel);
+                    if (first == null) u.SetLevel(cat, level);
+                    else if (level > first.GetLevel(cat)) first.SetLevel(cat, level);     // a second row for a bike: the higher level of each track counts
                 }
+                if (first != null) d.upgrades.RemoveAt(i--);
             }
 
-            for (int i = d.ownedGearIds.Count - 1; i >= 0; i--) if (!GearCatalog.Contains(d.ownedGearIds[i])) d.ownedGearIds.RemoveAt(i);
+            KeepValidIds(d.ownedGearIds, false);
             for (int slot = 0; slot < GearCatalog.WearableSlotCount; slot++)
             {
                 string def = GearCatalog.DefaultFor((GearSlot)slot);
@@ -345,15 +375,54 @@ namespace NoHesi.Core
             if (d.version < SaveData.CurrentVersion) d.version = SaveData.CurrentVersion;
         }
 
+        /// <summary>Largest wallet (and lifetime earnings) a save can hold: far beyond any play time, and far enough below
+        /// long.MaxValue that crediting a run can never overflow into a negative wallet.</summary>
+        public const long MaxMoney = 1_000_000_000_000_000;
+
+        static long ClampMoney(long v) => v < 0 ? 0 : (v > MaxMoney ? MaxMoney : v);
+        static float NonNegative(float v) => v > 0f && !float.IsInfinity(v) ? v : 0f;   // NaN fails the comparison
+
+        /// <summary>Damaged numbers (NaN, infinite, negative) read as "nothing recorded yet", so a personal best can always be beaten.</summary>
+        static void RepairStats(PlayerStats p)
+        {
+            p.runs = Math.Max(0, p.runs);
+            p.totalDistanceM = NonNegative(p.totalDistanceM);
+            p.bestDistanceM = NonNegative(p.bestDistanceM);
+            p.bestWheelieM = NonNegative(p.bestWheelieM);
+            p.bestWheelieS = NonNegative(p.bestWheelieS);
+            p.topSpeedMs = NonNegative(p.topSpeedMs);
+            p.totalNearMisses = Math.Max(0, p.totalNearMisses);
+            p.totalLaneSplits = Math.Max(0, p.totalLaneSplits);
+            p.totalLoopOuts = Math.Max(0, p.totalLoopOuts);
+            p.totalCrashes = Math.Max(0, p.totalCrashes);
+            p.totalEarned = ClampMoney(p.totalEarned);
+            p.bestMoney = ClampMoney(p.bestMoney);
+            p.bestNearMissCombo = Math.Max(0, p.bestNearMissCombo);
+        }
+
+        static void KeepValidIds(List<string> ids, bool bikes)
+        {
+            for (int i = 0; i < ids.Count; i++)
+            {
+                string id = bikes ? BikeCatalog.CanonicalId(ids[i]) : GearCatalog.Get(ids[i])?.id;
+                if (id == null || ids.IndexOf(id, 0, i) >= 0) { ids.RemoveAt(i--); continue; }
+                ids[i] = id;
+            }
+        }
+
         // ------------------------------------------------------------------ shop
 
         public bool CanAfford(SaveData d, long price) => d != null && price >= 0 && d.money >= price;
 
-        public PurchaseResult BuyBike(SaveData d, string bikeId)
+        /// <summary>Buys a bike at its catalog price and selects it.</summary>
+        public PurchaseResult BuyBike(SaveData d, string bikeId) => BuyBike(d, bikeId, BikeCatalog.PriceOf(bikeId));
+
+        /// <summary>Buys a bike at the given price and selects it. The shop passes the price it shows, which an asset catalog may override.</summary>
+        public PurchaseResult BuyBike(SaveData d, string bikeId, long price)
         {
-            if (d == null || !BikeCatalog.Contains(bikeId)) return PurchaseResult.InvalidId;
+            bikeId = BikeCatalog.CanonicalId(bikeId);
+            if (d == null || bikeId == null) return PurchaseResult.InvalidId;
             if (d.OwnsBike(bikeId)) return PurchaseResult.AlreadyOwned;
-            long price = BikeCatalog.PriceOf(bikeId);
             if (!CanAfford(d, price)) return PurchaseResult.InsufficientFunds;
             d.money -= price;
             d.ownedBikeIds.Add(bikeId);
@@ -364,28 +433,36 @@ namespace NoHesi.Core
 
         public PurchaseResult SelectBike(SaveData d, string bikeId)
         {
-            if (d == null || !BikeCatalog.Contains(bikeId)) return PurchaseResult.InvalidId;
+            bikeId = BikeCatalog.CanonicalId(bikeId);
+            if (d == null || bikeId == null) return PurchaseResult.InvalidId;
             if (!d.OwnsBike(bikeId)) return PurchaseResult.NotOwned;
             d.selectedBikeId = bikeId;
             return PurchaseResult.Success;
         }
 
         /// <summary>Price of the next tier of a category for a bike in this save (0 when maxed or invalid).</summary>
-        public long NextUpgradePrice(SaveData d, string bikeId, UpgradeCategory category)
+        public long NextUpgradePrice(SaveData d, string bikeId, UpgradeCategory category) => NextUpgradePrice(d, bikeId, category, BikeCatalog.PriceOf(bikeId));
+
+        /// <summary>Price of the next tier for a bike worth <paramref name="bikePrice"/> (0 when maxed or invalid).</summary>
+        public long NextUpgradePrice(SaveData d, string bikeId, UpgradeCategory category, long bikePrice)
         {
-            if (d == null || !BikeCatalog.Contains(bikeId)) return 0;
-            int level = d.GetUpgrades(bikeId).GetLevel(category);
-            return level >= UpgradeCatalog.MaxLevel ? 0 : UpgradeCatalog.Price(BikeCatalog.PriceOf(bikeId), category, level + 1);
+            bikeId = BikeCatalog.CanonicalId(bikeId);
+            if (d == null || bikeId == null) return 0;
+            return UpgradeCatalog.Price(bikePrice, category, d.GetUpgrades(bikeId).GetLevel(category) + 1);
         }
 
-        public PurchaseResult BuyUpgrade(SaveData d, string bikeId, UpgradeCategory category)
+        public PurchaseResult BuyUpgrade(SaveData d, string bikeId, UpgradeCategory category) => BuyUpgrade(d, bikeId, category, BikeCatalog.PriceOf(bikeId));
+
+        /// <summary>Buys the next tier of a category, priced as a fraction of <paramref name="bikePrice"/>.</summary>
+        public PurchaseResult BuyUpgrade(SaveData d, string bikeId, UpgradeCategory category, long bikePrice)
         {
-            if (d == null || !BikeCatalog.Contains(bikeId)) return PurchaseResult.InvalidId;
+            bikeId = BikeCatalog.CanonicalId(bikeId);
+            if (d == null || bikeId == null) return PurchaseResult.InvalidId;
             if (!d.OwnsBike(bikeId)) return PurchaseResult.NotOwned;
             var up = d.GetUpgrades(bikeId);
             int level = up.GetLevel(category);
             if (level >= UpgradeCatalog.MaxLevel) return PurchaseResult.MaxLevel;
-            long price = UpgradeCatalog.Price(BikeCatalog.PriceOf(bikeId), category, level + 1);
+            long price = NextUpgradePrice(d, bikeId, category, bikePrice);
             if (!CanAfford(d, price)) return PurchaseResult.InsufficientFunds;
             d.money -= price;
             up.SetLevel(category, level + 1);
@@ -500,7 +577,8 @@ namespace NoHesi.Core
             BikeUpgradeState state = null;
             if (d != null)
             {
-                foreach (var u in d.upgrades) if (u != null && u.bikeId == stock.id) { state = u; break; }
+                string id = BikeCatalog.CanonicalId(stock.id) ?? stock.id;
+                foreach (var u in d.upgrades) if (u != null && u.bikeId == id) { state = u; break; }
             }
             var spec = UpgradeCatalog.Apply(stock, state);
             float drag = GetDragMultiplier(d);

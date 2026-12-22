@@ -1,18 +1,19 @@
-using System;
-
 namespace NoHesi.Core
 {
     /// <summary>
     /// Shared combo multiplier for near misses and lane splits (design.md §9.5/§9.6): consecutive
     /// tricks within <see cref="WindowS"/> raise the multiplier by <see cref="StepGain"/> per step, capped
-    /// at <see cref="MaxMultiplier"/>. Allocation-free; call <see cref="Register"/> with the run time.
+    /// at <see cref="MaxMultiplier"/>. The three come from the economy in force (<see cref="Economy.Default"/>) unless set
+    /// here, so the chain the traffic detectors pay by and the one the HUD shows always follow the same rules.
+    /// Allocation-free; call <see cref="Register"/> with the run time.
     /// </summary>
-    [Serializable]
     public sealed class ComboTracker
     {
-        public float WindowS = 2f;
-        public float StepGain = 0.1f;
-        public float MaxMultiplier = 2f;
+        float? windowS, stepGain, maxMultiplier;
+
+        public float WindowS { get => windowS ?? Economy.Default.Settings.ComboWindowS; set => windowS = value; }
+        public float StepGain { get => stepGain ?? Economy.Default.Settings.ComboStepGain; set => stepGain = value; }
+        public float MaxMultiplier { get => maxMultiplier ?? Economy.Default.Settings.ComboMaxMultiplier; set => maxMultiplier = value; }
 
         public int Streak { get; private set; }
         public int BestStreak { get; private set; }

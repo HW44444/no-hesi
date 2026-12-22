@@ -90,16 +90,45 @@ namespace NoHesi.Core.Audio
 
         // ------------------------------------------------------------------ bike beds
 
-        /// <summary>Wind bed: white noise low-passed at 1.5 kHz; runtime opens its own low-pass with speed.</summary>
+        /// <summary>
+        /// Wind bed: white noise from 60 Hz to 8 kHz. Deliberately brighter than it is ever heard: the runtime low-pass
+        /// (<see cref="WindModel.TargetCutoff"/>) shapes it with speed, which it can only do below the clip's own band edge.
+        /// </summary>
         public static void WindLoop(float[] buffer, int sampleRate, int seed = 202)
         {
             var src = Scratch(buffer, sampleRate, 0.08f);
             Synth.WhiteNoise(src, seed);
-            var lp = Biquad.Create(BiquadType.LowPass, 1500f, 0.6f, sampleRate);
+            var lp = Biquad.Create(BiquadType.LowPass, 8000f, 0.6f, sampleRate);
             lp.Process(src);
             var hp = Biquad.Create(BiquadType.HighPass, 60f, 0.7f, sampleRate);
             hp.Process(src);
             FinishNoiseLoop(src, buffer, 0.9f);
+        }
+
+        /// <summary>Helmet resonance (design §14): the shell's narrow band around 180 Hz excited by the wind; first person only.</summary>
+        public static void HelmetBoomLoop(float[] buffer, int sampleRate, int seed = 1717)
+        {
+            var src = Scratch(buffer, sampleRate, 0.1f);
+            Synth.WhiteNoise(src, seed);
+            var bp = Biquad.Create(BiquadType.BandPass, 180f, 4f, sampleRate);
+            bp.Process(src);
+            FinishNoiseLoop(src, buffer, 0.9f);
+        }
+
+        /// <summary>Free-spinning front wheel at its reference speed: tread hum (two partials) under a hiss that beats once per turn. Seamless.</summary>
+        public static void WheelWhirrLoop(float[] buffer, int sampleRate, int seed = 1818)
+        {
+            float seconds = buffer.Length / (float)sampleRate;
+            var src = Scratch(buffer, sampleRate, 0.05f);
+            Synth.WhiteNoise(src, seed);
+            var bp = Biquad.Create(BiquadType.BandPass, 1500f, 1.2f, sampleRate);
+            bp.Process(src);
+            Flutter(src, buffer.Length, sampleRate, 16f, 0.45f);
+            FinishNoiseLoop(src, buffer, 0.6f);
+            float f = Synth.LoopFrequency(320f, seconds, sampleRate);
+            Synth.Sine(buffer, f, sampleRate, 0.22f);
+            Synth.Sine(buffer, f * 2f, sampleRate, 0.12f, 0.3f);
+            Synth.Normalize(buffer, 0.85f);
         }
 
         /// <summary>Tyre rolling bed: brown noise between 80 Hz and 1.2 kHz with a slow amplitude flutter.</summary>
@@ -364,6 +393,19 @@ namespace NoHesi.Core.Audio
             Synth.Normalize(buffer, 0.9f);
         }
 
+        /// <summary>Rubber chirp, 0.14 s: a squeal that falls from 2.1 to 1.3 kHz over a short band of noise (wheel touchdown, clutch bite).</summary>
+        public static void TyreChirp(float[] buffer, int sampleRate, int seed = 1919)
+        {
+            Synth.Fill(buffer, 0f);
+            Synth.WhiteNoise(buffer, seed, 0.8f);
+            var bp = Biquad.Create(BiquadType.BandPass, 1700f, 2.5f, sampleRate);
+            bp.Process(buffer);
+            Synth.SweepSine(buffer, 2100f, 1300f, sampleRate, 0.5f);
+            Synth.ExpDecay(buffer, 0.045f, sampleRate);
+            Synth.AttackRelease(buffer, 0.004f, 0.02f, sampleRate);
+            Synth.Normalize(buffer, 0.85f);
+        }
+
         /// <summary>Exhaust pop: 60 ms low-passed noise burst.</summary>
         public static void ExhaustPop(float[] buffer, int sampleRate, int seed = 1212)
         {
@@ -426,6 +468,16 @@ namespace NoHesi.Core.Audio
             Synth.Fill(buffer, 0f);
             Synth.Sine(buffer, 880f, sampleRate, 0.8f);
             Synth.AttackRelease(buffer, 0.003f, 0.03f, sampleRate);
+            Synth.Normalize(buffer, 0.7f);
+        }
+
+        /// <summary>UI click (confirm): a 1.3 kHz tick with its octave, 40 ms.</summary>
+        public static void UiClick(float[] buffer, int sampleRate)
+        {
+            Synth.Fill(buffer, 0f);
+            Resonance(buffer, sampleRate, 1320f, 0.7f, 0.008f);
+            Resonance(buffer, sampleRate, 2640f, 0.3f, 0.004f);
+            Synth.AttackRelease(buffer, 0.0008f, 0.008f, sampleRate);
             Synth.Normalize(buffer, 0.7f);
         }
 

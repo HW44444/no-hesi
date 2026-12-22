@@ -4,7 +4,8 @@ namespace NoHesi.Core.Audio
 {
     /// <summary>
     /// Crash and impact audio decisions: the level/pitch of the impact one-shot from crash severity or a
-    /// collision impulse, the scrape loop level while the downed bike slides, and a per-body thud detector
+    /// collision impulse (held for a few physics steps, because the crash event of the same hit follows the
+    /// collision callback one step later and takes its place), the scrape loop level while the downed bike slides, and a per-body thud detector
     /// that fires on sharp velocity changes (ragdoll limbs hitting the ground). Allocation-free.
     /// </summary>
     public sealed class ImpactAudioModel
@@ -19,6 +20,8 @@ namespace NoHesi.Core.Audio
             public float ImpulseMinNs, ImpulseFullNs;
             /// <summary>Minimum spacing between secondary impact sounds (s).</summary>
             public float ImpactCooldownS;
+            /// <summary>Physics steps a collision impulse is held before it sounds. The crash event for the same hit arrives in the next step, so at least 2.</summary>
+            public int ImpactHoldSteps;
             /// <summary>Slide speed (m/s) below which the scrape is silent and at which it reaches full gain.</summary>
             public float ScrapeMinSpeedMs, ScrapeFullSpeedMs;
             public float ScrapeMaxGain;
@@ -35,7 +38,7 @@ namespace NoHesi.Core.Audio
                 CrashGainMin = 0.45f, CrashGainMax = 1f,
                 CrashPitchHeavy = 0.75f, CrashPitchLight = 1.15f,
                 ImpulseMinNs = 150f, ImpulseFullNs = 4000f,
-                ImpactCooldownS = 0.15f,
+                ImpactCooldownS = 0.15f, ImpactHoldSteps = 2,
                 ScrapeMinSpeedMs = 2f, ScrapeFullSpeedMs = 20f,
                 ScrapeMaxGain = 0.8f,
                 ScrapePitchMin = 0.8f, ScrapePitchMax = 1.3f,
@@ -58,6 +61,8 @@ namespace NoHesi.Core.Audio
         readonly bool[] bodyHasPrev;
         float impactCooldown, globalThudCooldown;
         float scrapeGain, scrapePitch;
+        float heldImpulse;
+        int heldSteps;
 
         public ImpactAudioModel(int maxBodies) : this(maxBodies, Settings.Default) { }
 
@@ -80,6 +85,7 @@ namespace NoHesi.Core.Audio
         {
             for (int i = 0; i < bodyCooldown.Length; i++) { bodyCooldown[i] = 0f; bodyHasPrev[i] = false; bodyVx[i] = bodyVy[i] = bodyVz[i] = 0f; }
             impactCooldown = 0f; globalThudCooldown = 0f; scrapeGain = 0f; scrapePitch = cfg.ScrapePitchMin;
+            DiscardHeldImpact();
         }
 
         /// <summary>Impact one-shot for the crash event (severity 0..1). Always fires.</summary>
@@ -107,22 +113,45 @@ namespace NoHesi.Core.Audio
             return r;
         }
 
-        /// <summary>Unsmoothed scrape gain for a slide: 0 unless crashed and faster than the minimum.</summary>
-        public float TargetScrapeGain(bool crashed, float slideSpeedMs)
+        /// <summary>
+        /// A collision callback: the impulse waits <see cref="Settings.ImpactHoldSteps"/> physics steps for a crash event
+        /// (<see cref="DiscardHeldImpact"/>) before <see cref="StepHeldImpact"/> plays it. The strongest of several counts.
+        /// </summary>
+        public void HoldImpact(float impulseNs)
         {
-            if (!crashed) return 0f;
+            if (impulseNs < cfg.ImpulseMinNs) return;
+            if (heldSteps <= 0) { heldImpulse = impulseNs; heldSteps = Math.Max(1, cfg.ImpactHoldSteps); }
+            else if (impulseNs > heldImpulse) heldImpulse = impulseNs;
+        }
+
+        /// <summary>The held impulse belongs to a crash that has its own sound.</summary>
+        public void DiscardHeldImpact() { heldImpulse = 0f; heldSteps = 0; }
+
+        /// <summary>One physics step: returns the held impact when its wait is over.</summary>
+        public OneShot StepHeldImpact()
+        {
+            if (heldSteps <= 0 || --heldSteps > 0) return default;
+            float impulse = heldImpulse;
+            heldImpulse = 0f;
+            return CollisionImpact(impulse);
+        }
+
+        /// <summary>Unsmoothed scrape gain for a slide: 0 unless the crashed bike's frame is on something and faster than the minimum.</summary>
+        public float TargetScrapeGain(bool scraping, float slideSpeedMs)
+        {
+            if (!scraping) return 0f;
             float t = MathUtil.InverseLerp(cfg.ScrapeMinSpeedMs, cfg.ScrapeFullSpeedMs, MathUtil.Abs(slideSpeedMs));
             return cfg.ScrapeMaxGain * t;
         }
 
         /// <summary>Advances cooldowns and the scrape loop level.</summary>
-        public void Step(bool crashed, float slideSpeedMs, float dt)
+        public void Step(bool scraping, float slideSpeedMs, float dt)
         {
             dt = MathUtil.Max(0f, dt);
             if (impactCooldown > 0f) impactCooldown -= dt;
             if (globalThudCooldown > 0f) globalThudCooldown -= dt;
             for (int i = 0; i < bodyCooldown.Length; i++) if (bodyCooldown[i] > 0f) bodyCooldown[i] -= dt;
-            scrapeGain = MathUtil.Damp(scrapeGain, TargetScrapeGain(crashed, slideSpeedMs), cfg.Smoothing, dt);
+            scrapeGain = MathUtil.Damp(scrapeGain, TargetScrapeGain(scraping, slideSpeedMs), cfg.Smoothing, dt);
             float t = MathUtil.InverseLerp(cfg.ScrapeMinSpeedMs, cfg.ScrapeFullSpeedMs, MathUtil.Abs(slideSpeedMs));
             scrapePitch = MathUtil.Lerp(cfg.ScrapePitchMin, cfg.ScrapePitchMax, t);
         }

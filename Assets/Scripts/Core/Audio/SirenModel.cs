@@ -4,8 +4,9 @@ namespace NoHesi.Core.Audio
 {
     /// <summary>
     /// Siren decisions: which pattern (wail or yelp) a pursuit vehicle plays for its intensity, the level
-    /// of the distant "someone is coming" siren from the police threat, and the global muffling low-pass
-    /// the design applies to everything but the sirens at high threat.
+    /// of the distant "someone is coming" siren from the police threat, its crescendo while the rider is being
+    /// caught (threat held at 1), and the global muffling low-pass the design applies to everything but the
+    /// sirens at high threat.
     /// </summary>
     public sealed class SirenModel
     {
@@ -16,6 +17,8 @@ namespace NoHesi.Core.Audio
             public float DistantStartThreat, DistantFullThreat;
             /// <summary>Distant siren maximum gain.</summary>
             public float DistantMaxGain;
+            /// <summary>Caught crescendo (design §2.4): gain the siren swells to while the threat meter is full, and the seconds it takes.</summary>
+            public float CaughtGain, CaughtRampS;
             /// <summary>Pursuit vehicle siren gain (per emitter, before 3D attenuation).</summary>
             public float PursuitGain;
             /// <summary>Emitter intensity above which the siren switches from wail to yelp.</summary>
@@ -33,9 +36,10 @@ namespace NoHesi.Core.Audio
 
             public static Settings Default => new Settings
             {
-                DistantStartThreat = 0.25f, DistantFullThreat = 0.7f,
+                DistantStartThreat = 0.4f, DistantFullThreat = 0.8f,
                 DistantMaxGain = 0.35f,
-                PursuitGain = 0.9f,
+                CaughtGain = 0.75f, CaughtRampS = 1.8f,
+                PursuitGain = 0.55f,
                 YelpIntensity = 0.65f, YelpHysteresis = 0.08f,
                 MuffleStartThreat = 0.7f, MuffleFullThreat = 1f,
                 MuffleCutoffHz = 1800f,
@@ -46,8 +50,11 @@ namespace NoHesi.Core.Audio
 
         public enum Pattern { Wail, Yelp }
 
+        /// <summary>Threat at and above which the meter counts as full (caught).</summary>
+        const float FullThreat = 0.999f;
+
         readonly Settings cfg;
-        float threat, distantGain, muffle, wobblePhase, distantPitch = 1f;
+        float threat, distantGain, caught, muffle, wobblePhase, distantPitch = 1f;
         bool yelp;
 
         public SirenModel() : this(Settings.Default) { }
@@ -58,16 +65,18 @@ namespace NoHesi.Core.Audio
         /// <summary>Smoothed gain of the distant 2D siren.</summary>
         public float DistantGain => distantGain;
         public float DistantPitch => distantPitch;
+        /// <summary>0..1 progress of the caught crescendo.</summary>
+        public float Caught01 => caught;
         /// <summary>0..1 muffle amount; <see cref="GlobalCutoffHz"/> converts it to a low-pass cutoff.</summary>
         public float Muffle => muffle;
         public float GlobalCutoffHz => MathUtil.Lerp(22000f, cfg.MuffleCutoffHz, muffle);
         public bool DistantAudible => distantGain > 0.005f;
 
-        public void Reset() { threat = 0f; distantGain = 0f; muffle = 0f; wobblePhase = 0f; distantPitch = 1f; yelp = false; }
+        public void Reset() { threat = 0f; distantGain = 0f; caught = 0f; muffle = 0f; wobblePhase = 0f; distantPitch = 1f; yelp = false; }
 
         public void SetThreat(float t) { threat = MathUtil.Clamp01(t); }
 
-        /// <summary>Unsmoothed distant siren gain for a threat level.</summary>
+        /// <summary>Unsmoothed distant siren gain for a threat level, before the caught crescendo.</summary>
         public float TargetDistantGain(float t) => cfg.DistantMaxGain * MathUtil.SmoothStep(MathUtil.InverseLerp(cfg.DistantStartThreat, cfg.DistantFullThreat, t));
 
         public float TargetMuffle(float t) => MathUtil.InverseLerp(cfg.MuffleStartThreat, cfg.MuffleFullThreat, t);
@@ -85,7 +94,11 @@ namespace NoHesi.Core.Audio
         public void Step(float dt)
         {
             dt = MathUtil.Max(0f, dt);
-            distantGain = MathUtil.Damp(distantGain, TargetDistantGain(threat), cfg.Smoothing, dt);
+            // The crescendo builds while the meter is full and falls back twice as fast.
+            float rate = dt / MathUtil.Max(0.05f, cfg.CaughtRampS);
+            caught = threat >= FullThreat ? MathUtil.Clamp01(caught + rate) : MathUtil.Clamp01(caught - 2f * rate);
+            float target = MathUtil.Lerp(TargetDistantGain(threat), MathUtil.Max(cfg.CaughtGain, cfg.DistantMaxGain), caught * caught);
+            distantGain = MathUtil.Damp(distantGain, target, cfg.Smoothing, dt);
             muffle = MathUtil.Damp(muffle, TargetMuffle(threat), cfg.Smoothing, dt);
             wobblePhase += cfg.DistantWobbleHz * dt;
             if (wobblePhase >= 1f) wobblePhase -= MathUtil.Floor(wobblePhase);
