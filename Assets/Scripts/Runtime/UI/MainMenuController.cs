@@ -55,6 +55,8 @@ namespace NoHesi.UI
         {
             var ui = UiRoot.EnsureExists();
             if (ui == null || !ui.IsReady) return;
+            // A rebuild (Refresh after an overlay closes) puts the highlight back on the button that opened it.
+            int keep = built && group != null ? group.Index : 0;
             Teardown();
             layer = ui.CreateLayer("main-menu", ui.MenuLayer);
             layer.pickingMode = PickingMode.Position;
@@ -121,6 +123,7 @@ namespace NoHesi.UI
                 group = ui.Navigation.Push("main-menu", null);
                 ui.Navigation.Add(group, ride); ui.Navigation.Add(group, garageB); ui.Navigation.Add(group, shopB);
                 ui.Navigation.Add(group, statsB); ui.Navigation.Add(group, settingsB); ui.Navigation.Add(group, quit);
+                ui.Navigation.SetIndex(group, keep);
             }
             built = true;
             ShowSaveRecoveryNotice(ui);
@@ -205,6 +208,7 @@ namespace NoHesi.UI
         public void OpenShop()
         {
             if (!shopAsOverlay && UiScenes.CanLoad(shopSceneName) && !string.IsNullOrEmpty(shopSceneName)) { UiScenes.SaveAndLoad(shopSceneName); return; }
+            // startVisible is read in the shop's Start, so clearing it here keeps the overlay from being built twice.
             if (shop == null) { shop = GetComponent<ShopController>(); if (shop == null) { shop = gameObject.AddComponent<ShopController>(); shop.startVisible = false; } }
             shop.Show(Refresh);
         }

@@ -8,9 +8,13 @@ namespace NoHesi.UI
 {
     /// <summary>
     /// Run summary screen (design §2.5): shown after <see cref="RunEvents.RunEnded"/> with counting-up
-    /// numbers for distance and every money line, the bonus breakdown, cause of failure, a NEW BEST
-    /// badge and Retry / Shop / Menu buttons. The save has already been written by the SaveSystem when the
-    /// event fires, so nothing here touches the wallet.
+    /// numbers for distance and every money line, the bonus breakdown (wheelies in metres / feet, near misses
+    /// with the best combo), cause of failure, a badge for every personal best the run beat and Retry / Shop /
+    /// Menu buttons. The save has already been credited and written by the SaveSystem when the event fires, so
+    /// nothing here touches the wallet; for the same reason the personal bests are snapshotted when the run
+    /// starts, because by the time the screen is built the save already holds the new ones. The buttons ignore
+    /// input for <see cref="inputLockoutS"/> and until the riding keys are released, so a brake or steering key
+    /// still held after the crash cannot dismiss the screen.
     /// </summary>
     [DefaultExecutionOrder(410)]
     public sealed class RunSummaryController : MonoBehaviour
@@ -27,6 +31,7 @@ namespace NoHesi.UI
         [Tooltip("Title font size.")] public float titleFontSize = 56f;
         [Tooltip("Row font size.")] public float rowFontSize = 26f;
         [Tooltip("Show the summary automatically on RunEnded.")] public bool showOnRunEnded = true;
+        [Tooltip("Seconds the buttons ignore keyboard / gamepad input after the screen appears (unscaled). They also wait for every navigation and submit key to be released: Space (brake) and A / D (steer) are menu keys too.")] public float inputLockoutS = 0.8f;
 
         readonly CountUpAnimator distAnim = new CountUpAnimator();
         readonly CountUpAnimator[] moneyAnims = new CountUpAnimator[6];
@@ -40,17 +45,43 @@ namespace NoHesi.UI
         float delayTimer;
         bool shown;
         SpeedUnit units = SpeedUnit.Kmh;
+        BestsSnapshot bestsBefore;
+        readonly string[] bestLabels = new string[RunBests.MaxLabels];
 
         public bool IsShown => shown;
         public RunSummary Current => current;
+        /// <summary>Personal bests the shown run beat (distance, top speed, wheelie, combo, payout).</summary>
+        public BeatenBests Beaten { get; private set; }
 
         void Awake()
         {
             for (int i = 0; i < moneyAnims.Length; i++) moneyAnims[i] = new CountUpAnimator();
         }
 
-        void OnEnable() { RunEvents.RunEnded += OnRunEnded; }
-        void OnDisable() { RunEvents.RunEnded -= OnRunEnded; if (shown) Hide(); pending = null; }
+        void OnEnable()
+        {
+            RunEvents.RunEnded += OnRunEnded;
+            RunEvents.RunStarted += CaptureBests;
+            CaptureBests();
+        }
+
+        void OnDisable()
+        {
+            RunEvents.RunEnded -= OnRunEnded;
+            RunEvents.RunStarted -= CaptureBests;
+            if (shown) Hide();
+            pending = null;
+        }
+
+        /// <summary>
+        /// Remembers the save's personal bests as they are now (run start). The SaveSystem credits the run inside
+        /// RunEnded, before this component hears of it, so afterwards the save can no longer tell which were beaten.
+        /// </summary>
+        public void CaptureBests()
+        {
+            var save = GameServices.Save;
+            bestsBefore = save != null && save.Data != null ? BestsSnapshot.From(save.Data.stats) : default;
+        }
 
         void OnRunEnded(RunSummary s)
         {
@@ -62,6 +93,8 @@ namespace NoHesi.UI
         void Update()
         {
             float dt = Time.unscaledDeltaTime;
+            // The save service can appear after this component (a scene started without the boot scene).
+            if (!bestsBefore.Valid && pending == null && !shown) CaptureBests();
             if (pending != null)
             {
                 delayTimer -= dt;
@@ -102,11 +135,21 @@ namespace NoHesi.UI
             var desc = UiStyle.MakeLabel(HudFormat.EndReasonDescription(s, units), rowFontSize, UiStyle.TextDim);
             desc.style.whiteSpace = WhiteSpace.Normal;
             panel.Add(desc);
-            if (s.IsNewBestDistance)
+            // Personal bests that were beaten (design §2.5), against the bests as they stood when the run started.
+            Beaten = RunBests.Beaten(s, bestsBefore);
+            int badges = RunBests.Labels(Beaten, bestLabels);
+            if (badges > 0)
             {
-                var badge = UiStyle.MakeLabel("★ NEW BEST DISTANCE", rowFontSize, UiStyle.Amber, FontStyle.Bold);
-                badge.style.marginTop = 6;
-                panel.Add(badge);
+                var badgeRow = UiStyle.Row();
+                badgeRow.style.flexWrap = Wrap.Wrap;
+                badgeRow.style.marginTop = 6;
+                for (int i = 0; i < badges; i++)
+                {
+                    var badge = UiStyle.MakeLabel("★ " + bestLabels[i], rowFontSize, UiStyle.Amber, FontStyle.Bold);
+                    badge.style.marginRight = 22;
+                    badgeRow.Add(badge);
+                }
+                panel.Add(badgeRow);
             }
 
             var columns = UiStyle.Row();
@@ -131,10 +174,11 @@ namespace NoHesi.UI
             Stat(left, "Max lean", Mathf.RoundToInt(s.maxLeanDeg) + "°");
 
             Header(left, "BONUSES");
-            Stat(left, "Wheelies", s.wheelieCount.ToString() + (s.wheelieCount > 0 ? "  (" + HudFormat.FormatDistanceWithUnit(s.totalWheelieM, units) + " total)" : ""));
-            if (s.wheelieCount > 0) Stat(left, "Longest wheelie", HudFormat.FormatDistanceWithUnit(s.longestWheelieM, units) + ", " + HudFormat.FormatDuration(s.longestWheelieS) + ", " + Mathf.RoundToInt(s.maxWheelieAngleDeg) + "° max");
+            // Wheelies are tens to hundreds of metres: whole metres / feet, not the odometer's tenths of a kilometre.
+            Stat(left, "Wheelies", s.wheelieCount.ToString() + (s.wheelieCount > 0 ? "  (" + HudFormat.FormatShortDistance(s.totalWheelieM, units) + " total)" : ""));
+            if (s.wheelieCount > 0) Stat(left, "Longest wheelie", HudFormat.FormatShortDistance(s.longestWheelieM, units) + ", " + HudFormat.FormatDuration(s.longestWheelieS) + ", " + Mathf.RoundToInt(s.maxWheelieAngleDeg) + "° max");
             if (s.loopOuts > 0) Stat(left, "Loop-outs", s.loopOuts.ToString());
-            Stat(left, "Near misses", s.nearMisses.ToString());
+            Stat(left, "Near misses", HudFormat.FormatCountWithCombo(s.nearMisses, s.bestCombo));
             Stat(left, "Lane splits", s.laneSplits.ToString());
 
             // ---- money ----
@@ -173,7 +217,7 @@ namespace NoHesi.UI
             ui.MenuLayer.Add(overlay);
             if (ui.Navigation != null)
             {
-                group = ui.Navigation.Push("summary", null, 3);
+                group = ui.Navigation.Push("summary", null, 3, Mathf.Max(0f, inputLockoutS));
                 ui.Navigation.Add(group, retry); ui.Navigation.Add(group, shop); ui.Navigation.Add(group, menu);
             }
             shown = true;

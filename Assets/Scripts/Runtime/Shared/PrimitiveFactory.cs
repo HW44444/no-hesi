@@ -9,8 +9,9 @@ namespace NoHesi
     /// </summary>
     public static class PrimitiveFactory
     {
-        static readonly Dictionary<Color, Material> litCache = new Dictionary<Color, Material>();
-        static readonly Dictionary<Color, Material> emissiveCache = new Dictionary<Color, Material>();
+        // Keyed by every parameter: two requests share a material only when they would build the same one.
+        static readonly Dictionary<(Color color, float smoothness, float metallic), Material> litCache = new Dictionary<(Color, float, float), Material>();
+        static readonly Dictionary<(Color color, float intensity), Material> emissiveCache = new Dictionary<(Color, float), Material>();
         static Shader litShader;
 
         public static Shader LitShader
@@ -28,27 +29,31 @@ namespace NoHesi
             }
         }
 
+        /// <summary>Shared lit material for a colour, smoothness and metallic value (one instance per distinct combination; do not modify it).</summary>
         public static Material Lit(Color color, float smoothness = 0.4f, float metallic = 0f)
         {
-            if (litCache.TryGetValue(color, out var m) && m != null) return m;
+            var key = (color, smoothness, metallic);
+            if (litCache.TryGetValue(key, out var m) && m != null) return m;
             m = new Material(LitShader) { name = $"Lit {ColorUtility.ToHtmlStringRGB(color)}" };
             SetColor(m, color);
             if (m.HasProperty("_Smoothness")) m.SetFloat("_Smoothness", smoothness);
             if (m.HasProperty("_Glossiness")) m.SetFloat("_Glossiness", smoothness);
             if (m.HasProperty("_Metallic")) m.SetFloat("_Metallic", metallic);
-            litCache[color] = m;
+            litCache[key] = m;
             return m;
         }
 
+        /// <summary>Shared emissive material for a colour and emission intensity (one instance per distinct combination; do not modify it).</summary>
         public static Material Emissive(Color color, float intensity = 2f)
         {
-            if (emissiveCache.TryGetValue(color, out var m) && m != null) return m;
+            var key = (color, intensity);
+            if (emissiveCache.TryGetValue(key, out var m) && m != null) return m;
             m = new Material(LitShader) { name = $"Emissive {ColorUtility.ToHtmlStringRGB(color)}" };
-            SetColor(m, color * 0.2f);
+            SetColor(m, new Color(color.r * 0.2f, color.g * 0.2f, color.b * 0.2f, color.a));
             m.EnableKeyword("_EMISSION");
             if (m.HasProperty("_EmissionColor")) m.SetColor("_EmissionColor", color * intensity);
             m.globalIlluminationFlags = MaterialGlobalIlluminationFlags.RealtimeEmissive;
-            emissiveCache[color] = m;
+            emissiveCache[key] = m;
             return m;
         }
 
@@ -90,13 +95,27 @@ namespace NoHesi
         {
             go.name = name;
             go.layer = layer;
-            if (!collider) { var c = go.GetComponent<Collider>(); if (c != null) Object.Destroy(c); }
+            if (!collider) RemoveCollider(go);
             go.transform.SetParent(parent, false);
             go.transform.localPosition = localPos;
             go.transform.localRotation = localRot;
             go.transform.localScale = scale;
             var r = go.GetComponent<MeshRenderer>();
             if (r != null && mat != null) r.sharedMaterial = mat;
+        }
+
+        /// <summary>
+        /// Takes the collider CreatePrimitive added off a visual-only primitive. Object.Destroy only acts after the
+        /// current Update, and the physics step of the frame runs before that, so the collider is switched off
+        /// first: a disabled collider takes no part in the simulation, makes no contacts and adds nothing to its
+        /// rigidbody's mass properties. Outside play mode (editor tooling) it is removed on the spot.
+        /// </summary>
+        static void RemoveCollider(GameObject go)
+        {
+            var c = go.GetComponent<Collider>();
+            if (c == null) return;
+            c.enabled = false;
+            if (Application.isPlaying) Object.Destroy(c); else Object.DestroyImmediate(c);
         }
 
         /// <summary>Builds a mesh from vertex/triangle lists with normals recalculated.</summary>

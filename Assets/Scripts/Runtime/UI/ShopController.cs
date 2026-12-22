@@ -15,19 +15,22 @@ namespace NoHesi.UI
     /// on the same button within <see cref="confirmTimeoutS"/> (purchase confirmation). Upgrades: six tracks for the inspected bike with level pips, the next
     /// tier's physical effect text, price and Buy. Rider gear: a card grid per slot with Buy / Equip. The
     /// wallet header, status line and Back button are always visible. Rebuilds the open tab whenever the
-    /// service reports a change; everything is gamepad navigable through <see cref="UiNavigation"/>.
+    /// service reports a change, keeping the highlight where it was. Everything is keyboard / gamepad navigable
+    /// through <see cref="UiNavigation"/>: the tab buttons and Back belong to the focus group, and the shoulder
+    /// buttons (LB / RB, or Q / E) switch tabs from anywhere on the screen.
     /// </summary>
     [DefaultExecutionOrder(410)]
     public sealed class ShopController : MonoBehaviour
     {
         public enum Tab { Motorcycles, Upgrades, Gear }
+        const int TabCount = 3;
 
         [Header("Scenes")]
         [Tooltip("Scene loaded by Back when this is the Shop scene (not loadable → the overlay simply closes).")] public string menuSceneName = UiScenes.MainMenu;
-        [Tooltip("Build and show the shop as soon as this component is enabled (Shop scene). Off = overlay opened with Show().")] public bool startVisible = true;
+        [Tooltip("Build and show the shop when this component starts, and again whenever it is re-enabled (Shop scene). Off = overlay opened with Show(). Read in Start, so it can be set right after AddComponent.")] public bool startVisible = true;
 
         [Header("Layout")]
-        [Tooltip("Cards per row in the bike and gear grids.")] public int gridColumns = 3;
+        [Tooltip("Cards per row in the bike and gear grids (each grid is limited to this many card widths).")] public int gridColumns = 3;
         [Tooltip("Card width (px).")] public float cardWidth = 400f;
         [Tooltip("Font size of card text.")] public float fontSize = 24f;
         [Tooltip("Title font size.")] public float titleFontSize = 52f;
@@ -37,14 +40,24 @@ namespace NoHesi.UI
         [Tooltip("Buying a bike needs a second press on the same Buy button (design §13.2).")] public bool confirmBikePurchases = true;
         [Tooltip("Seconds the confirmation stays armed before the button returns to Buy (unscaled).")] public float confirmTimeoutS = 3f;
 
+        [Header("Tab shortcuts")]
+        [Tooltip("Keyboard key that opens the previous tab.")] public KeyCode previousTabKey = KeyCode.Q;
+        [Tooltip("Keyboard key that opens the next tab.")] public KeyCode nextTabKey = KeyCode.E;
+        [Tooltip("Gamepad button that opens the previous tab (left bumper on Xbox pads).")] public KeyCode previousTabButton = KeyCode.JoystickButton4;
+        [Tooltip("Gamepad button that opens the next tab (right bumper on Xbox pads).")] public KeyCode nextTabButton = KeyCode.JoystickButton5;
+        [Tooltip("Hint shown beside the tabs for the shortcuts above.")] public string tabShortcutHint = "Q / LB  ◄  ►  E / RB";
+
         ShopService service;
         VisualElement overlay, content;
         Label walletLabel, statusLabel, tabTitle;
         Button[] tabButtons;
+        Button backButton;
         UiNavigation.FocusGroup group;
+        int headerItems;
         Tab tab;
         Action onClose;
         bool visible;
+        bool started;
         readonly List<ShopService.GearRow> gearRows = new List<ShopService.GearRow>(16);
         readonly List<string> ownedBikes = new List<string>(8);
         readonly ConfirmLatch confirm = new ConfirmLatch();
@@ -57,18 +70,35 @@ namespace NoHesi.UI
         public Tab CurrentTab => tab;
         public ShopService Service => service;
 
+        // The first show waits for Start: OnEnable runs inside AddComponent, before the caller can set startVisible
+        // or pass a close callback, and building the whole screen there only to rebuild it a line later is wasted.
         void OnEnable()
         {
-            if (startVisible) Show();
+            if (started && startVisible && !visible) Show();
+        }
+
+        void Start()
+        {
+            started = true;
+            if (startVisible && !visible) Show();
         }
 
         void OnDisable() { if (visible) Hide(); }
 
         void Update()
         {
+            if (!visible) return;
             // A purchase confirmation that was not followed up returns to "Buy".
-            if (visible && confirm.Expire(Time.unscaledTime)) ResetBuyButtons();
+            if (confirm.Expire(Time.unscaledTime)) ResetBuyButtons();
+
+            // Tab shortcuts, only while this screen owns the input.
+            var nav = Navigation();
+            if (nav == null || group == null || nav.Suspended || nav.Active != group || !nav.IsArmed(group)) return;
+            if (Input.GetKeyDown(previousTabKey) || Input.GetKeyDown(previousTabButton)) StepTab(-1);
+            else if (Input.GetKeyDown(nextTabKey) || Input.GetKeyDown(nextTabButton)) StepTab(1);
         }
+
+        static UiNavigation Navigation() { var ui = UiRoot.Current; return ui != null ? ui.Navigation : null; }
 
         void EnsureService()
         {
@@ -104,9 +134,9 @@ namespace NoHesi.UI
             header.style.justifyContent = Justify.SpaceBetween;
             header.Add(UiStyle.MakeLabel("SHOP", titleFontSize, UiStyle.Magenta, FontStyle.Bold));
             walletLabel = UiStyle.MakeLabel(HudFormat.FormatMoney(service.Money), titleFontSize * 0.8f, UiStyle.Green, FontStyle.Bold);
-            var back = UiStyle.MakeButton("Back", Back, fontSize + 2f, 160f);
+            backButton = UiStyle.MakeButton("Back", Back, fontSize + 2f, 160f);
             var headerRight = UiStyle.Row();
-            headerRight.Add(walletLabel); headerRight.Add(UiStyle.Spacer(24f, 1f)); headerRight.Add(back);
+            headerRight.Add(walletLabel); headerRight.Add(UiStyle.Spacer(24f, 1f)); headerRight.Add(backButton);
             header.Add(headerRight);
             overlay.Add(header);
 
@@ -115,7 +145,13 @@ namespace NoHesi.UI
             tabButtons[0] = UiStyle.MakeButton("Motorcycles", () => SetTab(Tab.Motorcycles), fontSize + 2f, 220f);
             tabButtons[1] = UiStyle.MakeButton("Upgrades", () => SetTab(Tab.Upgrades), fontSize + 2f, 220f);
             tabButtons[2] = UiStyle.MakeButton("Rider gear", () => SetTab(Tab.Gear), fontSize + 2f, 220f);
-            foreach (var b in tabButtons) tabs.Add(b);
+            for (int i = 0; i < tabButtons.Length; i++) tabs.Add(tabButtons[i]);
+            if (!string.IsNullOrEmpty(tabShortcutHint))
+            {
+                var hint = UiStyle.MakeLabel(tabShortcutHint, fontSize * 0.75f, UiStyle.TextDim);
+                hint.style.marginLeft = 16;
+                tabs.Add(hint);
+            }
             tabs.Add(UiStyle.Flex());
             statusLabel = UiStyle.MakeLabel("", fontSize, UiStyle.TextDim);
             tabs.Add(statusLabel);
@@ -132,7 +168,7 @@ namespace NoHesi.UI
 
             ui.MenuLayer.Add(overlay);
             visible = true;
-            BuildTab();
+            BuildTab(true);
         }
 
         public void Hide()
@@ -153,10 +189,18 @@ namespace NoHesi.UI
             if (!string.IsNullOrEmpty(menuSceneName) && UiScenes.CanLoad(menuSceneName)) UiScenes.SaveAndLoad(menuSceneName);
         }
 
+        /// <summary>Opens a tab. A highlight on the tab row or Back stays there; one inside the old tab's content moves to the new content's first item.</summary>
         public void SetTab(Tab t)
         {
+            if (tab == t && visible) return;
             tab = t;
-            if (visible) BuildTab();
+            if (visible) BuildTab(true);
+        }
+
+        /// <summary>Next (+1) or previous (−1) tab, wrapping.</summary>
+        public void StepTab(int direction)
+        {
+            SetTab((Tab)((((int)tab + direction) % TabCount + TabCount) % TabCount));
         }
 
         void OnServiceChanged()
@@ -177,47 +221,72 @@ namespace NoHesi.UI
 
         void PopGroup()
         {
-            var ui = UiRoot.Current;
-            if (ui != null && ui.Navigation != null && group != null) ui.Navigation.Pop(group);
+            var nav = Navigation();
+            if (nav != null && group != null) nav.Pop(group);
             group = null;
         }
 
-        void BuildTab()
+        /// <summary>
+        /// (Re)builds the open tab. The focus group is kept across rebuilds (a purchase, another bike, another tab)
+        /// and holds the tab buttons and Back first, then the tab's own controls. The highlight returns to the index
+        /// it had; <paramref name="contentChanged"/> (first build, tab switch) sends one that was inside the old
+        /// content to the first control of the new content instead.
+        /// </summary>
+        void BuildTab(bool contentChanged = false)
         {
             if (content == null) return;
+            var nav = Navigation();
+            int keep = group != null ? group.Index : -1;
             content.Clear();
             confirm.Clear();
             buyButtons.Clear();
-            PopGroup();
-            var ui = UiRoot.Current;
-            int columns = tab == Tab.Upgrades ? 0 : Mathf.Max(1, gridColumns);
-            if (ui != null && ui.Navigation != null) group = ui.Navigation.Push("shop-" + tab, Back, columns);
-            for (int i = 0; i < tabButtons.Length; i++) UiStyle.SetBorderColor(tabButtons[i], (int)tab == i ? UiStyle.Magenta : UiStyle.Transparent);
+            if (nav != null)
+            {
+                if (group == null) group = nav.Push("shop-" + tab, Back);
+                else { nav.ClearItems(group); group.Name = "shop-" + tab; }
+            }
+            for (int i = 0; i < tabButtons.Length; i++)
+            {
+                UiStyle.SetMarked(tabButtons[i], (int)tab == i);
+                Nav(tabButtons[i]);
+            }
+            Nav(backButton);
+            headerItems = group != null ? group.Items.Count : 0;
             switch (tab)
             {
                 case Tab.Motorcycles: BuildBikes(); break;
                 case Tab.Upgrades: BuildUpgrades(); break;
                 default: BuildGear(); break;
             }
+            if (nav == null || group == null) return;
+            bool toContent = keep < 0 || (contentChanged && keep >= headerItems);
+            nav.SetIndex(group, toContent && group.Items.Count > headerItems ? headerItems : Mathf.Max(0, keep));
         }
 
-        VisualElement Grid()
+        /// <summary>Number of leading focus-group items that belong to the header (the tab buttons and Back).</summary>
+        public int HeaderItemCount => headerItems;
+
+        const float CardGap = 16f;
+
+        VisualElement Grid(float cardW)
         {
             var g = new VisualElement { pickingMode = PickingMode.Ignore };
             g.style.flexDirection = FlexDirection.Row;
             g.style.flexWrap = Wrap.Wrap;
+            g.style.maxWidth = Mathf.Max(1, gridColumns) * (cardW + CardGap);
             return g;
         }
 
-        VisualElement Card()
+        VisualElement Card(float cardW)
         {
             var c = UiStyle.MakePanel(16f, UiStyle.PanelBg, 10f);
-            c.style.width = cardWidth;
-            c.style.marginRight = 16; c.style.marginBottom = 16;
+            c.style.width = cardW;
+            c.style.flexShrink = 0;
+            c.style.marginRight = CardGap; c.style.marginBottom = CardGap;
             return c;
         }
 
-        void Nav(VisualElement e) { var ui = UiRoot.Current; if (group != null && ui != null && ui.Navigation != null) ui.Navigation.Add(group, e); }
+        void Nav(VisualElement e) { var nav = Navigation(); if (group != null && nav != null && e != null) nav.Add(group, e); }
 
         /// <summary>Measured stats of a bike with the save's upgrades applied (cached per bike and upgrade levels).</summary>
         BikeStats StatsOf(string bikeId, BikeSpec spec)
@@ -285,7 +354,7 @@ namespace NoHesi.UI
         void BuildBikes()
         {
             tabTitle.text = "MOTORCYCLES";
-            var grid = Grid();
+            var grid = Grid(cardWidth);
             var bikes = service.Bikes;
             // The bike every card is compared against: the selected one.
             BikeStats selectedStats = default;
@@ -302,7 +371,7 @@ namespace NoHesi.UI
             for (int i = 0; i < bikes.Count; i++)
             {
                 var row = bikes[i];
-                var card = Card();
+                var card = Card(cardWidth);
                 var nameRow = UiStyle.Row();
                 nameRow.style.justifyContent = Justify.SpaceBetween;
                 nameRow.Add(UiStyle.MakeLabel(row.Name, fontSize * 1.3f, row.Selected ? UiStyle.Cyan : UiStyle.Text, FontStyle.Bold));
@@ -474,13 +543,13 @@ namespace NoHesi.UI
                 var head = UiStyle.MakeLabel(SlotName(slot), fontSize, UiStyle.Magenta, FontStyle.Bold);
                 head.style.marginTop = 10; head.style.marginBottom = 6;
                 content.Add(head);
-                var grid = Grid();
+                float gearCardWidth = cardWidth * 0.8f;
+                var grid = Grid(gearCardWidth);
                 for (int i = 0; i < gearRows.Count; i++)
                 {
                     var g = gearRows[i];
                     var item = g.Item;
-                    var card = Card();
-                    card.style.width = cardWidth * 0.8f;
+                    var card = Card(gearCardWidth);
                     var top = UiStyle.Row();
                     var swatch = new VisualElement { pickingMode = PickingMode.Ignore };
                     swatch.style.width = 28; swatch.style.height = 28; swatch.style.marginRight = 10;

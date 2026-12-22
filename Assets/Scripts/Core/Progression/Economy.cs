@@ -248,6 +248,7 @@ namespace NoHesi.Core
             target.policeThreatAtEnd = stats.PoliceThreatAtEnd;
             target.bikeId = stats.BikeId ?? "";
             target.seed = stats.RunSeed;
+            target.bestCombo = stats.Combo.BestStreak;
             target.moneyDistance = DistanceMoney(stats.DistanceM, stats.AverageSpeedMs);
             target.moneyWheelies = stats.WheelieMoney;
             target.moneyNearMisses = stats.NearMissMoney;
@@ -278,6 +279,8 @@ namespace NoHesi.Core
             st.totalLoopOuts += Math.Max(0, summary.loopOuts);
             if (summary.endReason == RunEndReason.Crashed) st.totalCrashes++;
             st.totalEarned += Math.Max(0, summary.moneyTotal);
+            if (summary.moneyTotal > st.bestMoney) st.bestMoney = summary.moneyTotal;
+            if (summary.bestCombo > st.bestNearMissCombo) st.bestNearMissCombo = summary.bestCombo;
             var last = save.lastRun ?? (save.lastRun = new LastRunData());
             last.seed = summary.seed;
             last.distanceM = MathUtil.Max(0f, summary.distanceM);

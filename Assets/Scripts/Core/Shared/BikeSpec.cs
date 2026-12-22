@@ -6,6 +6,12 @@ namespace NoHesi.Core
     /// Complete physical and gameplay description of a motorcycle. Pure data; the physics
     /// controller reads it every step, upgrades produce a modified copy. All SI units.
     /// Mirrored by the BikeSpecAsset ScriptableObject in the Runtime assembly.
+    /// <para>
+    /// The defaults describe one coherent litre-class sport bike (the fallback of every system that is handed no
+    /// spec): the listed peak power is what the default torque curve produces, the listed top speed is the
+    /// drag-limited speed of that power, and the listed balance point is atan(a / h) of the default centre of mass.
+    /// MathUtilTests pins that; change the physical numbers and the display numbers together.
+    /// </para>
     /// </summary>
     [Serializable]
     public sealed class BikeSpec
@@ -29,7 +35,7 @@ namespace NoHesi.Core
         public float seatHeightM = 0.83f;
 
         // ---- Engine & drivetrain ----
-        public float peakPowerHp = 200f;
+        public float peakPowerHp = 188f;              // display / top-speed estimate; the engine model uses peakTorqueNm · torqueCurve (188 hp at 12 600 rpm for these defaults)
         public float peakTorqueNm = 113f;
         public float idleRpm = 1300f;
         public float redlineRpm = 14500f;
@@ -86,7 +92,9 @@ namespace NoHesi.Core
         public float rearDamperNs = 4200f;
         public float frontTravelM = 0.12f;
         public float rearTravelM = 0.13f;
+        /// <summary>Steering head angle (deg). Reference data for the spec sheet only: no model reads it; steering feel comes from the Handling fields below.</summary>
         public float rakeDeg = 24f;
+        /// <summary>Front wheel trail (m). Reference data for the spec sheet only, like <see cref="rakeDeg"/>.</summary>
         public float trailM = 0.098f;
 
         // ---- Handling / lean ----
@@ -103,7 +111,7 @@ namespace NoHesi.Core
 
         // ---- Wheelie character ----
         public float wheelieEase = 1.0f;              // 1 = stock litre bike, >1 lifts easier
-        public float balancePointDeg = 42f;           // natural wheelie balance angle (bike only, rider neutral)
+        public float balancePointDeg = 48f;           // natural wheelie balance angle, rider neutral: atan(cgRearFraction · wheelbaseM / cgHeightM). Display and scoring reference; the wheelie physics use the geometry itself
         public float riderWeightShiftM = 0.25f;       // how far the rider can move the CoG back (and forward, unless riderWeightShiftForwardM is set)
         public float riderWeightShiftHeightM = 0.08f; // how much the rider can lower the CoG when tucked
         public float wheelieControlAuthority = 1.0f;  // how quickly the rider can move their weight: full travel takes riderShiftTimeS / this (1 = stock, >1 = quicker corrections)
@@ -117,7 +125,7 @@ namespace NoHesi.Core
         public float ratingBraking = 7f;
         public float ratingHandling = 7f;
         public float ratingWheelie = 7f;
-        public float topSpeedKmh = 299f;
+        public float topSpeedKmh = 293f;              // listed top speed: drag-limited at peakPowerHp · drivelineEfficiency with the tucked dragCdA
 
         public float TotalMassKg => massKg + riderMassKg;
         public float PeakPowerWatts => peakPowerHp * Units.HpToWatts;

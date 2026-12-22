@@ -4,11 +4,28 @@ using UnityEngine;
 
 namespace NoHesi
 {
-    /// <summary>Produces the player's intent each frame. Implemented by LegacyInputSource (keyboard/gamepad) and by test drivers.</summary>
+    /// <summary>
+    /// Produces the player's intent each frame. Implemented by LegacyInputSource (keyboard/gamepad) and by test drivers.
+    /// <para>
+    /// One-shot buttons (ShiftUp, ShiftDown, CameraToggle, WheelieAssistToggle, Pause, Restart, UnitsToggle) are
+    /// latched by the source when pressed and stay set until one <see cref="Read"/> delivers them.
+    /// </para>
+    /// </summary>
     public interface IRiderInputSource
     {
+        /// <summary>
+        /// The latest input without consuming anything: axes, hold buttons and the one-shot buttons that are still
+        /// waiting for a Read. A one-shot can show here for several frames, so callers that act on it detect the
+        /// rising edge themselves (RunDirector for Pause / Restart, HUD and camera when no bike is consuming).
+        /// </summary>
         RiderInput Current { get; }
-        /// <summary>Called once per physics step by the motorcycle controller; returns the input for that step and consumes one-shot buttons.</summary>
+        /// <summary>
+        /// Returns the input and consumes the one-shot buttons, so exactly one Read sees each press. The motorcycle
+        /// controller calls it once per physics step and republishes the result as its LastInput for the systems
+        /// that follow it in the step. While the game is paused no physics step runs, so whoever owns the pause
+        /// (RunDirector, or the PauseMenuController without a director) calls Read from Update instead. Nobody else
+        /// should call it: a second reader would swallow presses meant for the bike.
+        /// </summary>
         RiderInput Read();
     }
 

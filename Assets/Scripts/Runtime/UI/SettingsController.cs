@@ -622,9 +622,13 @@ namespace NoHesi.UI
             ReloadLiveBindings(fresh);
             Commit(fresh);
             DisplaySettingsApplier.ApplyResolution(fresh);
+            // Rebuild the rows from the fresh settings; the highlight stays on the button that was pressed.
+            int keep = group != null ? group.Index : 0;
             var cb = onClose;
             Hide();
             Show(cb);
+            var ui = UiRoot.Current;
+            if (ui != null && ui.Navigation != null && group != null) ui.Navigation.SetIndex(group, keep);
             if (statusLabel != null) statusLabel.text = "Defaults restored";
         }
 

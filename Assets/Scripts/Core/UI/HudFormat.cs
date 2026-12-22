@@ -111,6 +111,50 @@ namespace NoHesi.Core.UI
         /// <summary>Distance text with unit: "12.4 km".</summary>
         public static string FormatDistanceWithUnit(float meters, SpeedUnit unit) => FormatDistance(meters, unit) + " " + Units.DistanceLabel(unit);
 
+        /// <summary>Feet per metre (short distances in MPH mode).</summary>
+        public const float FeetPerMeter = 3.28084f;
+        /// <summary>Kilometre mode: distances below this many metres are written in whole metres.</summary>
+        public const float ShortDistanceMaxM = 1000f;
+        /// <summary>Mile mode: distances below this many miles are written in whole feet.</summary>
+        public const float ShortDistanceMaxMiles = 0.5f;
+
+        /// <summary>
+        /// Distance text for lengths that are usually far below a kilometre (wheelies): whole metres ("95 m") or,
+        /// in MPH mode, whole feet ("312 ft"), rounded to nearest; from 1 km / half a mile up it falls back to the
+        /// odometer form ("1.2 km", "0.6 mi"). The tenths-of-a-kilometre form would read "0.0 km" for a 95 m wheelie.
+        /// </summary>
+        public static string FormatShortDistance(float meters, SpeedUnit unit)
+        {
+            if (float.IsNaN(meters) || float.IsInfinity(meters) || meters < 0f) meters = 0f;
+            bool mph = unit == SpeedUnit.Mph;
+            if (mph ? Units.MetersToMiles(meters) >= ShortDistanceMaxMiles : meters >= ShortDistanceMaxM) return FormatDistanceWithUnit(meters, unit);
+            int whole = (int)MathUtil.Floor((mph ? meters * FeetPerMeter : meters) + 0.5f);
+            var buf = Scratch();
+            int n = WriteInt(buf, 0, whole, false);
+            buf[n++] = ' ';
+            if (mph) { buf[n++] = 'f'; buf[n++] = 't'; } else buf[n++] = 'm';
+            return new string(buf, 0, n);
+        }
+
+        /// <summary>
+        /// "12" or, when the run had a chain of at least two, "12  (best combo 5)": the near-miss row of the run
+        /// summary (design §2.5). <paramref name="bestCombo"/> is the longest near-miss / lane-split chain.
+        /// </summary>
+        public static string FormatCountWithCombo(int count, int bestCombo)
+        {
+            if (count < 0) count = 0;
+            var buf = Scratch();
+            int n = WriteInt(buf, 0, count, false);
+            if (bestCombo >= 2)
+            {
+                const string mid = "  (best combo ";
+                for (int i = 0; i < mid.Length; i++) buf[n++] = mid[i];
+                n = WriteInt(buf, n, bestCombo, false);
+                buf[n++] = ')';
+            }
+            return new string(buf, 0, n);
+        }
+
         /// <summary>Short player-facing cause for the run end ("Looped out", "Rear-ended traffic", "Caught by police").</summary>
         public static string EndReasonTitle(RunEndReason reason, CrashCause cause)
         {

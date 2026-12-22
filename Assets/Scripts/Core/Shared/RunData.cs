@@ -40,6 +40,12 @@ namespace NoHesi.Core
 
         /// <summary>Added for the save's lastRun record (design §12.6): the run seed the road/traffic/weather were rolled from.</summary>
         public int seed;
+
+        /// <summary>
+        /// Appended for the summary's "near misses with best combo" line (design §2.5): the longest chain of near misses
+        /// and lane splits of the run (the ComboTracker's best streak; 0 or 1 = no chain). Filled by Economy.BuildSummary.
+        /// </summary>
+        public int bestCombo;
     }
 
     public struct CrashInfo
@@ -93,36 +99,152 @@ namespace NoHesi.Core
     /// <summary>
     /// Process-wide gameplay events. Static so that pure Core systems (economy, stats)
     /// can subscribe without a scene reference. Runtime raises, anybody listens.
-    /// Always clear subscriptions on scene teardown (see RunEvents.ClearAll).
+    /// <para>
+    /// Lifetime: a subscription lives until its owner removes it. Scene objects subscribe in OnEnable and
+    /// unsubscribe in OnDisable; objects that survive scene changes (the SaveSystem) therefore stay subscribed
+    /// across them. Nothing clears the events when a scene unloads. <see cref="ClearAll"/> is for test tear-down
+    /// and for the start of a play session only.
+    /// </para>
+    /// <para>
+    /// Delivery: every handler is called, in subscription order, even when an earlier one throws, so one broken
+    /// listener cannot keep the run payout, the summary screen or the crash sequence from happening. A thrown
+    /// exception goes to <see cref="HandlerFailed"/> (the Runtime routes it to the Unity console); with no sink
+    /// installed (plain dotnet tests) the first exception is rethrown after all handlers have run. Raising
+    /// allocates nothing; subscribing and unsubscribing copy the handler array.
+    /// </para>
     /// </summary>
     public static class RunEvents
     {
-        public static event Action RunStarted;
-        public static event Action<RunSummary> RunEnded;
-        public static event Action<CrashInfo> Crashed;
-        public static event Action<NearMissInfo> NearMiss;
-        public static event Action<LaneSplitInfo> LaneSplit;
-        public static event Action WheelieStarted;
-        public static event Action<WheelieResult> WheelieEnded;
-        public static event Action<float> PoliceThreatChanged;   // 0..1
-        public static event Action<long> MoneyChanged;           // new wallet balance
-        public static event Action<string> Notification;         // short HUD toast text
+        static Action[] runStarted = Array.Empty<Action>();
+        static Action<RunSummary>[] runEnded = Array.Empty<Action<RunSummary>>();
+        static Action<CrashInfo>[] crashed = Array.Empty<Action<CrashInfo>>();
+        static Action<NearMissInfo>[] nearMiss = Array.Empty<Action<NearMissInfo>>();
+        static Action<LaneSplitInfo>[] laneSplit = Array.Empty<Action<LaneSplitInfo>>();
+        static Action[] wheelieStarted = Array.Empty<Action>();
+        static Action<WheelieResult>[] wheelieEnded = Array.Empty<Action<WheelieResult>>();
+        static Action<float>[] policeThreatChanged = Array.Empty<Action<float>>();
+        static Action<long>[] moneyChanged = Array.Empty<Action<long>>();
+        static Action<string>[] notification = Array.Empty<Action<string>>();
 
-        public static void RaiseRunStarted() => RunStarted?.Invoke();
-        public static void RaiseRunEnded(RunSummary s) => RunEnded?.Invoke(s);
-        public static void RaiseCrashed(CrashInfo c) => Crashed?.Invoke(c);
-        public static void RaiseNearMiss(NearMissInfo n) => NearMiss?.Invoke(n);
-        public static void RaiseLaneSplit(LaneSplitInfo l) => LaneSplit?.Invoke(l);
-        public static void RaiseWheelieStarted() => WheelieStarted?.Invoke();
-        public static void RaiseWheelieEnded(WheelieResult w) => WheelieEnded?.Invoke(w);
-        public static void RaisePoliceThreatChanged(float t) => PoliceThreatChanged?.Invoke(t);
-        public static void RaiseMoneyChanged(long m) => MoneyChanged?.Invoke(m);
-        public static void RaiseNotification(string text) => Notification?.Invoke(text);
+        public static event Action RunStarted { add => Add(ref runStarted, value); remove => Remove(ref runStarted, value); }
+        public static event Action<RunSummary> RunEnded { add => Add(ref runEnded, value); remove => Remove(ref runEnded, value); }
+        public static event Action<CrashInfo> Crashed { add => Add(ref crashed, value); remove => Remove(ref crashed, value); }
+        public static event Action<NearMissInfo> NearMiss { add => Add(ref nearMiss, value); remove => Remove(ref nearMiss, value); }
+        public static event Action<LaneSplitInfo> LaneSplit { add => Add(ref laneSplit, value); remove => Remove(ref laneSplit, value); }
+        public static event Action WheelieStarted { add => Add(ref wheelieStarted, value); remove => Remove(ref wheelieStarted, value); }
+        public static event Action<WheelieResult> WheelieEnded { add => Add(ref wheelieEnded, value); remove => Remove(ref wheelieEnded, value); }
+        /// <summary>Police threat 0..1.</summary>
+        public static event Action<float> PoliceThreatChanged { add => Add(ref policeThreatChanged, value); remove => Remove(ref policeThreatChanged, value); }
+        /// <summary>New wallet balance.</summary>
+        public static event Action<long> MoneyChanged { add => Add(ref moneyChanged, value); remove => Remove(ref moneyChanged, value); }
+        /// <summary>Short HUD toast text.</summary>
+        public static event Action<string> Notification { add => Add(ref notification, value); remove => Remove(ref notification, value); }
 
+        /// <summary>
+        /// Sink for an exception thrown by a handler. The Runtime installs Debug.LogException at the start of a play
+        /// session; null (the default, and what the dotnet tests run with) rethrows the first exception of a raise
+        /// once every handler has been called.
+        /// </summary>
+        public static Action<Exception> HandlerFailed;
+
+        public static void RaiseRunStarted() => Invoke(runStarted);
+        public static void RaiseRunEnded(RunSummary s) => Invoke(runEnded, s);
+        public static void RaiseCrashed(CrashInfo c) => Invoke(crashed, c);
+        public static void RaiseNearMiss(NearMissInfo n) => Invoke(nearMiss, n);
+        public static void RaiseLaneSplit(LaneSplitInfo l) => Invoke(laneSplit, l);
+        public static void RaiseWheelieStarted() => Invoke(wheelieStarted);
+        public static void RaiseWheelieEnded(WheelieResult w) => Invoke(wheelieEnded, w);
+        public static void RaisePoliceThreatChanged(float t) => Invoke(policeThreatChanged, t);
+        public static void RaiseMoneyChanged(long m) => Invoke(moneyChanged, m);
+        public static void RaiseNotification(string text) => Invoke(notification, text);
+
+        /// <summary>Number of handlers currently subscribed across all events (leak checks in tests and diagnostics).</summary>
+        public static int SubscriberCount =>
+            runStarted.Length + runEnded.Length + crashed.Length + nearMiss.Length + laneSplit.Length +
+            wheelieStarted.Length + wheelieEnded.Length + policeThreatChanged.Length + moneyChanged.Length + notification.Length;
+
+        /// <summary>
+        /// Drops every subscription. For test tear-down and the start of a play session; never call it on a scene
+        /// change, because listeners that live across scenes (the SaveSystem's run payout) would go deaf.
+        /// </summary>
         public static void ClearAll()
         {
-            RunStarted = null; RunEnded = null; Crashed = null; NearMiss = null; LaneSplit = null;
-            WheelieStarted = null; WheelieEnded = null; PoliceThreatChanged = null; MoneyChanged = null; Notification = null;
+            runStarted = Array.Empty<Action>();
+            runEnded = Array.Empty<Action<RunSummary>>();
+            crashed = Array.Empty<Action<CrashInfo>>();
+            nearMiss = Array.Empty<Action<NearMissInfo>>();
+            laneSplit = Array.Empty<Action<LaneSplitInfo>>();
+            wheelieStarted = Array.Empty<Action>();
+            wheelieEnded = Array.Empty<Action<WheelieResult>>();
+            policeThreatChanged = Array.Empty<Action<float>>();
+            moneyChanged = Array.Empty<Action<long>>();
+            notification = Array.Empty<Action<string>>();
+        }
+
+        // ------------------------------------------------------------------ handler lists (copy on write)
+
+        // The arrays are never mutated in place: a raise iterates the array it started with, so a handler may
+        // subscribe or unsubscribe (itself or others) while the event is being raised, exactly as with a C# event.
+        static void Add<T>(ref T[] list, T handler) where T : Delegate
+        {
+            if (handler == null) return;
+            var parts = handler.GetInvocationList();
+            var old = list;
+            var grown = new T[old.Length + parts.Length];
+            Array.Copy(old, grown, old.Length);
+            for (int i = 0; i < parts.Length; i++) grown[old.Length + i] = (T)parts[i];
+            list = grown;
+        }
+
+        static void Remove<T>(ref T[] list, T handler) where T : Delegate
+        {
+            if (handler == null) return;
+            var parts = handler.GetInvocationList();
+            // Like Delegate.Remove: each handler takes out its most recent subscription.
+            for (int p = parts.Length - 1; p >= 0; p--)
+            {
+                var old = list;
+                int at = -1;
+                for (int i = old.Length - 1; i >= 0; i--)
+                    if (old[i].Equals(parts[p])) { at = i; break; }
+                if (at < 0) continue;
+                if (old.Length == 1) { list = Array.Empty<T>(); continue; }
+                var shrunk = new T[old.Length - 1];
+                Array.Copy(old, 0, shrunk, 0, at);
+                Array.Copy(old, at + 1, shrunk, at, old.Length - at - 1);
+                list = shrunk;
+            }
+        }
+
+        static void Invoke(Action[] handlers)
+        {
+            Exception first = null;
+            for (int i = 0; i < handlers.Length; i++)
+            {
+                try { handlers[i](); }
+                catch (Exception e) { Report(e, ref first); }
+            }
+            if (first != null) System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(first).Throw();
+        }
+
+        static void Invoke<T>(Action<T>[] handlers, T arg)
+        {
+            Exception first = null;
+            for (int i = 0; i < handlers.Length; i++)
+            {
+                try { handlers[i](arg); }
+                catch (Exception e) { Report(e, ref first); }
+            }
+            if (first != null) System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(first).Throw();
+        }
+
+        static void Report(Exception e, ref Exception first)
+        {
+            var sink = HandlerFailed;
+            if (sink == null) { if (first == null) first = e; return; }
+            // A sink that throws must not break delivery either; its own failure is the one that surfaces.
+            try { sink(e); }
+            catch (Exception sinkFailure) { if (first == null) first = sinkFailure; }
         }
     }
 }

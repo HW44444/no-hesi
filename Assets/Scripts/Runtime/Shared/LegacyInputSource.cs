@@ -4,23 +4,29 @@ using UnityEngine;
 namespace NoHesi
 {
     /// <summary>
-    /// Reads keyboard and gamepad through the legacy Input Manager and shapes it into a RiderInput.
-    /// Keyboard axes are smoothed with separate rise/fall times so digital keys feel like analog
-    /// controls; gamepad axes pass through a deadzone and a response curve.
-    /// Update() samples buttons (so no presses are missed between physics steps); Read() is called
-    /// from FixedUpdate by the motorcycle controller and consumes the one-shot buttons.
+    /// Reads keyboard and gamepad through the legacy Input Manager and shapes it into a RiderInput (design §3.2).
+    /// The shaping itself is Core's <see cref="InputShaper"/>: keys ramp with separate rise and fall times so a
+    /// digital key behaves like an analogue control, gamepad axes pass through a dead zone and a response curve
+    /// with no smoothing, and neither source inherits the other's state.
+    /// <para>
+    /// Update() samples the devices every rendered frame, on unscaled time, so the ramps and the buttons keep
+    /// working while the game is paused. One-shot buttons are latched there: a press is never lost between
+    /// physics steps and never delivered twice. <see cref="Read"/> returns the latched buttons and clears them;
+    /// <see cref="Current"/> only looks (see <see cref="IRiderInputSource"/> for who may call which).
+    /// </para>
     /// </summary>
     [DefaultExecutionOrder(-300)]
     public sealed class LegacyInputSource : MonoBehaviour, IRiderInputSource
     {
-        public InputBindings bindings;
-        [Tooltip("Multiplier from settings.")] public float steerSensitivity = 1f;
-        public bool invertRiderWeight = false;
-        public bool inputEnabled = true;
+        [Tooltip("Bindings asset. None = the code defaults (InputBindings.CreateDefault). The component works on a private copy, so the asset is never modified.")] public InputBindings bindings;
+        [Tooltip("Steering sensitivity multiplier from the settings (GameSettingsData.steerSensitivity).")] public float steerSensitivity = 1f;
+        [Tooltip("Swap the rider-weight direction (GameSettingsData.invertRiderWeight).")] public bool invertRiderWeight = false;
+        [Tooltip("Off = every control reads released and pending one-shot presses are dropped.")] public bool inputEnabled = true;
         [Tooltip("Apply the rebinds stored in the save (GameSettingsData.bindings / gamepadBindings) on top of the bindings asset in Awake. The asset itself is never modified: this component works on a private copy.")] public bool applySavedBindings = true;
+        [Tooltip("Longest frame time (s) the keyboard ramps are advanced by. A hitch or a scene load would otherwise turn a key that was merely held into an instant full input.")] [Range(0.02f, 0.5f)] public float maxFrameStepS = 0.1f;
 
+        readonly InputShaper shaper = new InputShaper();
         RiderInput current;
-        float steer, throttle, frontBrake, rearBrake, riderWeight;
         bool shiftUpLatch, shiftDownLatch, cameraLatch, assistLatch, pauseLatch, restartLatch, unitsLatch;
         // Previous pressed state of the gamepad axes that act as buttons (edge detection).
         bool axShiftUp, axShiftDown, axCamera, axAssist, axPause, axRestart, axUnits;
@@ -60,48 +66,50 @@ namespace NoHesi
             bindings.ApplyOverrides(settings);
         }
 
+        void OnDisable()
+        {
+            // A disabled source must not keep reporting the last frame's throttle, nor replay an old press later.
+            ReleaseAll();
+        }
+
         void OnDestroy()
         {
             if (ReferenceEquals(GameServices.Get<IRiderInputSource>(), this)) GameServices.Unregister<IRiderInputSource>();
             if (workingCopy != null) Destroy(workingCopy);
         }
 
+        void ReleaseAll()
+        {
+            shaper.Reset();
+            shiftUpLatch = shiftDownLatch = cameraLatch = assistLatch = pauseLatch = restartLatch = unitsLatch = false;
+            axesPrimed = false;
+            current = RiderInput.None;
+        }
+
         void Update()
         {
-            if (!inputEnabled) { current = RiderInput.None; return; }
+            if (!inputEnabled) { ReleaseAll(); return; }
             var b = bindings;
-            float dt = Time.unscaledDeltaTime;
-
-            // ---- Steering ----
-            float keySteer = 0f;
-            if (Input.GetKey(b.steerLeft) || Input.GetKey(b.steerLeftAlt)) keySteer -= 1f;
-            if (Input.GetKey(b.steerRight) || Input.GetKey(b.steerRightAlt)) keySteer += 1f;
-            float joySteer = Shape(SafeAxis(b.joySteerAxis), b.gamepadDeadzone, b.steerCurvePower);
-            if (Mathf.Abs(joySteer) > 0.001f) steer = joySteer;
-            else
-            {
-                float rate = Mathf.Abs(keySteer) > 0.5f ? 1f / Mathf.Max(0.01f, b.keyboardSteerRiseS) : 1f / Mathf.Max(0.01f, b.keyboardSteerFallS);
-                steer = Mathf.MoveTowards(steer, keySteer, rate * dt);
-            }
-
-            // ---- Throttle / brakes ----
-            float joyThrottle = Mathf.Clamp01(Deadzone(SafeAxis(b.joyThrottleAxis), b.gamepadDeadzone));
-            float joyBrake = Mathf.Clamp01(Deadzone(SafeAxis(b.joyBrakeAxis), b.gamepadDeadzone));
-            bool keyThrottle = Input.GetKey(b.throttle) || Input.GetKey(b.throttleAlt);
-            bool keyFront = Input.GetKey(b.frontBrake) || Input.GetKey(b.frontBrakeAlt);
+            if (b == null) { ReloadBindings(null); b = bindings; }
+            float dt = Mathf.Min(Time.unscaledDeltaTime, maxFrameStepS);
             float th = b.axisButtonThreshold;
-            bool keyRear = Input.GetKey(b.rearBrake) || Input.GetKey(b.rearBrakeAlt) || Input.GetKey(b.joyRearBrake) || AxisHeld(b.joyRearBrakeAxis, th);
-            throttle = joyThrottle > 0.001f ? joyThrottle : Mathf.MoveTowards(throttle, keyThrottle ? 1f : 0f, dt / Mathf.Max(0.01f, keyThrottle ? b.keyboardThrottleRiseS : b.keyboardThrottleRiseS * 0.5f));
-            frontBrake = joyBrake > 0.001f ? joyBrake : Mathf.MoveTowards(frontBrake, keyFront ? 1f : 0f, dt / Mathf.Max(0.01f, b.keyboardBrakeRiseS));
-            rearBrake = Mathf.MoveTowards(rearBrake, keyRear ? 1f : 0f, dt / Mathf.Max(0.01f, b.keyboardBrakeRiseS));
 
-            // ---- Rider weight ----
-            float keyWeight = 0f;
-            if (Input.GetKey(b.riderForward)) keyWeight += 1f;
-            if (Input.GetKey(b.riderBack)) keyWeight -= 1f;
-            float joyWeight = Deadzone(SafeAxis(b.joyRiderWeightAxis), b.gamepadDeadzone);
-            if (Mathf.Abs(joyWeight) > 0.001f) riderWeight = joyWeight;
-            else riderWeight = Mathf.MoveTowards(riderWeight, keyWeight, dt / Mathf.Max(0.01f, b.keyboardWeightRiseS));
+            // ---- Analogue controls: raw device state in, shaped axes out (Core InputShaper) ----
+            var raw = new RawControls
+            {
+                KeySteer = (Held(b.steerRight) || Held(b.steerRightAlt) ? 1f : 0f) - (Held(b.steerLeft) || Held(b.steerLeftAlt) ? 1f : 0f),
+                KeyThrottle = Held(b.throttle) || Held(b.throttleAlt),
+                KeyFrontBrake = Held(b.frontBrake) || Held(b.frontBrakeAlt),
+                KeyRearBrake = Held(b.rearBrake) || Held(b.rearBrakeAlt) || Held(b.joyRearBrake),
+                KeyWeight = (Held(b.riderForward) ? 1f : 0f) - (Held(b.riderBack) ? 1f : 0f),
+                PadSteer = SafeAxis(b.joySteerAxis),
+                PadThrottle = SafeAxis(b.joyThrottleAxis),
+                PadFrontBrake = SafeAxis(b.joyBrakeAxis),
+                PadRearBrake = SafeAxis(b.joyRearBrakeAxis),
+                PadWeight = SafeAxis(b.joyRiderWeightAxis),
+            };
+            var feel = b.Feel;
+            shaper.Step(in raw, in feel, dt);
 
             // ---- Buttons (latched until Read) ----
             // Axis-as-button edges are evaluated every frame (never short-circuited) so their held state stays current.
@@ -116,23 +124,23 @@ namespace NoHesi
                 axesPrimed = true;
                 padShiftUp = padShiftDown = padCamera = padAssist = padPause = padRestart = padUnits = false;
             }
-            if (padShiftUp || Input.GetKeyDown(b.shiftUp) || Input.GetKeyDown(b.joyShiftUp)) shiftUpLatch = true;
-            if (padShiftDown || Input.GetKeyDown(b.shiftDown) || Input.GetKeyDown(b.joyShiftDown)) shiftDownLatch = true;
-            if (padCamera || Input.GetKeyDown(b.cameraToggle) || Input.GetKeyDown(b.joyCameraToggle)) cameraLatch = true;
-            if (padAssist || Input.GetKeyDown(b.wheelieAssistToggle) || Input.GetKeyDown(b.joyWheelieAssistToggle)) assistLatch = true;
-            if (padPause || Input.GetKeyDown(b.pause) || Input.GetKeyDown(b.joyPause)) pauseLatch = true;
-            if (padRestart || Input.GetKeyDown(b.restart) || Input.GetKeyDown(b.joyRestart)) restartLatch = true;
-            if (padUnits || Input.GetKeyDown(b.unitsToggle) || Input.GetKeyDown(b.joyUnitsToggle)) unitsLatch = true;
+            if (padShiftUp || Pressed(b.shiftUp) || Pressed(b.joyShiftUp)) shiftUpLatch = true;
+            if (padShiftDown || Pressed(b.shiftDown) || Pressed(b.joyShiftDown)) shiftDownLatch = true;
+            if (padCamera || Pressed(b.cameraToggle) || Pressed(b.joyCameraToggle)) cameraLatch = true;
+            if (padAssist || Pressed(b.wheelieAssistToggle) || Pressed(b.joyWheelieAssistToggle)) assistLatch = true;
+            if (padPause || Pressed(b.pause) || Pressed(b.joyPause)) pauseLatch = true;
+            if (padRestart || Pressed(b.restart) || Pressed(b.joyRestart)) restartLatch = true;
+            if (padUnits || Pressed(b.unitsToggle) || Pressed(b.joyUnitsToggle)) unitsLatch = true;
 
             current = new RiderInput
             {
-                Steer = Mathf.Clamp(steer * steerSensitivity, -1f, 1f),
-                Throttle = throttle,
-                FrontBrake = frontBrake,
-                RearBrake = rearBrake,
-                RiderWeight = invertRiderWeight ? -riderWeight : riderWeight,
-                Clutch = Input.GetKey(b.clutch) ? 1f : 0f,
-                LookBack = Input.GetKey(b.lookBack) || Input.GetKey(b.joyLookBack) || AxisHeld(b.joyLookBackAxis, th),
+                Steer = shaper.Steer * steerSensitivity,
+                Throttle = shaper.Throttle,
+                FrontBrake = shaper.FrontBrake,
+                RearBrake = shaper.RearBrake,
+                RiderWeight = invertRiderWeight ? -shaper.RiderWeight : shaper.RiderWeight,
+                Clutch = Held(b.clutch) ? 1f : 0f,
+                LookBack = Held(b.lookBack) || Held(b.joyLookBack) || AxisHeld(b.joyLookBackAxis, th),
                 ShiftUp = shiftUpLatch, ShiftDown = shiftDownLatch, CameraToggle = cameraLatch,
                 WheelieAssistToggle = assistLatch, Pause = pauseLatch, Restart = restartLatch, UnitsToggle = unitsLatch
             }.Clamped();
@@ -147,6 +155,10 @@ namespace NoHesi
             current.ShiftUp = current.ShiftDown = current.CameraToggle = current.WheelieAssistToggle = current.Pause = current.Restart = current.UnitsToggle = false;
             return r;
         }
+
+        // An unbound control is KeyCode.None; the Input Manager is not asked about it.
+        static bool Held(KeyCode key) => key != KeyCode.None && Input.GetKey(key);
+        static bool Pressed(KeyCode key) => key != KeyCode.None && Input.GetKeyDown(key);
 
         // Signed name -> plain InputManager name, and names the Input Manager does not define (GetAxisRaw throws
         // for those): both cached so polling axes every frame neither allocates nor throws repeatedly.
@@ -186,12 +198,12 @@ namespace NoHesi
             wasHeld = held;
             return down;
         }
-
-        static float Deadzone(float v, float dz) => Mathf.Abs(v) < dz ? 0f : Mathf.Sign(v) * (Mathf.Abs(v) - dz) / (1f - dz);
-        static float Shape(float v, float dz, float power) { v = Deadzone(v, dz); return Mathf.Sign(v) * Mathf.Pow(Mathf.Abs(v), power); }
     }
 
-    /// <summary>Scripted input for tests and demos: set Next and the controller reads it.</summary>
+    /// <summary>
+    /// Scripted input for tests and demos: set Next and the controller reads it. The axes and the hold buttons stay
+    /// as set; the one-shot buttons are delivered by one Read and then cleared, like the real source's latches.
+    /// </summary>
     public sealed class ScriptedInputSource : IRiderInputSource
     {
         public RiderInput Next;

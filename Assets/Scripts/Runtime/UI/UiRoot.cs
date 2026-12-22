@@ -13,7 +13,9 @@ namespace NoHesi.UI
     /// and exposes the root plus named full-screen layers (HUD below menus below toasts). Also attaches the
     /// <see cref="UiNavigation"/> keyboard/gamepad focus helper and, when the uGUI package is present, a
     /// legacy EventSystem + StandaloneInputModule (resolved by reflection so the Runtime assembly never depends
-    /// on it; UI Toolkit's own runtime event system takes over when it is absent).
+    /// on it; UI Toolkit's own runtime event system takes over when it is absent). Either event system only
+    /// delivers the pointer: its keyboard / gamepad navigation events are swallowed by UiNavigation while a menu
+    /// is open.
     /// Works with no inspector wiring: <see cref="EnsureExists"/> finds or creates one.
     /// </summary>
     [DefaultExecutionOrder(-350)]
@@ -274,8 +276,9 @@ namespace NoHesi.UI
         }
 
         /// <summary>
-        /// Button with explicit colours, hover and focus ring. The click action is also stored in userData so
-        /// <see cref="UiNavigation"/> can trigger it from a gamepad without going through the panel's focus.
+        /// Button with explicit colours, hover and focus ring. The click action is also stored in userData:
+        /// <see cref="UiNavigation"/> invokes it for keyboard / gamepad Submit (the panel's own
+        /// NavigationSubmitEvent is swallowed while a focus group is active, so a press acts exactly once).
         /// </summary>
         public static Button MakeButton(string text, Action onClick, float fontSize = 26f, float minWidth = 220f)
         {
@@ -294,8 +297,7 @@ namespace NoHesi.UI
             ApplyFont(b);
             b.RegisterCallback<MouseEnterEvent>(_ => { if (b.enabledSelf) b.style.backgroundColor = ButtonBgHover; });
             b.RegisterCallback<MouseLeaveEvent>(_ => { if (b.enabledSelf) b.style.backgroundColor = ButtonBg; });
-            b.RegisterCallback<FocusInEvent>(_ => SetBorderColor(b, Cyan));
-            b.RegisterCallback<FocusOutEvent>(_ => SetBorderColor(b, Transparent));
+            RegisterFocusRing(b);
             return b;
         }
 
@@ -307,7 +309,44 @@ namespace NoHesi.UI
             b.style.color = enabled ? Text : TextDim;
         }
 
-        public static void SetHighlight(VisualElement e, bool on) => SetBorderColor(e, on ? Cyan : Transparent);
+        // The 2 px border of a control is one ring with three sources: keyboard / gamepad highlight and panel focus
+        // (cyan), and a persistent marker such as the active tab (magenta). Each source is kept as a class on the
+        // element so that one of them ending (focus moving on) never wipes another (the marker).
+        const string HighlightClass = "nohesi-nav-highlight";
+        const string FocusedClass = "nohesi-focused";
+        const string MarkedClass = "nohesi-marked";
+
+        /// <summary>Keyboard / gamepad highlight of <see cref="UiNavigation"/> (cyan ring).</summary>
+        public static void SetHighlight(VisualElement e, bool on)
+        {
+            if (e == null) return;
+            e.EnableInClassList(HighlightClass, on);
+            RefreshRing(e);
+        }
+
+        /// <summary>Persistent marker ring (magenta): the active tab, the bike a detail panel shows. Survives focus changes.</summary>
+        public static void SetMarked(VisualElement e, bool on)
+        {
+            if (e == null) return;
+            e.EnableInClassList(MarkedClass, on);
+            RefreshRing(e);
+        }
+
+        public static bool IsMarked(VisualElement e) => e != null && e.ClassListContains(MarkedClass);
+        public static bool IsHighlighted(VisualElement e) => e != null && e.ClassListContains(HighlightClass);
+
+        static void RegisterFocusRing(VisualElement e)
+        {
+            e.RegisterCallback<FocusInEvent>(_ => { e.EnableInClassList(FocusedClass, true); RefreshRing(e); });
+            e.RegisterCallback<FocusOutEvent>(_ => { e.EnableInClassList(FocusedClass, false); RefreshRing(e); });
+        }
+
+        static void RefreshRing(VisualElement e)
+        {
+            Color c = e.ClassListContains(HighlightClass) || e.ClassListContains(FocusedClass) ? Cyan
+                : (e.ClassListContains(MarkedClass) ? Magenta : Transparent);
+            SetBorderColor(e, c);
+        }
 
         public static Toggle MakeToggle(string label, bool value, Action<bool> onChange, float fontSize = 24f)
         {
@@ -506,8 +545,7 @@ namespace NoHesi.UI
             SetBorder(f, 2f, Transparent);
             SetRadius(f, 4f);
             ApplyFont(f);
-            f.RegisterCallback<FocusInEvent>(_ => SetBorderColor(f, Cyan));
-            f.RegisterCallback<FocusOutEvent>(_ => SetBorderColor(f, Transparent));
+            RegisterFocusRing(f);
         }
 
         /// <summary>Horizontal bar: track with a fill child whose width is a percentage.</summary>

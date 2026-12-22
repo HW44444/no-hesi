@@ -57,8 +57,10 @@ namespace NoHesi.UI
             var bests = Column(columns, "PERSONAL BESTS");
             Row(bests, "Best distance", HudFormat.FormatDistanceWithUnit(stats.bestDistanceM, units), UiStyle.Amber);
             Row(bests, "Top speed", HudFormat.FormatSpeedWithUnit(stats.topSpeedMs, units), UiStyle.Amber);
-            Row(bests, "Longest wheelie", Mathf.RoundToInt(stats.bestWheelieM) + " m", UiStyle.Amber);
+            Row(bests, "Longest wheelie", HudFormat.FormatShortDistance(stats.bestWheelieM, units), UiStyle.Amber);
             Row(bests, "Longest wheelie time", HudFormat.FormatDuration(stats.bestWheelieS), UiStyle.Amber);
+            Row(bests, "Best combo", stats.bestNearMissCombo >= 2 ? stats.bestNearMissCombo.ToString() : "-", UiStyle.Amber);
+            Row(bests, "Best payout", HudFormat.FormatMoney(stats.bestMoney), UiStyle.Amber);
 
             var life = Column(columns, "LIFETIME");
             Row(life, "Runs", stats.runs.ToString(), UiStyle.Text);

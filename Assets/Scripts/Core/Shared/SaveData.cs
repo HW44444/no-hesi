@@ -3,7 +3,7 @@ using System.Collections.Generic;
 
 namespace NoHesi.Core
 {
-    /// <summary>Per-bike upgrade levels (0 = stock). Serialised as parallel lists for JsonUtility compatibility.</summary>
+    /// <summary>Per-bike upgrade levels (0 = stock), one row per bike in SaveData.upgrades. Plain int fields, one per UpgradeCategory, so JsonUtility and the SaveSerializer can both carry it.</summary>
     [Serializable]
     public sealed class BikeUpgradeState
     {
@@ -61,6 +61,10 @@ namespace NoHesi.Core
         public int totalLoopOuts;
         public int totalCrashes;
         public long totalEarned;
+        /// <summary>Appended (design §12.6 "bestMoney"): the largest payout of a single run. Updated by Economy.ApplyRunToSave.</summary>
+        public long bestMoney;
+        /// <summary>Appended (design §12.6 "bestNearMissCombo"): the longest near-miss / lane-split chain of any run (RunSummary.bestCombo).</summary>
+        public int bestNearMissCombo;
     }
 
     /// <summary>The most recent finished run (design §12.6 "lastRun"); cause is "" until a run has ended.</summary>

@@ -116,5 +116,27 @@ namespace NoHesi.Core.UI
             for (int i = 0; i < slots.Length; i++) slots[i].Active = false;
             head = 0; count = 0;
         }
+
+        /// <summary>
+        /// Index of the first toast to draw when only the newest <paramref name="maxVisible"/> fit on screen
+        /// (the older ones keep ageing in the queue and are simply not drawn).
+        /// </summary>
+        public int FirstVisible(int maxVisible)
+        {
+            if (maxVisible < 1) maxVisible = 1;
+            return count > maxVisible ? count - maxVisible : 0;
+        }
+
+        /// <summary>
+        /// Remaining travel 1 → 0 of a popup that flies in over <paramref name="flyS"/> seconds (cubic ease-out:
+        /// fast at first, settling into place). Multiply by the start offset to get the current offset.
+        /// </summary>
+        public static float FlyOffset01(float age, float flyS)
+        {
+            if (flyS <= 0f || age >= flyS) return 0f;
+            if (age <= 0f || float.IsNaN(age)) return 1f;
+            float t = 1f - age / flyS;
+            return t * t * t;
+        }
     }
 }

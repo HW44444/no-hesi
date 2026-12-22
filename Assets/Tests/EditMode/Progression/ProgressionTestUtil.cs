@@ -120,6 +120,8 @@ namespace NoHesi.Tests.Progression
                 totalLoopOuts = 12,
                 totalCrashes = 29,
                 totalEarned = 987654321L,
+                bestMoney = 9120L,
+                bestNearMissCombo = 9,
             };
             return d;
         }

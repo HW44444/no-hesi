@@ -49,12 +49,23 @@ namespace NoHesi.Core
             return current + Sign(target - current) * maxDelta;
         }
 
-        /// <summary>Exponential decay towards target that is frame-rate independent.</summary>
-        public static float Damp(float current, float target, float lambda, float dt) => Lerp(current, target, 1f - Exp(-lambda * dt));
+        /// <summary>
+        /// Exponential decay towards target that is frame-rate independent. A step of no duration (dt &lt;= 0, a paused
+        /// frame) or a rate of zero or less leaves the value where it is, also for an infinite rate (0 · ∞ is NaN).
+        /// </summary>
+        public static float Damp(float current, float target, float lambda, float dt)
+        {
+            if (!(dt > 0f) || !(lambda > 0f)) return current;
+            return Lerp(current, target, 1f - Exp(-lambda * dt));
+        }
 
-        /// <summary>Critically damped spring; equivalent to UnityEngine.Mathf.SmoothDamp.</summary>
+        /// <summary>
+        /// Critically damped spring; equivalent to UnityEngine.Mathf.SmoothDamp. A step of no duration (dt &lt;= 0, which is
+        /// what Time.deltaTime is while the game is paused) changes neither the value nor the velocity.
+        /// </summary>
         public static float SmoothDamp(float current, float target, ref float velocity, float smoothTime, float dt, float maxSpeed = float.PositiveInfinity)
         {
+            if (!(dt > 0f)) return current;
             smoothTime = Max(0.0001f, smoothTime);
             float omega = 2f / smoothTime;
             float x = omega * dt;

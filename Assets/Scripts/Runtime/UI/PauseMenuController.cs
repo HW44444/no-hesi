@@ -49,8 +49,10 @@ namespace NoHesi.UI
 
         void OnDisable()
         {
+            if (shown) HideMenu();      // hands the pause toggle back to the director
+            // Forget the director so OnEnable / Update subscribe again: Resolve only subscribes when it finds one anew.
             if (director != null) director.PauseChanged -= OnPauseChanged;
-            if (shown) HideMenu();
+            director = null;
         }
 
         void Resolve()

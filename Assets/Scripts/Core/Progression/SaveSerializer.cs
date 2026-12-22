@@ -139,6 +139,8 @@ namespace NoHesi.Core
             o.Set("totalLoopOuts", p.totalLoopOuts);
             o.Set("totalCrashes", p.totalCrashes);
             o.Set("totalEarned", p.totalEarned);
+            o.Set("bestMoney", p.bestMoney);
+            o.Set("bestNearMissCombo", p.bestNearMissCombo);
             return o;
         }
 
@@ -332,6 +334,8 @@ namespace NoHesi.Core
             p.totalLoopOuts = o.GetInt("totalLoopOuts", p.totalLoopOuts);
             p.totalCrashes = o.GetInt("totalCrashes", p.totalCrashes);
             p.totalEarned = o.GetLong("totalEarned", p.totalEarned);
+            p.bestMoney = o.GetLong("bestMoney", p.bestMoney);
+            p.bestNearMissCombo = o.GetInt("bestNearMissCombo", p.bestNearMissCombo);
             return p;
         }
 

@@ -14,7 +14,8 @@ namespace NoHesi.UI
     /// the focused bike's nine stat bars (power, torque, weight, acceleration, top speed, braking, handling, lean
     /// response, wheelie) with their measured values, its fitted upgrades and the equipped gear, Select, and the
     /// camera-mode and assist toggles for the next run. Driven by <see cref="ShopService"/> (ownership, selection)
-    /// and the saved <see cref="GameSettingsData"/>; opened as an overlay from the main menu.
+    /// and the saved <see cref="GameSettingsData"/>; opened as an overlay from the main menu. The chip of the bike
+    /// on show keeps a magenta marker ring, whatever has the keyboard / gamepad highlight.
     /// </summary>
     [DefaultExecutionOrder(410)]
     public sealed class GarageController : MonoBehaviour
@@ -172,14 +173,30 @@ namespace NoHesi.UI
 
         // ------------------------------------------------------------------ build
 
+        /// <summary>
+        /// Rebuilds the screen for the focused bike. The focus group is kept and the highlight returns to the index
+        /// it had (the carousel keeps its item count while stepping), so pressing ► twice steps twice instead of
+        /// landing back on ◄; a disabled control at that index hands the highlight to the next usable one.
+        /// </summary>
         void Rebuild()
         {
             if (body == null) return;
             service.Refresh();
-            body.Clear();
-            PopGroup();
             var ui = UiRoot.Current;
-            if (ui != null && ui.Navigation != null) group = ui.Navigation.Push("garage", Close);
+            var nav = ui != null ? ui.Navigation : null;
+            int keep = group != null ? group.Index : 0;
+            body.Clear();
+            if (nav != null)
+            {
+                if (group == null) group = nav.Push("garage", Close);
+                else nav.ClearItems(group);
+            }
+            BuildBody();
+            if (nav != null && group != null) nav.SetIndex(group, keep);
+        }
+
+        void BuildBody()
+        {
             walletLabel.text = HudFormat.FormatMoney(service.Money);
 
             owned.Clear();
@@ -219,7 +236,7 @@ namespace NoHesi.UI
                 if (!row.Owned) continue;
                 string id = row.Id;
                 var chip = UiStyle.MakeButton(row.Name + (row.Selected ? "  ●" : ""), () => Focus(id), fontSize * 0.9f, 190f);
-                if (row.Id == focusedId) UiStyle.SetBorderColor(chip, UiStyle.Magenta);
+                UiStyle.SetMarked(chip, row.Id == focusedId);
                 chip.style.color = row.Selected ? UiStyle.Cyan : UiStyle.Text;
                 chips.Add(chip); Nav(chip);
             }

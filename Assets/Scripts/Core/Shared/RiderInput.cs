@@ -31,16 +31,22 @@ namespace NoHesi.Core
 
         public static RiderInput None => default;
 
+        /// <summary>
+        /// Copy with every axis inside its range. A NaN axis (a broken device or a corrupt sensitivity) becomes 0:
+        /// one NaN that reached the rigidbody would never leave it again.
+        /// </summary>
         public RiderInput Clamped()
         {
             var r = this;
-            r.Steer = MathUtil.Clamp(Steer, -1f, 1f);
-            r.Throttle = MathUtil.Clamp01(Throttle);
-            r.FrontBrake = MathUtil.Clamp01(FrontBrake);
-            r.RearBrake = MathUtil.Clamp01(RearBrake);
-            r.RiderWeight = MathUtil.Clamp(RiderWeight, -1f, 1f);
-            r.Clutch = MathUtil.Clamp01(Clutch);
+            r.Steer = Finite(MathUtil.Clamp(Steer, -1f, 1f));
+            r.Throttle = Finite(MathUtil.Clamp01(Throttle));
+            r.FrontBrake = Finite(MathUtil.Clamp01(FrontBrake));
+            r.RearBrake = Finite(MathUtil.Clamp01(RearBrake));
+            r.RiderWeight = Finite(MathUtil.Clamp(RiderWeight, -1f, 1f));
+            r.Clutch = Finite(MathUtil.Clamp01(Clutch));
             return r;
         }
+
+        static float Finite(float v) => float.IsNaN(v) ? 0f : v;
     }
 }

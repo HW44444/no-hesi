@@ -107,6 +107,38 @@ namespace NoHesi.Core
             }
         }
 
+        /// <summary>
+        /// Keeps one key on one action after saved rebinds were laid over the defaults. The arrays are parallel, one
+        /// entry per keyboard action: <paramref name="bound"/> is the key code each action has now,
+        /// <paramref name="defaults"/> what it had before the save was applied, and <paramref name="overridden"/>
+        /// marks the actions the save lists. An action the save does not list whose key is now also held by a listed
+        /// action moves to that action's default key when no action uses it (the swap the capture screen makes), and
+        /// to <paramref name="none"/> (unbound) otherwise. Keys the save assigns explicitly are never touched, also
+        /// when two listed actions share one. Returns true when <paramref name="bound"/> changed.
+        /// </summary>
+        public static bool ResolveKeyConflicts(int[] bound, int[] defaults, bool[] overridden, int none)
+        {
+            if (bound == null || defaults == null || overridden == null) return false;
+            int n = bound.Length;
+            if (defaults.Length < n || overridden.Length < n) return false;
+            bool changed = false;
+            for (int i = 0; i < n; i++)
+            {
+                if (overridden[i] || bound[i] == none) continue;
+                int taker = -1;
+                for (int j = 0; j < n; j++)
+                    if (j != i && overridden[j] && bound[j] == bound[i]) { taker = j; break; }
+                if (taker < 0) continue;
+                int candidate = defaults[taker];
+                bool free = candidate != none;
+                for (int k = 0; free && k < n; k++)
+                    if (bound[k] == candidate) free = false;
+                bound[i] = free ? candidate : none;
+                changed = true;
+            }
+            return changed;
+        }
+
         static bool StartsWithIgnoreCase(string s, string prefix)
         {
             if (s.Length < prefix.Length) return false;

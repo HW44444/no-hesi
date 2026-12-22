@@ -103,11 +103,22 @@ namespace NoHesi.Core.UI
             return 1f - MathUtil.Clamp01(meters / farM);
         }
 
-        /// <summary>True when an event is worth showing (ignores far-away lane gains and anything past the lookahead).</summary>
+        /// <summary>True when an event of a known kind lies within the lookahead (and not behind the player).</summary>
         public static bool IsRelevant(string kind, float distanceM, float lookaheadM)
         {
             if (string.IsNullOrEmpty(kind) || distanceM > lookaheadM || distanceM < -1f) return false;
             return ArrowFor(kind) != UpcomingArrow.None;
+        }
+
+        /// <summary>
+        /// True when an event is still ahead: relevant and further than <paramref name="minAheadM"/>. The road
+        /// reports the curve / tunnel / bridge / taper the player is already inside at 0 m for its whole length;
+        /// those are no longer "upcoming" and are left out of the strip and off the minimap.
+        /// </summary>
+        public static bool IsUpcoming(string kind, float distanceM, float lookaheadM, float minAheadM)
+        {
+            if (float.IsNaN(distanceM) || distanceM <= minAheadM) return false;
+            return IsRelevant(kind, distanceM, lookaheadM);
         }
     }
 }

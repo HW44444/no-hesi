@@ -21,9 +21,14 @@ namespace NoHesi
 
         protected abstract void Build();
 
+        /// <summary>
+        /// Scene teardown hook for subclasses. The base deliberately leaves <see cref="NoHesi.Core.RunEvents"/> and
+        /// <see cref="GameServices"/> alone: scene objects unsubscribe in OnDisable and unregister in OnDestroy
+        /// themselves, and the objects that outlive the scene (the SaveSystem and its run payout handler) must stay
+        /// subscribed and registered.
+        /// </summary>
         protected virtual void OnDestroy()
         {
-            NoHesi.Core.RunEvents.ClearAll();
         }
 
         protected static GameObject Child(string name, Transform parent = null)

@@ -14,15 +14,21 @@ namespace NoHesi
         public const int Environment = 10;
         public const int Minimap = 11;
 
+        /// <summary>Layer mask of the given layers. Allocates the params array: build masks once and keep them, never per frame.</summary>
         public static int Mask(params int[] layers)
         {
             int m = 0;
-            foreach (var l in layers) m |= 1 << l;
+            for (int i = 0; i < layers.Length; i++) m |= 1 << layers[i];
             return m;
         }
 
+        // Ready-made query masks (raycasts, overlap tests). The layer collision matrix in
+        // ProjectSettings/DynamicsManager.asset leaves every pair colliding, so these only filter queries.
+        /// <summary>Everything a wheel or a ground probe can stand on.</summary>
         public static readonly int GroundMask = Mask(Default, Road, Environment);
+        /// <summary>Other road users.</summary>
         public static readonly int VehicleMask = Mask(Traffic, Police);
+        /// <summary>Everything the bike and the rider can hit (all but the bike, the rider and the minimap layer).</summary>
         public static readonly int CollidableMask = Mask(Default, Road, Traffic, Police, Environment);
     }
 

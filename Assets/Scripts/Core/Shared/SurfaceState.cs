@@ -8,7 +8,7 @@ namespace NoHesi.Core
         public SurfaceType Type;
         public float Wetness;        // 0 dry .. 1 standing water
         public float GripMultiplier; // combined multiplier applied to tyre peak grip
-        public float Roughness;      // 0 smooth .. 1 very bumpy (drives suspension noise)
+        public float Roughness;      // 0 smooth .. 1 very bumpy. Descriptive only: the surface classifier fills it, no physics or audio model reads it yet
 
         public static SurfaceState DryAsphalt => new SurfaceState { Type = SurfaceType.Asphalt, Wetness = 0f, GripMultiplier = 1f, Roughness = 0.1f };
 
