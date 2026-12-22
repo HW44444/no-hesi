@@ -9,7 +9,10 @@ namespace NoHesi.Tests.Police
         const float Dt = 0.01f;
         static readonly float VMin = Units.KmhToMs(120f);
 
-        static ThreatModel Exact() => new ThreatModel(new ThreatSettings { TimePressureMax = 0f });
+        /// <summary>The shipped meter: the pure rise / fall of design §10.3.</summary>
+        static ThreatModel Exact() => new ThreatModel();
+        /// <summary>With both optional extensions on.</summary>
+        static ThreatModel Extended(float proximityWeight = 0.8f, float timePressureMax = 0f) => new ThreatModel(new ThreatSettings { ProximityWeight = proximityWeight, TimePressureMax = timePressureMax });
 
         [Test]
         public void Scenario13_ReachesOneInEightSeconds_At40KmhBelow()
@@ -23,9 +26,9 @@ namespace NoHesi.Tests.Police
         }
 
         [Test]
-        public void Scenario13_WithDefaultTimePressure_StillWithinTolerance()
+        public void Scenario13_WithTimePressure_StillWithinTolerance()
         {
-            var m = new ThreatModel();
+            var m = Extended(0.8f, 0.08f);
             float speed = VMin - Units.KmhToMs(40f);
             float t = 0f;
             while (m.Threat < 1f && t < 20f) { m.Step(Dt, speed, VMin, true, t); t += Dt; }
@@ -96,6 +99,20 @@ namespace NoHesi.Tests.Police
             Assert.AreEqual(PursuitTier.None, m.Tier);
         }
 
+        [Test]
+        public void ACatch_HoldsTheMeterAtOne_ThroughTheOverlay()
+        {
+            var m = new ThreatModel();
+            m.NotifyCaught();
+            Assert.IsTrue(m.IsPinned);
+            Assert.IsFalse(m.HasCrashed, "caught is not crashed");
+            for (int i = 0; i < 200; i++) Assert.AreEqual(1f, m.Step(Dt, VMin + 30f, VMin, true, i * Dt), "twisting the throttle changes nothing any more");
+            Assert.AreEqual(PursuitTier.MultipleCars, m.Tier);
+            m.Reset();
+            Assert.IsFalse(m.IsPinned);
+            Assert.AreEqual(0f, m.Threat);
+        }
+
         [TestCase(0f, 1f)]
         [TestCase(10f, 1f)]
         [TestCase(80f, 0.5f)]
@@ -112,7 +129,7 @@ namespace NoHesi.Tests.Police
         [Test]
         public void Pursuers_HoldTheMeterUp_WhileTheDeficitMeterIsHigh()
         {
-            var m = Exact();
+            var m = Extended();
             float t = 0f;
             while (m.DeficitThreat < m.Settings.ProximityGateThreat) { m.Step(Dt, 0f, VMin, true, t); t += Dt; }
             m.SetPursuit(20f, 1);
@@ -131,7 +148,7 @@ namespace NoHesi.Tests.Police
         public void Pursuers_LetARiderGo_OnceTheyAreBackAboveTheMinimum()
         {
             // A car glued to the bumper (proximity 1) must not keep the meter up forever while the rider is fast.
-            var m = Exact();
+            var m = Extended();
             float t = 0f;
             while (m.Threat < 1f) { m.Step(Dt, 0f, VMin, true, t); t += Dt; }
             m.SetPursuit(5f, 1);
@@ -158,7 +175,7 @@ namespace NoHesi.Tests.Police
         [Test]
         public void Proximity_NeverAddsToTheDeficit_ItIsAMax()
         {
-            var m = Exact();
+            var m = Extended();
             float t = 0f;
             while (m.DeficitThreat < 0.9f) { m.Step(Dt, 0f, VMin, true, t); t += Dt; }
             m.SetPursuit(100f, 1);
@@ -169,7 +186,8 @@ namespace NoHesi.Tests.Police
         [Test]
         public void TimePressure_IsBoundedAndMonotonic()
         {
-            var m = new ThreatModel();
+            Assert.AreEqual(0f, new ThreatModel().TimePressure(1e6f), "off as shipped: a rider above the minimum sits at exactly 0");
+            var m = Extended(0.8f, 0.08f);
             float prev = -1f;
             for (float t = 0f; t < 7200f; t += 10f)
             {
@@ -234,7 +252,7 @@ namespace NoHesi.Tests.Police
         [Test]
         public void Threat_StaysInRange_OverRandomInputs()
         {
-            var m = new ThreatModel();
+            var m = Extended(0.8f, 0.08f);
             var rng = new System.Random(7);
             for (int i = 0; i < 100000; i++)
             {

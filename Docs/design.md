@@ -569,7 +569,7 @@ Vehicles spawn on segments ahead of the player at a density expressed in vehicle
 
 ### 10.1 Threat model
 
-The police are not simulated as chasing cars. They are an **abstract pressure** represented by a minimum speed requirement and a threat meter, with the fiction that a pursuit is forming behind the rider whenever the rider slows down. Sirens grow in the audio mix as the threat rises, and at high threat a pair of red/blue strobes flickers at the bottom edge of the screen (and in the mirrors in first person).
+The police are first of all a **pressure**: a minimum speed requirement and a threat meter, which alone decides when a slow rider is caught. The pursuit behind it is also visible: from threat 0.45 a patrol car, from 0.75 up to three, chase the rider along the road (`Docs/areas/Police.md`). They pass traffic, close up to the rear wheel, never ram, and break off once the threat is below 0.2. Sirens grow in the audio mix as the threat rises, and at high threat a pair of red/blue strobes flickers at the bottom edge of the screen (and in the mirrors in first person).
 
 ### 10.2 Minimum speed curve
 
@@ -583,7 +583,7 @@ v_min(t) = v_base + (v_cap − v_base) · (1 − e^(−t / τ_police))
 | `v_cap` | 200 km/h |
 | `τ_police` | 240 s |
 
-So `v_min` is 80 km/h at the start, ~128 km/h after 2 minutes, ~158 after 4, ~180 after 7, approaching 200. Bikes with lower top speed (§12.3) make long runs hard rather than impossible: at 200 km/h cruise even the entry bike can hold the line if the traffic allows it. `v_min` is shown on the speedometer as a red tick.
+So `v_min` is 80 km/h at the start, ~128 km/h after 2 minutes, ~158 after 4, ~180 after 7, approaching 200. A bike never has to hold more than 80 % of its own top speed (§12.3): for the 165 km/h entry bike the curve climbs toward 132 km/h, for the 205 km/h Kestrel toward 164, so a slow bike makes long runs hard rather than impossible. On a wet road the minimum is multiplied by the square root of the grip, which is what corner speed scales with (≈157 instead of 200 km/h when soaked). `v_min` is shown on the speedometer as a red tick.
 
 ### 10.3 Threat meter
 
@@ -880,7 +880,7 @@ Scenarios 1–15 run under `dotnet test` in seconds; scenario 16 runs in Unity's
 | **Input** | Legacy Input Manager only. Rebinding works through axis/key names; some gamepads need manual axis mapping. | `IInputSource` is the single seam; an `InputSystemSource` adapter is the documented follow-up. |
 | **Traffic realism** | Kinematic splines; vehicles do not have suspension or physical collisions with each other; AI mistakes are scripted patterns. | `TrafficBrain` is Core and could drive dynamic Rigidbodies; the spline mover is one class. |
 | **No damage model** | Crashes end runs; neither bike nor traffic deforms. | Severity (§8.3) is already computed and could drive a damage system. |
-| **Police** | Abstract pressure, no chase cars. | `PoliceThreat` is Core; spawning physical pursuit vehicles would consume its threat value. |
+| **Police** | Up to three patrol cars built from primitives. They do not ram, box in or set road blocks, and civilians do not make way for them. | `PoliceVehicle.Build` is the only place that makes the car; `PursuitBrain` drives whatever body is put there. |
 | **Lighting** | Fully real-time, no GI, no baked shadows; night scenes rely on emissives. | Standard URP lighting; a static art pass could bake lightmaps for fixed segment prefabs. |
 | **World** | Linear streaming, no intersections to turn at, no free roam. | Segment graph could become branching; the generator already supports transition rules. |
 | **Localisation** | English only; strings in a single table in Core. | `Strings` table is the seam. |

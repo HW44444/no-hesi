@@ -159,14 +159,16 @@ namespace NoHesi.Tests.PlayMode.Police
             yield return BikeTestRig.SimulateSeconds(5f, time =>
             {
                 input.Next = RiderInput.None;
-                if (ended != null) { endedAt = director.ElapsedS; return false; }
+                if (ended != null) { endedAt = time; return false; }
                 return true;
             });
             Assert.IsNotNull(ended, "a crash ends the run");
             Assert.AreEqual(RunEndReason.Crashed, ended.endReason);
             Assert.AreEqual(CrashCause.LoopOut, ended.crashCause);
             Assert.AreEqual(20f, ended.crashSpeedMs, 1e-3f, "the summary quotes the speed of the crash event");
-            Assert.AreEqual(crashDelay, endedAt - crashAt, 0.1f, "after the crash resolution delay");
+            Assert.AreEqual(crashDelay, endedAt, 0.1f, "after the crash resolution delay");
+            Assert.AreEqual(crashAt, ended.durationS, 0.03f, "the crash camera is not part of the ride");
+            Assert.Less(ended.maxLeanDeg, 45f, "nor is the lean of the falling bike");
             Assert.AreEqual(1, endedCount);
             Assert.AreEqual(RunEndReason.Crashed, director.EndReason);
             // A second crash or caught verdict changes nothing.
@@ -175,6 +177,40 @@ namespace NoHesi.Tests.PlayMode.Police
             yield return BikeTestRig.SimulateSeconds(0.2f);
             Assert.AreEqual(1, endedCount);
             Assert.AreEqual(RunEndReason.Crashed, director.EndReason);
+        }
+
+        // ------------------------------------------------------------------------------------------
+        [UnityTest]
+        public IEnumerator ASinglePressOfRestart_OnlyAsks_DuringALiveRun()
+        {
+            var before = GameServices.Input;
+            SpawnBike(20f);
+            // A source of its own that the bike does not read: the press stays visible until the director has seen it.
+            var buttons = new ScriptedInputSource();
+            GameServices.Register<IRiderInputSource>(buttons);
+            string toast = "";
+            void OnToast(string s) { toast = s; }
+            RunEvents.Notification += OnToast;
+            try
+            {
+                SpawnDirector(30f, 10f, 10f, 2.5f, 0.5f);
+                director.handleRestart = true;
+                director.notify = true;
+                director.StartRun();
+                yield return BikeTestRig.SimulateSeconds(0.5f);
+                buttons.Next = new RiderInput { Restart = true };
+                yield return null;
+                yield return null;
+                yield return BikeTestRig.SimulateSeconds(0.2f);
+                Assert.IsTrue(director != null && director.IsRunning, "the run goes on");
+                Assert.IsNull(ended);
+                Assert.AreEqual(director.restartConfirmMessage, toast, "and the rider is asked");
+            }
+            finally
+            {
+                RunEvents.Notification -= OnToast;
+                if (before != null) GameServices.Register<IRiderInputSource>(before); else GameServices.Unregister<IRiderInputSource>();
+            }
         }
 
         // ------------------------------------------------------------------------------------------

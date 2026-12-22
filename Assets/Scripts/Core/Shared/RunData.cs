@@ -51,6 +51,11 @@ namespace NoHesi.Core
         public float crashSpeedMs;
         /// <summary>Appended with crashSpeedMs: CrashInfo.ObjectTag of that crash ("Traffic", "Police", "Environment", ...; "" = none).</summary>
         public string crashObjectTag = "";
+
+        /// <summary>Appended for the summary's cause line (design §2.5 "Caught — below 140 km/h for 11 s"): the minimum speed in force when the run ended, m/s (0 = none).</summary>
+        public float minimumSpeedMs;
+        /// <summary>Appended with minimumSpeedMs: seconds the rider had spent below the minimum since the police last had nothing on them (0 = was not below it).</summary>
+        public float belowMinimumS;
     }
 
     public struct CrashInfo

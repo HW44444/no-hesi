@@ -59,7 +59,6 @@ namespace NoHesi.Tests.PlayMode
             bootstrap.enableDamageVisual = false;
             bootstrap.enableWheelie = wheelie;
             bootstrap.enablePolice = police;
-            bootstrap.enableDifficultyApplier = police;
             bootstrap.forceWeather = true;
             bootstrap.forcedWeather = WeatherKind.Clear;
             bootstrap.forceTimeOfDay = true;

@@ -127,7 +127,6 @@ namespace NoHesi.Tests.PlayMode
                 g.enableCity = false;
                 g.enableRainEffects = false;
                 g.enablePolice = false;
-                g.enableDifficultyApplier = false;
                 g.enableUi = false;
                 g.enableDamageVisual = false;
                 g.bikeVisuals = false;
@@ -158,7 +157,6 @@ namespace NoHesi.Tests.PlayMode
                 g.enableCity = false;
                 g.enableRainEffects = false;
                 g.enablePolice = false;
-                g.enableDifficultyApplier = false;
                 g.enableUi = false;
                 g.enableDamageVisual = false;
                 g.bikeVisuals = false;
@@ -275,7 +273,6 @@ namespace NoHesi.Tests.PlayMode
                 g.enableCity = false;
                 g.enableRainEffects = false;
                 g.enablePolice = false;
-                g.enableDifficultyApplier = false;
                 g.enableUi = false;
                 g.enableDamageVisual = false;
                 g.bikeVisuals = false;

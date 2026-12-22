@@ -12,8 +12,8 @@ namespace NoHesi.Police
 
     /// <summary>
     /// A procedural black-and-white patrol sedan: kinematic Rigidbody + BoxCollider on the Police layer,
-    /// primitive body, a red/blue strobing light bar (emissive lenses plus two point Lights that only run
-    /// within <see cref="PoliceVisualTuning.lightRangeM"/> of the player) and a siren the Audio area reads
+    /// primitive body, a red/blue strobing light bar (emissive lenses that show at every distance, plus two point
+    /// Lights that only run within <see cref="PoliceVisualTuning.lightRangeM"/> of the player) and a siren the Audio area reads
     /// through <see cref="ISirenSource"/>. The PoliceSystem moves it along the road from a PursuitBrain.
     /// </summary>
     public sealed class PoliceVehicle : MonoBehaviour, ISirenEmitter
@@ -29,7 +29,7 @@ namespace NoHesi.Police
         bool sirenOn;
         float intensity;
         Vector3 lastPos;
-        bool hasLastPos;
+        float pathSlope;      // metres to the right per metre driven, smoothed
 
         public bool IsActive { get; private set; }
         public float DistanceAlong { get; private set; }
@@ -91,10 +91,10 @@ namespace NoHesi.Police
             PrimitiveFactory.Box("Cabin", detail, new Vector3(0f, floor + lowerH + upperH * 0.5f, -l * 0.05f), new Vector3(w * 0.9f, upperH, l * 0.5f), glass);
             PrimitiveFactory.Box("Roof", detail, new Vector3(0f, floor + lowerH + upperH + 0.02f, -l * 0.05f), new Vector3(w * 0.9f, 0.04f, l * 0.5f), white);
             // Lights.
-            PrimitiveFactory.Box("HeadL", detail, new Vector3(-w * 0.35f, floor + lowerH * 0.6f, l * 0.5f + 0.01f), new Vector3(0.35f, 0.14f, 0.03f), head);
-            PrimitiveFactory.Box("HeadR", detail, new Vector3(w * 0.35f, floor + lowerH * 0.6f, l * 0.5f + 0.01f), new Vector3(0.35f, 0.14f, 0.03f), head);
-            PrimitiveFactory.Box("TailL", detail, new Vector3(-w * 0.35f, floor + lowerH * 0.6f, -l * 0.5f - 0.01f), new Vector3(0.35f, 0.12f, 0.03f), tail);
-            PrimitiveFactory.Box("TailR", detail, new Vector3(w * 0.35f, floor + lowerH * 0.6f, -l * 0.5f - 0.01f), new Vector3(0.35f, 0.12f, 0.03f), tail);
+            var headL = PrimitiveFactory.Box("HeadL", detail, new Vector3(-w * 0.35f, floor + lowerH * 0.6f, l * 0.5f + 0.01f), new Vector3(0.35f, 0.14f, 0.03f), head);
+            var headR = PrimitiveFactory.Box("HeadR", detail, new Vector3(w * 0.35f, floor + lowerH * 0.6f, l * 0.5f + 0.01f), new Vector3(0.35f, 0.14f, 0.03f), head);
+            var tailL = PrimitiveFactory.Box("TailL", detail, new Vector3(-w * 0.35f, floor + lowerH * 0.6f, -l * 0.5f - 0.01f), new Vector3(0.35f, 0.12f, 0.03f), tail);
+            var tailR = PrimitiveFactory.Box("TailR", detail, new Vector3(w * 0.35f, floor + lowerH * 0.6f, -l * 0.5f - 0.01f), new Vector3(0.35f, 0.12f, 0.03f), tail);
             // Wheels.
             var wheelRot = Quaternion.Euler(0f, 0f, 90f);
             float wx = w * 0.5f - 0.02f, wz = l * 0.32f;
@@ -118,13 +118,19 @@ namespace NoHesi.Police
 
             if (vis.useLod)
             {
-                var coarse = PrimitiveFactory.Box("Coarse", transform, new Vector3(0f, h * 0.5f, 0f), new Vector3(w, h, l), white);
+                // From afar: a dark lower body with a white cabin, and every lamp of the detailed car.
+                var coarseBody = PrimitiveFactory.Box("CoarseBody", transform, new Vector3(0f, floor + lowerH * 0.5f, 0f), new Vector3(w, lowerH, l), black);
+                var coarseCabin = PrimitiveFactory.Box("CoarseCabin", transform, new Vector3(0f, floor + lowerH + upperH * 0.5f, -l * 0.05f), new Vector3(w * 0.9f, upperH, l * 0.5f), white);
                 var lod = gameObject.AddComponent<LODGroup>();
                 var fine = detail.GetComponentsInChildren<Renderer>(true);
                 lod.SetLODs(new[]
                 {
-                    new LOD(0.08f, fine),
-                    new LOD(0.005f, new Renderer[] { coarse.GetComponent<Renderer>() }),
+                    new LOD(vis.lodScreenHeight, fine),
+                    new LOD(Mathf.Min(vis.cullScreenHeight, vis.lodScreenHeight * 0.5f), new[]
+                    {
+                        coarseBody.GetComponent<Renderer>(), coarseCabin.GetComponent<Renderer>(), redLens, blueLens,
+                        headL.GetComponent<Renderer>(), headR.GetComponent<Renderer>(), tailL.GetComponent<Renderer>(), tailR.GetComponent<Renderer>(),
+                    }),
                 });
                 lod.RecalculateBounds();
             }
@@ -147,19 +153,18 @@ namespace NoHesi.Police
 
         // ------------------------------------------------------------------ spawn / move
 
-        /// <summary>Places the car on the road and activates it.</summary>
-        public void Spawn(float distanceAlong, float lane, float speedMs, IRoadNetwork road)
+        /// <summary>Places the car on the road at a sample of it and activates it.</summary>
+        public void Spawn(in RoadSample road, float distanceAlong, float lane, float speedMs)
         {
             DistanceAlong = distanceAlong; LaneFloat = lane; SpeedMs = Mathf.Max(0f, speedMs);
             IsActive = true; sirenOn = true; intensity = 0.5f;
-            hasLastPos = false;
+            pathSlope = 0f;
+            lastPos = PositionOn(in road, lane);
+            var rot = HeadingOn(in road);
+            // In place before it is switched on, so the body does not sweep from where it was parked.
+            transform.SetPositionAndRotation(lastPos, rot);
             gameObject.SetActive(true);
-            if (road != null && Place(road, out var pos, out var rot))
-            {
-                transform.SetPositionAndRotation(pos, rot);
-                body.position = pos; body.rotation = rot;
-                lastPos = pos; hasLastPos = true;
-            }
+            body.position = lastPos; body.rotation = rot;
             Velocity = transform.forward * SpeedMs;
         }
 
@@ -171,31 +176,32 @@ namespace NoHesi.Police
             gameObject.SetActive(false);
         }
 
-        /// <summary>Moves the car to a road position for this physics step (kinematic MovePosition/MoveRotation).</summary>
-        public void Apply(float distanceAlong, float laneFloat, float speedMs, IRoadNetwork road, float dt)
+        /// <summary>
+        /// Moves the car to a road position for this physics step (kinematic MovePosition/MoveRotation); road is the sample
+        /// at that distance. The nose points along the path, so the car steers into a lane change instead of sliding sideways.
+        /// </summary>
+        public void Apply(in RoadSample road, float distanceAlong, float laneFloat, float speedMs, float dt)
         {
             DistanceAlong = distanceAlong; LaneFloat = laneFloat; SpeedMs = speedMs;
-            if (road == null) return;
-            if (!Place(road, out var pos, out var rot)) return;
+            var pos = PositionOn(in road, laneFloat);
+            Vector3 moved = pos - lastPos;
+            lastPos = pos;
+            if (dt > 0f)
+            {
+                Velocity = moved / dt;
+                float forward = Vector3.Dot(moved, road.Forward), side = Vector3.Dot(moved, road.Right);
+                // A car that comes to rest keeps the angle it stopped at.
+                if (forward > 0.1f * dt)
+                    pathSlope = Mathf.Lerp(pathSlope, Mathf.Clamp(side / forward, -0.5f, 0.5f), (1f - Mathf.Exp(-vis.yawSmoothing * dt)) * Mathf.Min(1f, speedMs / 3f));
+            }
             body.MovePosition(pos);
-            body.MoveRotation(rot);
-            if (hasLastPos && dt > 0f) Velocity = (pos - lastPos) / dt;
-            lastPos = pos; hasLastPos = true;
+            body.MoveRotation(HeadingOn(in road) * Quaternion.Euler(0f, Mathf.Atan(pathSlope) * Mathf.Rad2Deg, 0f));
         }
 
-        bool Place(IRoadNetwork road, out Vector3 pos, out Quaternion rot)
-        {
-            var s = road.SampleAt(DistanceAlong);
-            if (!s.Valid) { pos = transform.position; rot = transform.rotation; return false; }
-            int lanes = Mathf.Max(1, s.LaneCount);
-            float lane = Mathf.Clamp(LaneFloat, 0f, lanes - 1);
-            float offset = (lane - (lanes - 1) * 0.5f) * s.LaneWidth;
-            pos = s.Center + s.Right * offset;
-            var fwd = s.Forward.sqrMagnitude > 1e-6f ? s.Forward : Vector3.forward;
-            var up = s.Up.sqrMagnitude > 1e-6f ? s.Up : Vector3.up;
-            rot = Quaternion.LookRotation(fwd, up);
-            return true;
-        }
+        static Vector3 PositionOn(in RoadSample s, float lane) => s.Center + s.Right * ((lane - (Mathf.Max(1, s.LaneCount) - 1) * 0.5f) * s.LaneWidth);
+
+        static Quaternion HeadingOn(in RoadSample s) => Quaternion.LookRotation(
+            s.Forward.sqrMagnitude > 1e-6f ? s.Forward : Vector3.forward, s.Up.sqrMagnitude > 1e-6f ? s.Up : Vector3.up);
 
         /// <summary>Siren urgency 0..1 (threat), read by PoliceAudio.</summary>
         public void SetIntensity(float value) { intensity = Mathf.Clamp01(value); }
@@ -218,10 +224,10 @@ namespace NoHesi.Police
             strobePhase += dt * Mathf.Max(0.1f, vis.strobeHz);
             if (strobePhase > 1f) strobePhase -= Mathf.Floor(strobePhase);
             // Double-flash pattern: red twice in the first half, blue twice in the second half.
-            bool redOnNow = near && strobePhase < 0.5f && ((strobePhase * 8f) % 2f) < 1f;
-            bool blueOnNow = near && strobePhase >= 0.5f && (((strobePhase - 0.5f) * 8f) % 2f) < 1f;
-            if (redLight != null && redLight.enabled != redOnNow) redLight.enabled = redOnNow;
-            if (blueLight != null && blueLight.enabled != blueOnNow) blueLight.enabled = blueOnNow;
+            bool redOnNow = strobePhase < 0.5f && ((strobePhase * 8f) % 2f) < 1f;
+            bool blueOnNow = strobePhase >= 0.5f && (((strobePhase - 0.5f) * 8f) % 2f) < 1f;
+            if (redLight != null && redLight.enabled != (near && redOnNow)) redLight.enabled = near && redOnNow;
+            if (blueLight != null && blueLight.enabled != (near && blueOnNow)) blueLight.enabled = near && blueOnNow;
             var redMat = redOnNow ? redOn : redOff;
             var blueMat = blueOnNow ? blueOn : blueOff;
             if (redLens != null && !ReferenceEquals(redLens.sharedMaterial, redMat)) redLens.sharedMaterial = redMat;

@@ -248,6 +248,8 @@ namespace NoHesi.Core
             target.maxWheelieAngleDeg = stats.MaxWheelieAngleDeg;
             target.maxLeanDeg = stats.MaxLeanDeg;
             target.policeThreatAtEnd = stats.PoliceThreatAtEnd;
+            target.minimumSpeedMs = stats.MinimumSpeedMs;
+            target.belowMinimumS = stats.BelowMinimumS;
             target.bikeId = stats.BikeId ?? "";
             target.seed = stats.RunSeed;
             target.bestCombo = stats.Combo.BestStreak;

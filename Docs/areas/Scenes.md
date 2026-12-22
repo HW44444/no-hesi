@@ -66,7 +66,7 @@ seats a new one.
    `BikeDamageVisual`, `AudioRig.Create(bike)` (engine/bike audio on the bike, world/police/crash audio on "Audio").
 6. `TrafficManager` (its `laneDropTaperM` is copied from the road's `taperLengthM`, so an Inspector change on the
    road cannot desynchronise the lane-drop handling) + `NearMissDetector` + `LaneSplitDetector`.
-7. `RunDirector` (`autoStart` off), `PoliceSystem`, `DifficultyApplier`.
+7. `RunDirector` (`autoStart` off), `PoliceSystem`.
 8. `RiderCamera` on its own Camera (builds HelmetOverlay, MotionBlurDriver, MinimapCamera) + `MotionBlurVolumeBinder`,
    then `BootstrapUtil.EnsureAudioListener(bike)`: the audio rig of step 5 was created before any camera existed, so
    the listener is settled here (the rider camera's own, else the main camera, else the bike when `enableCamera` is
@@ -159,7 +159,6 @@ the problem is invisible. `AssetGenerator.PrepareBuild` does four things, and `A
   | `LitOpaque` | URP Lit | none | `PrimitiveFactory.Lit` (road, city, vehicles, bike, rider) |
   | `LitEmissive` | URP Lit | `_EMISSION` | `PrimitiveFactory.Emissive` (markings, neon, lamps), the ocean |
   | `UnlitOpaque` | URP Unlit | none | `CameraMaterials.UnlitOpaque` (minimap markers) |
-  | `UnlitTransparent` | URP Unlit | `_SURFACE_TYPE_TRANSPARENT` | `CameraMaterials.UnlitTransparent` (overlays) |
   | `ParticlesTransparent` | URP Particles/Unlit | `_SURFACE_TYPE_TRANSPARENT` | `CameraMaterials.Particle` (speed lines) |
   | `ParticlesPlain` | URP Particles/Unlit | none | `RainEffects` (rain, wheel spray) |
   | `ParticlesEmissive` | URP Particles/Unlit | `_EMISSION` | `BikeDamageVisual` (scrape sparks) |

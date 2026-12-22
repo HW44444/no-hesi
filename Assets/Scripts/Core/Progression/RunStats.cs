@@ -59,6 +59,8 @@ namespace NoHesi.Core
         public long NearMissMoney;
         public long LaneSplitMoney;
         public float PoliceThreatAtEnd;
+        /// <summary>Minimum speed in force at the end, and how long the rider had been below it.</summary>
+        public float MinimumSpeedMs, BelowMinimumS;
         public RunEndReason EndReason;
         public CrashCause CrashCause;
         public float CrashSpeedMs;
@@ -75,7 +77,7 @@ namespace NoHesi.Core
             NearMisses = LaneSplits = WheelieCount = LoopOuts = 0;
             LongestWheelieM = LongestWheelieS = TotalWheelieM = MaxWheelieAngleDeg = 0f;
             WheelieMoney = NearMissMoney = LaneSplitMoney = 0;
-            PoliceThreatAtEnd = 0f;
+            PoliceThreatAtEnd = MinimumSpeedMs = BelowMinimumS = 0f;
             EndReason = RunEndReason.None;
             CrashCause = CrashCause.Collision;
             CrashSpeedMs = 0f;

@@ -9,6 +9,42 @@ namespace NoHesi.Tests.Police
         static Economy E => Economy.Default;
 
         [Test]
+        public void ACrash_EndsTheRide_ForLeanSpeedAndTime()
+        {
+            var stats = new RunStats();
+            for (int i = 0; i < 100; i++) Assert.IsTrue(RunAccounting.AdvanceRide(stats, 0.1f, 40f, -48f, crashed: false));
+            float average = stats.AverageSpeedMs;
+            for (int i = 0; i < 25; i++) Assert.IsFalse(RunAccounting.AdvanceRide(stats, 0.1f, 60f - i, 180f, crashed: true));
+            Assert.AreEqual(48f, stats.MaxLeanDeg, 1e-4f, "the tumbling bike's roll is not the rider's lean");
+            Assert.AreEqual(40f, stats.TopSpeedMs, 1e-4f);
+            Assert.AreEqual(10f, stats.DurationS, 1e-3f);
+            Assert.AreEqual(average, stats.AverageSpeedMs, 1e-6f, "the slide does not cost average speed");
+        }
+
+        [Test]
+        public void TheSummary_CarriesTheSpeedNotHeld_AndForHowLong()
+        {
+            var stats = new RunStats { EndReason = RunEndReason.Caught, MinimumSpeedMs = 38.9f, BelowMinimumS = 11f, PoliceThreatAtEnd = 1f };
+            var summary = E.BuildSummary(stats);
+            Assert.AreEqual(38.9f, summary.minimumSpeedMs); Assert.AreEqual(11f, summary.belowMinimumS);
+            stats.Reset();
+            Assert.AreEqual(0f, stats.MinimumSpeedMs); Assert.AreEqual(0f, stats.BelowMinimumS);
+        }
+
+        [Test]
+        public void ConfirmPress_ActsOnTheSecondPressInTime()
+        {
+            var c = new ConfirmPress();
+            Assert.IsFalse(c.Press(10f, 1.5f), "a single press only arms");
+            Assert.IsTrue(c.IsArmed(11f));
+            Assert.IsTrue(c.Press(11f, 1.5f));
+            Assert.IsFalse(c.Press(11.1f, 1.5f), "a confirmed press does not confirm the next");
+            Assert.IsFalse(c.Press(20f, 1.5f), "too late: armed afresh");
+            Assert.IsTrue(c.Press(21.4f, 1.5f));
+            Assert.IsTrue(c.Press(30f, 0f), "no window = no confirmation");
+        }
+
+        [Test]
         public void NearMiss_WithAPricedEvent_TrustsTheReward()
         {
             var stats = new RunStats();

@@ -187,6 +187,8 @@ namespace NoHesi.Core.UI
             switch (s.endReason)
             {
                 case RunEndReason.Caught:
+                    if (s.belowMinimumS > 0f && s.minimumSpeedMs > 0f)
+                        return "Caught below " + FormatSpeedWithUnit(s.minimumSpeedMs, unit) + " for " + Math.Max(1, (int)MathUtil.Round(s.belowMinimumS)) + " s, after " + FormatDistanceWithUnit(s.distanceM, unit);
                     return "Caught by the police after " + FormatDistanceWithUnit(s.distanceM, unit) + " (threat " + Percent(s.policeThreatAtEnd) + "%)";
                 case RunEndReason.Quit:
                     return "Quit to the menu after " + FormatDistanceWithUnit(s.distanceM, unit);

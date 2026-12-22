@@ -87,6 +87,8 @@ namespace NoHesi.Tests.UI
             Assert.AreEqual("Looped out of a wheelie at 61° after 12.4 km", HudFormat.EndReasonDescription(s, SpeedUnit.Kmh));
             s.endReason = RunEndReason.Caught; s.policeThreatAtEnd = 1f;
             Assert.AreEqual("Caught by the police after 12.4 km (threat 100%)", HudFormat.EndReasonDescription(s, SpeedUnit.Kmh));
+            s.minimumSpeedMs = 140f / 3.6f; s.belowMinimumS = 11.2f;
+            Assert.AreEqual("Caught below 140 km/h for 11 s, after 12.4 km", HudFormat.EndReasonDescription(s, SpeedUnit.Kmh), "design §2.5: which speed, and for how long");
             s.endReason = RunEndReason.Crashed; s.crashCause = CrashCause.Collision;
             s.crashObjectTag = "Traffic";
             Assert.AreEqual("Hit traffic after 12.4 km, top speed 180 km/h", HudFormat.EndReasonDescription(s, SpeedUnit.Kmh).Replace("KM/H", "km/h"), "no crash speed recorded: the top speed is quoted");

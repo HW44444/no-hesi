@@ -64,6 +64,7 @@ namespace NoHesi.Tests.PlayMode.Police
         RunSummary ended;
         float lastThreatEvent = -1f;
         int threatEvents;
+        BoxCollider bikeBox;
 
         [SetUp]
         public void SetUp()
@@ -111,14 +112,36 @@ namespace NoHesi.Tests.PlayMode.Police
             RunEvents.PoliceThreatChanged -= OnThreat;
             Time.timeScale = 1f;
             BikeTestRig.Destroy(systemsGo, playerGo, roadGo);
+            bikeBox = null;
             road = null; player = null; director = null; police = null;
+        }
+
+        /// <summary>Gives the stub rider a body the size of the bike, so contact with a patrol car shows.</summary>
+        void GiveTheRiderABody()
+        {
+            var rb = playerGo.AddComponent<Rigidbody>();
+            rb.isKinematic = true;
+            bikeBox = playerGo.AddComponent<BoxCollider>();
+            bikeBox.center = new Vector3(0f, 0.7f, 0f);
+            bikeBox.size = new Vector3(0.8f, 1.2f, 2.1f);
+        }
+
+        void AssertNoContact(float time)
+        {
+            for (int i = 0; i < police.PoolSize; i++)
+            {
+                var car = police.GetVehicle(i);
+                if (car == null || !car.IsActive) continue;
+                bool touching = Physics.ComputePenetration(car.Box, car.Body.position, car.Body.rotation, bikeBox, playerGo.transform.position, playerGo.transform.rotation, out _, out float depth) && depth > 0.02f;
+                Assert.IsFalse(touching, "patrol car " + i + " is " + depth + " m inside the bike at " + time + " s");
+            }
         }
 
         void OnEnded(RunSummary s) { ended = s; }
         void OnThreat(float t) { lastThreatEvent = t; threatEvents++; }
 
         [UnityTest]
-        public IEnumerator SlowRider_RaisesThreat_DispatchesAPatrolCar_WithSirenAndLights_ThenCatches()
+        public IEnumerator SlowRider_RaisesThreat_DispatchesAPatrolCar_AndIsCaughtAtFullThreat()
         {
             player.speedMs = 8f;    // 29 km/h, well under the 20 m/s minimum
             director.StartRun();
@@ -152,11 +175,125 @@ namespace NoHesi.Tests.PlayMode.Police
             Assert.LessOrEqual(behind, 230f);
             Assert.AreEqual(ps.NearestLane, cs.NearestLane, "in the player's lane");
 
-            // The car closes in and, with the rider still slow, the run ends Caught.
-            yield return BikeTestRig.SimulateSeconds(60f, _ => ended == null);
-            Assert.IsNotNull(ended, "a slow rider with a patrol car on their tail is caught");
+            // With the rider still slow the meter fills and the run ends Caught; not a moment before.
+            float highest = 0f;
+            yield return BikeTestRig.SimulateSeconds(60f, _ =>
+            {
+                if (ended == null) highest = director.PoliceThreat;
+                return ended == null;
+            });
+            Assert.IsNotNull(ended, "a full meter ends the run");
             Assert.AreEqual(RunEndReason.Caught, ended.endReason);
-            Assert.Greater(ended.policeThreatAtEnd, 0.4f);
+            Assert.Greater(highest, 0.98f, "the bar was full when the run ended");
+            Assert.AreEqual(1f, ended.policeThreatAtEnd, 1e-3f);
+            Assert.Greater(ended.minimumSpeedMs, 19f, "the summary knows the speed that was not held");
+            Assert.AreEqual(director.ElapsedS - director.rules.gracePeriodS, ended.belowMinimumS, 0.1f, "and for how long");
+        }
+
+        [UnityTest]
+        public IEnumerator PursuitCar_OnTheRidersTail_Catches_WhenTheThreatRuleIsOff()
+        {
+            director.caughtAtFullThreat = false;
+            player.speedMs = 10f;
+            GiveTheRiderABody();
+            director.StartRun();
+            float close = 0f, gapAtEnd = float.PositiveInfinity;
+            yield return BikeTestRig.SimulateSeconds(60f, time =>
+            {
+                AssertNoContact(time);
+                float nearest = float.PositiveInfinity;
+                for (int i = 0; i < police.PoolSize; i++)
+                {
+                    var b = police.GetBrain(i);
+                    if (b.IsEngaged && b.BumperGapM >= 0f) nearest = Mathf.Min(nearest, b.BumperGapM);
+                }
+                if (nearest <= police.pursuit.catchDistanceM) close += Time.fixedDeltaTime;
+                if (ended == null) { gapAtEnd = nearest; return true; }
+                return false;
+            });
+            Assert.IsNotNull(ended, "a car that sits behind a slow rider catches them");
+            Assert.AreEqual(RunEndReason.Caught, ended.endReason);
+            Assert.LessOrEqual(gapAtEnd, police.pursuit.catchDistanceM + 0.1f);
+            Assert.GreaterOrEqual(close, police.pursuit.catchHoldS - 0.05f, "only after the hold time");
+        }
+
+        [UnityTest]
+        public IEnumerator PursuitCars_NeverTouchTheRider_EvenWhenTheyBrakeHard()
+        {
+            director.caughtAtFullThreat = false;
+            director.rules.baseMinSpeedMs = 45f;
+            director.rules.capMinSpeedMs = 45f;
+            director.ApplyTuning();
+            GiveTheRiderABody();
+            player.speedMs = 30f;
+            director.StartRun();
+            // Cruise until a car is on the bumper, then brake as hard as a bike can. The cars keep going whether or not
+            // the run has ended by then.
+            bool braking = false;
+            float brakedFor = 0f;
+            yield return BikeTestRig.SimulateSeconds(60f, time =>
+            {
+                AssertNoContact(time);
+                for (int i = 0; i < police.PoolSize && !braking; i++)
+                {
+                    var b = police.GetBrain(i);
+                    braking = b.IsActive && b.GapToPlayerM > 0f && b.BumperGapM < police.pursuit.catchDistanceM;
+                }
+                if (!braking) return true;
+                player.speedMs = Mathf.Max(6f, player.speedMs - 10f * Time.fixedDeltaTime);
+                brakedFor += Time.fixedDeltaTime;
+                return brakedFor < 12f;
+            });
+            Assert.IsTrue(braking, "a patrol car reached the rider's bumper");
+        }
+
+        [UnityTest]
+        public IEnumerator AfterTheRun_TheCarsPullUpBehindTheRider_AndTheSirensStop()
+        {
+            player.speedMs = 8f;
+            GiveTheRiderABody();
+            director.StartRun();
+            yield return BikeTestRig.SimulateSeconds(60f, _ => ended == null);
+            Assert.IsNotNull(ended);
+            Assert.Greater(police.ActivePursuers, 0);
+            float before = police.GetBrain(0).DistanceAlong;
+            player.speedMs = 0f;
+            yield return BikeTestRig.SimulateSeconds(1f, time => { AssertNoContact(time); return true; });
+            Assert.Greater(police.GetBrain(0).DistanceAlong, before + 1f, "the cars do not freeze on the road");
+            yield return BikeTestRig.SimulateSeconds(20f, time => { AssertNoContact(time); return true; });
+            Assert.AreEqual(0f, director.PoliceThreat, 1e-4f, "the threat has faded out");
+            Assert.AreEqual(0f, lastThreatEvent, 1e-4f, "and says so");
+            for (int i = 0; i < police.PoolSize; i++)
+            {
+                var car = police.GetVehicle(i);
+                if (!car.IsActive) continue;
+                Assert.IsFalse(car.SirenOn);
+                Assert.AreEqual(0f, car.SpeedMs, 0.5f, "stopped at the scene");
+            }
+            Assert.AreEqual(1f, ended.policeThreatAtEnd, 1e-3f, "the summary keeps the value of the catch");
+        }
+
+        [UnityTest]
+        public IEnumerator PursuitCars_NeverJumpSideways_WhereLanesComeAndGo()
+        {
+            director.caughtAtFullThreat = false;
+            player.speedMs = 18f;
+            director.StartRun();
+            float worst = 0f;
+            float limit = police.pursuit.evadeLanesPerS * 4f + 1.5f;    // the fastest lane change on 4 m lanes, plus the road's own curvature
+            yield return BikeTestRig.SimulateSeconds(60f, _ =>
+            {
+                for (int i = 0; i < police.PoolSize; i++)
+                {
+                    var car = police.GetVehicle(i);
+                    if (car == null || !car.IsActive) continue;
+                    var s = road.SampleAt(car.DistanceAlong);
+                    if (s.Valid) worst = Mathf.Max(worst, Mathf.Abs(Vector3.Dot(car.Velocity, s.Right)));
+                }
+                return ended == null;
+            });
+            Assert.Greater(worst, 0f);
+            Assert.Less(worst, limit, "m/s sideways");
         }
 
         [UnityTest]

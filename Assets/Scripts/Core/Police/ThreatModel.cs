@@ -15,7 +15,10 @@ namespace NoHesi.Core.Police
         MultipleCars = 3,
     }
 
-    /// <summary>Tunables of the threat meter (design §10.3 with the pursuit-car extensions). All SI.</summary>
+    /// <summary>
+    /// Tunables of the threat meter (design §10.3). All SI. The field defaults are the shipped values: the Runtime's
+    /// ThreatTuning starts from them. The proximity and time-pressure terms are optional extensions and ship off.
+    /// </summary>
     [Serializable]
     public sealed class ThreatSettings
     {
@@ -32,11 +35,11 @@ namespace NoHesi.Core.Police
         /// <summary>A pursuer this far (m) or further contributes nothing.</summary>
         public float ProximityFarM = 150f;
         /// <summary>Weight of the proximity term in the meter (0 disables pursuit feedback).</summary>
-        public float ProximityWeight = 0.8f;
+        public float ProximityWeight = 0f;
         /// <summary>The proximity term counts in full while the deficit meter is at or above this and fades to nothing as it decays, so pursuers let a rider go once they are back above the minimum.</summary>
         public float ProximityGateThreat = 0.45f;
         /// <summary>Baseline pressure that creeps in with run time, at most this much.</summary>
-        public float TimePressureMax = 0.08f;
+        public float TimePressureMax = 0f;
         /// <summary>Time constant of the baseline pressure (s).</summary>
         public float TimePressureTauS = 600f;
         /// <summary>Threat at which tier 1 (distant sirens) begins.</summary>
@@ -57,7 +60,8 @@ namespace NoHesi.Core.Police
 
     /// <summary>
     /// The police threat meter 0..1 (design §10.3): rises with the minimum-speed deficit, decays while
-    /// fast, jumps to 1 on a crash, is held up by pursuers closing in and creeps up slowly with run time.
+    /// fast and jumps to 1 on a crash or once the rider is caught. Optionally pursuers closing in hold it up
+    /// and it creeps up slowly with run time.
     /// Outputs a hysteretic pursuit tier and the number of pursuers the police system should field.
     /// </summary>
     public sealed class ThreatModel
@@ -66,7 +70,7 @@ namespace NoHesi.Core.Police
         float deficitThreat;
         float proximityThreat;
         float timeThreat;
-        bool crashed;
+        bool crashed, caught;
         int tier;
 
         public ThreatModel() : this(new ThreatSettings()) { }
@@ -80,6 +84,8 @@ namespace NoHesi.Core.Police
         public float ProximityThreat => proximityThreat;
         public float TimeThreat => timeThreat;
         public bool HasCrashed => crashed;
+        /// <summary>True once the run is decided, by a crash or a catch: the meter stays at 1.</summary>
+        public bool IsPinned => crashed || caught;
         public PursuitTier Tier => (PursuitTier)tier;
         public int TierIndex => tier;
         /// <summary>True while the last step saw the rider below an enforced minimum.</summary>
@@ -88,11 +94,14 @@ namespace NoHesi.Core.Police
         public void Reset()
         {
             deficitThreat = 0f; proximityThreat = 0f; timeThreat = 0f;
-            crashed = false; tier = 0; Threat = 0f; BelowMinimum = false;
+            crashed = false; caught = false; tier = 0; Threat = 0f; BelowMinimum = false;
         }
 
         /// <summary>A crash pins the meter at 1 until the next reset.</summary>
         public void NotifyCrashed() { crashed = true; Threat = 1f; tier = 3; }
+
+        /// <summary>The rider is caught: the meter stays at 1 through the CAUGHT overlay (design §10.4), whatever the rider does.</summary>
+        public void NotifyCaught() { caught = true; Threat = 1f; tier = 3; }
 
         /// <summary>Proximity term for the nearest pursuer gap (m): 1 at or inside the near distance, 0 at the far distance.</summary>
         public float ProximityFor(float nearestGapM)
@@ -165,7 +174,7 @@ namespace NoHesi.Core.Police
         {
             if (dt < 0f) dt = 0f;
             BelowMinimum = enforced && speedMs < minSpeedMs;
-            if (crashed)
+            if (IsPinned)
             {
                 Threat = 1f; tier = 3;
                 return Threat;

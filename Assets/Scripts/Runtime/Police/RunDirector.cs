@@ -30,8 +30,11 @@ namespace NoHesi.Police
 
         [Header("Run rules")]
         [Tooltip("Minimum speed curve, slow timer, stationary rule and crash delay (design §10.2).")] public RunRulesTuning rules = new RunRulesTuning();
-        [Tooltip("Scale the minimum speed by the difficulty ramp's MinSpeedMultiplier (the cap still applies).")] public bool applyDifficultyToMinSpeed = true;
-        [Tooltip("End the run as Caught the moment the police threat meter reaches 1 (design §10.3). The slow timer, the stationary rule and the pursuit cars' catch rule stay on as backstops; off = only those decide.")] public bool caughtAtFullThreat = true;
+        [Tooltip("The minimum speed never climbs above this share of the bike's own top speed, so a slow bike's long runs are hard, not impossible (design §10.2). 0.8 = 132 km/h on the 165 km/h starter bike; bikes above 250 km/h are not affected. 0 = off.")] [Range(0f, 1f)] public float minSpeedTopSpeedShare = 0.8f;
+        [Tooltip("The minimum speed is multiplied by grip^this while the road is wet. Corner speed goes with the square root of the grip, so 0.5 keeps the road rideable at the minimum: 157 instead of 200 km/h on a soaked road. 0 = the rain changes nothing.")] [Range(0f, 1f)] public float wetMinSpeedExponent = 0.5f;
+        [Tooltip("Fastest change of that wet-road factor (1/s): the red tick glides when the rain sets in.")] public float wetMinSpeedRatePerS = 0.02f;
+        [Tooltip("Also raise the minimum speed with the difficulty (difficulty.minSpeedMultiplierAtMax; the cap still applies). Off by default: design §11 keeps the minimum a function of time alone.")] public bool applyDifficultyToMinSpeed = false;
+        [Tooltip("End the run as Caught the moment the police threat meter reaches 1 (design §10.3). While a PoliceSystem feeds the meter it alone decides about slow riding and the slow timer is off, so nobody is caught before the bar is full. The stationary rule and the pursuit cars' catch rule stay on. Off = the slow timer decides instead of the meter.")] public bool caughtAtFullThreat = true;
 
         [Header("Difficulty")]
         [Tooltip("Difficulty ramp (design §11) feeding IRunClock.Difficulty01.")] public DifficultyTuning difficulty = new DifficultyTuning();
@@ -51,6 +54,7 @@ namespace NoHesi.Police
         [Header("Input")]
         [Tooltip("Handle RiderInput.Pause (Time.timeScale 0 toggle).")] public bool handlePause = true;
         [Tooltip("Handle RiderInput.Restart (reload the gameplay scene).")] public bool handleRestart = true;
+        [Tooltip("During a live run the restart button must be pressed twice within this time (s). 0 = one press. After a crash or a catch it always acts at once.")] public float restartConfirmS = 1.5f;
         [Tooltip("Also pause the AudioListener while paused.")] public bool pauseAudioListener = true;
         [Tooltip("Scene to load on restart; empty = reload the active scene.")] public string gameplaySceneName = "";
 
@@ -58,6 +62,7 @@ namespace NoHesi.Police
         [Tooltip("Raise RunEvents.Notification toasts for milestones and the run start/end.")] public bool notify = true;
         [Tooltip("Toast at run start.")] public string startMessage = "RIDE";
         [Tooltip("Toast when caught.")] public string caughtMessage = "CAUGHT";
+        [Tooltip("Toast after the first press of the restart button during a live run.")] public string restartConfirmMessage = "PRESS AGAIN TO RESTART";
 
         // ---- models ----
         RunRules runRules;
@@ -75,6 +80,9 @@ namespace NoHesi.Police
         float lastOdometer; bool hasOdometer;
         float moneyTimer; long runMoney;
         float threat; int tier, pursuers;
+        bool threatFed;             // a PoliceSystem reported the threat since the last step
+        float wetScale = 1f;
+        readonly ConfirmPress restartPress = new ConfirmPress();
         float caughtTimer, autoStartTimer;
         bool paused; float timeScaleBeforePause = 1f;
         bool prevPauseInput, prevRestartInput;
@@ -83,8 +91,6 @@ namespace NoHesi.Police
 
         /// <summary>Raised on pause and resume with the new state.</summary>
         public event Action<bool> PauseChanged;
-        /// <summary>Raised right before RunEvents.RunEnded with the reason.</summary>
-        public event Action<RunEndReason> RunEnding;
 
         // ------------------------------------------------------------------ IRunClock
         public bool IsRunning => started && !ended;
@@ -109,7 +115,8 @@ namespace NoHesi.Police
         public RunEndReason EndReason => endReason;
         public float CurrentSpeedMs => speed;
         public bool MinimumEnforced => minEnforced;
-        public bool IsBelowMinimum => minEnforced && speed < lastMinSpeed;
+        /// <summary>True while a rider who is still riding is below the enforced minimum.</summary>
+        public bool IsBelowMinimum => IsRunning && minEnforced && !HasCrashed && speed < lastMinSpeed;
         public float SpeedDeficitMs => IsBelowMinimum ? lastMinSpeed - speed : 0f;
         public float SlowTimer01 => runRules != null ? runRules.SlowTimer01 : 0f;
         public int PursuitTier => tier;
@@ -199,13 +206,16 @@ namespace NoHesi.Police
             stats.Reset();
             runRules.Reset();
             ramp.Reset();
-            runRules.MinSpeedMultiplier = 1f;
+            wetScale = TargetWetScale();
+            runRules.MinSpeedMultiplier = wetScale;
+            runRules.BikeCapMs = float.PositiveInfinity;
+            runRules.PressureHeld = false;
+            restartPress.Reset();
             started = true; ended = false; caughtPending = false;
             endReason = RunEndReason.None;
             elapsed = 0f; distance = 0f; prevDistance = 0f; speed = 0f;
-            lastMinSpeed = runRules.MinimumSpeedMs(0f, 0f); minEnforced = runRules.IsEnforced(0f);
             moneyTimer = 0f; runMoney = 0;
-            threat = 0f; tier = 0; pursuers = 0;
+            threat = 0f; tier = 0; pursuers = 0; threatFed = false;
             caughtTimer = 0f; wheelieActive = false;
             hasStartRoadDistance = false; hasOdometer = false;
             stats.RunSeed = seed != 0 ? seed : System.Environment.TickCount;
@@ -213,7 +223,9 @@ namespace NoHesi.Police
             var player = GameServices.Player;
             if (player != null)
             {
-                stats.BikeId = player.Spec != null ? player.Spec.id : "";
+                var spec = player.Spec;
+                stats.BikeId = spec != null ? spec.id : "";
+                if (spec != null && spec.topSpeedKmh > 0f && minSpeedTopSpeedShare > 0f) runRules.BikeCapMs = Units.KmhToMs(spec.topSpeedKmh) * minSpeedTopSpeedShare;
                 var t = player.Telemetry;
                 lastOdometer = t.DistanceM; hasOdometer = true;
                 var road = GameServices.Road;
@@ -223,16 +235,21 @@ namespace NoHesi.Police
                     if (sample.Valid) { startRoadDistance = sample.DistanceAlong; hasStartRoadDistance = true; }
                 }
             }
+            lastMinSpeed = runRules.MinimumSpeedMs(0f, 0f); minEnforced = runRules.IsEnforced(0f);
             RunEvents.RaiseRunStarted();
             if (notify && !string.IsNullOrEmpty(startMessage)) RunEvents.RaiseNotification(startMessage);
         }
 
-        /// <summary>Starts the CAUGHT overlay; the run ends as Caught after caughtDelayS. No-op once the run is over.</summary>
+        /// <summary>
+        /// Starts the CAUGHT overlay with the threat meter held at 1 (design §10.4); the run ends as Caught after
+        /// caughtDelayS. No-op once the run is over or the rider has crashed.
+        /// </summary>
         public void BeginCaught()
         {
-            if (!IsRunning || caughtPending) return;
+            if (!IsRunning || caughtPending || HasCrashed) return;
             caughtPending = true;
             caughtTimer = 0f;
+            threat = 1f;
             if (notify && !string.IsNullOrEmpty(caughtMessage)) RunEvents.RaiseNotification(caughtMessage);
             if (caughtDelayS <= 0f) EndRun(RunEndReason.Caught);
         }
@@ -248,13 +265,14 @@ namespace NoHesi.Police
             stats.DurationS = elapsed;
             stats.DistanceM = distance;
             stats.PoliceThreatAtEnd = threat;
+            stats.MinimumSpeedMs = lastMinSpeed;
+            stats.BelowMinimumS = runRules.BelowMinimumS;
             summary = economy.BuildSummary(stats, summary);
             if (chillMode) ScaleSummaryMoney(summary, chillMoneyScale);
             runMoney = summary.moneyTotal;
             var save = GameServices.Save;
             var best = save != null && save.Data != null && save.Data.stats != null ? save.Data.stats.bestDistanceM : 0f;
             summary.IsNewBestDistance = distance > best;
-            RunEnding?.Invoke(reason);
             RunEvents.RaiseRunEnded(summary);
         }
 
@@ -268,18 +286,20 @@ namespace NoHesi.Police
             s.moneyTotal = s.moneyDistance + s.moneyWheelies + s.moneyNearMisses + s.moneyLaneSplits + s.moneyLongRunBonus;
         }
 
-        /// <summary>Called by the PoliceSystem every step with the threat meter, tier and pursuer count.</summary>
+        /// <summary>Called by the PoliceSystem every step with the threat meter, tier and pursuer count. During the CAUGHT overlay the meter stays at 1.</summary>
         public void SetPoliceThreat(float threat01, int pursuitTier, int pursuerCount)
         {
-            threat = Mathf.Clamp01(threat01);
+            threatFed = true;
+            threat = caughtPending ? 1f : Mathf.Clamp01(threat01);
             tier = pursuitTier;
             pursuers = pursuerCount;
         }
 
-        /// <summary>Reloads the gameplay scene (Time.timeScale restored first).</summary>
+        /// <summary>Reloads the gameplay scene (Time.timeScale restored first). A run that is still going ends here and is credited and saved like any other.</summary>
         public void Restart()
         {
             if (paused) SetPaused(false);
+            if (IsRunning && elapsed > 0f) EndRun(caughtPending ? RunEndReason.Caught : HasCrashed ? RunEndReason.Crashed : RunEndReason.Quit);
             Time.timeScale = 1f;
             if (!string.IsNullOrEmpty(gameplaySceneName)) { SceneManager.LoadScene(gameplaySceneName); return; }
             var scene = SceneManager.GetActiveScene();
@@ -321,7 +341,12 @@ namespace NoHesi.Police
             {
                 // While paused the pause menu owns the destructive actions (its Restart button confirms on a second press),
                 // so the hotkey is only tracked here, never acted on.
-                if (cur.Restart && !prevRestartInput && !paused) Restart();
+                if (cur.Restart && !prevRestartInput && !paused)
+                {
+                    bool live = IsRunning && !HasCrashed && !caughtPending;
+                    if (restartPress.Press(Time.unscaledTime, live ? restartConfirmS : 0f)) Restart();
+                    else if (notify && !string.IsNullOrEmpty(restartConfirmMessage)) RunEvents.RaiseNotification(restartConfirmMessage);
+                }
                 prevRestartInput = cur.Restart;
             }
         }
@@ -363,19 +388,24 @@ namespace NoHesi.Police
             else speed = 0f;
             float forward = Mathf.Max(0f, speed);
 
-            // ---- clock & distance
-            elapsed += dt;
-            stats.Advance(dt, forward, lean);
-            prevDistance = distance;
-            distance = MeasureDistance(player, forward, dt);
-            stats.DistanceM = distance;
-            stats.DurationS = elapsed;
-
-            // ---- difficulty
-            ramp.Step(dt, elapsed, distance);
-            runRules.MinSpeedMultiplier = applyDifficultyToMinSpeed ? ramp.Outputs.MinSpeedMultiplier : 1f;
+            // ---- clock & distance (a crash ends the ride: the crash camera is not part of it)
+            bool riding = RunAccounting.AdvanceRide(stats, dt, forward, lean, runRules.HasCrashed);
+            if (riding)
+            {
+                elapsed += dt;
+                prevDistance = distance;
+                distance = MeasureDistance(player, forward, dt);
+                stats.DistanceM = distance;
+                stats.DurationS = elapsed;
+                ramp.Step(dt, elapsed, distance);
+            }
 
             // ---- rules
+            wetScale = Mathf.MoveTowards(wetScale, TargetWetScale(), Mathf.Max(0f, wetMinSpeedRatePerS) * dt);
+            runRules.MinSpeedMultiplier = applyDifficultyToMinSpeed ? ramp.MinSpeedMultiplier * wetScale : wetScale;
+            runRules.SlowTimerEnabled = !(caughtAtFullThreat && threatFed);
+            runRules.PressureHeld = threat > 0f;
+            threatFed = false;
             var verdict = runRules.Step(dt, forward, elapsed, distance);
             lastMinSpeed = runRules.MinimumSpeedMs(elapsed, distance);
             minEnforced = runRules.IsEnforced(elapsed);
@@ -388,7 +418,7 @@ namespace NoHesi.Police
                 long m = economy.LiveMoney(stats);
                 runMoney = chillMode ? (long)Math.Round(m * chillMoneyScale) : m;
             }
-            if (notify && RunAccounting.CrossedMilestone(economy, prevDistance, distance, out float km, out long reward))
+            if (riding && notify && RunAccounting.CrossedMilestone(economy, prevDistance, distance, out float km, out long reward))
             {
                 int idx = MilestoneIndex(km);
                 if (idx >= 0 && idx < milestoneMessages.Length) RunEvents.RaiseNotification(milestoneMessages[idx]);
@@ -398,6 +428,12 @@ namespace NoHesi.Police
             if (verdict == RunEndReason.Crashed) { EndRun(RunEndReason.Crashed); return; }
             if (verdict == RunEndReason.Caught) { BeginCaught(); return; }
             if (caughtAtFullThreat && threat >= 1f && !runRules.HasCrashed) BeginCaught();
+        }
+
+        float TargetWetScale()
+        {
+            var weather = GameServices.Weather;
+            return weather != null ? RunRules.WetScale(weather.GripMultiplier, wetMinSpeedExponent) : 1f;
         }
 
         int MilestoneIndex(float km)

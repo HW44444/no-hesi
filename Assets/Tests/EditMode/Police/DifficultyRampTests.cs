@@ -97,51 +97,14 @@ namespace NoHesi.Tests.Police
         }
 
         [Test]
-        public void DerivedOutputs_MatchTheDesignTable_AtBothEnds()
+        public void MinSpeedMultiplier_FollowsTheLiveDifficulty()
         {
-            var lo = DifficultyRamp.Derive(S, 0f);
-            var hi = DifficultyRamp.Derive(S, 1f);
-            Assert.AreEqual(6f, lo.TrafficDensityPerKmPerLane, 1e-5f); Assert.AreEqual(16f, hi.TrafficDensityPerKmPerLane, 1e-5f);
-            Assert.AreEqual(1f, lo.TrafficDensityMultiplier, 1e-5f); Assert.AreEqual(16f / 6f, hi.TrafficDensityMultiplier, 1e-5f);
-            Assert.AreEqual(0.15f, lo.LaneDropsPerKm, 1e-5f); Assert.AreEqual(0.6f, hi.LaneDropsPerKm, 1e-5f);
-            Assert.AreEqual(1f, lo.LaneDropFrequencyMultiplier, 1e-5f); Assert.AreEqual(4f, hi.LaneDropFrequencyMultiplier, 1e-4f);
-            Assert.AreEqual(0.2f, lo.LowLaneProbability, 1e-5f); Assert.AreEqual(0.55f, hi.LowLaneProbability, 1e-5f);
-            Assert.AreEqual(0.05f, lo.MistakeRatePerMinute, 1e-5f); Assert.AreEqual(0.5f, hi.MistakeRatePerMinute, 1e-5f);
-            Assert.AreEqual(0.06f, lo.SpeedVariation, 1e-5f); Assert.AreEqual(0.18f, hi.SpeedVariation, 1e-5f);
-            Assert.AreEqual(1f, lo.SportsSpawnWeight, 1e-5f); Assert.AreEqual(3f, hi.SportsSpawnWeight, 1e-5f);
-            Assert.AreEqual(1f, lo.TruckSpawnWeight, 1e-5f); Assert.AreEqual(2f, hi.TruckSpawnWeight, 1e-5f);
-            Assert.AreEqual(1f, lo.HeadwayScale, 1e-5f); Assert.AreEqual(0.6f, hi.HeadwayScale, 1e-5f);
-            Assert.AreEqual(0f, lo.AiAggressiveness, 1e-5f); Assert.AreEqual(1f, hi.AiAggressiveness, 1e-5f);
-            Assert.AreEqual(0.15f, lo.RainProbability, 1e-5f); Assert.AreEqual(0.4f, hi.RainProbability, 1e-5f);
-            Assert.AreEqual(1f, lo.MinSpeedMultiplier, 1e-5f); Assert.AreEqual(1.1f, hi.MinSpeedMultiplier, 1e-5f);
-        }
-
-        [Test]
-        public void MistakeRate_IsEaseIn()
-        {
-            float mid = DifficultyRamp.MistakeRate(S, 0.5f);
-            Assert.Less(mid, 0.5f * (0.05f + 0.5f), "below the linear midpoint");
-            Assert.AreEqual(0.05f + (0.5f - 0.05f) * 0.25f, mid, 1e-5f);
-        }
-
-        [Test]
-        public void DerivedOutputs_AreMonotonic_InTheRightDirection()
-        {
-            var prev = DifficultyRamp.Derive(S, 0f);
-            for (float d = 0.01f; d <= 1f; d += 0.01f)
-            {
-                var o = DifficultyRamp.Derive(S, d);
-                Assert.GreaterOrEqual(o.TrafficDensityPerKmPerLane, prev.TrafficDensityPerKmPerLane);
-                Assert.GreaterOrEqual(o.LaneDropsPerKm, prev.LaneDropsPerKm);
-                Assert.GreaterOrEqual(o.MistakeRatePerMinute, prev.MistakeRatePerMinute);
-                Assert.GreaterOrEqual(o.SpeedVariation, prev.SpeedVariation);
-                Assert.GreaterOrEqual(o.MinSpeedMultiplier, prev.MinSpeedMultiplier);
-                Assert.GreaterOrEqual(o.AiAggressiveness, prev.AiAggressiveness);
-                Assert.LessOrEqual(o.HeadwayScale, prev.HeadwayScale, "headways shrink");
-                prev = o;
-            }
-            var over = DifficultyRamp.Derive(S, 5f);
-            Assert.AreEqual(1f, over.Difficulty01, "input is clamped");
+            var r = new DifficultyRamp(new DifficultySettings { MaxRisePerS = 0f });
+            Assert.AreEqual(1f, r.MinSpeedMultiplier, 1e-6f);
+            float d = r.Step(1f, 400f, 10000f);
+            Assert.AreEqual(1f + 0.1f * d, r.MinSpeedMultiplier, 1e-5f);
+            r.Step(1f, 1e6f, 1e9f);
+            Assert.AreEqual(1.1f, r.MinSpeedMultiplier, 1e-5f);
         }
 
         [Test]
@@ -152,7 +115,7 @@ namespace NoHesi.Tests.Police
             Assert.Greater(r.Current, 0f);
             r.Reset();
             Assert.AreEqual(0f, r.Current); Assert.AreEqual(0f, r.Target);
-            Assert.AreEqual(6f, r.Outputs.TrafficDensityPerKmPerLane, 1e-5f);
+            Assert.AreEqual(1f, r.MinSpeedMultiplier);
         }
     }
 }

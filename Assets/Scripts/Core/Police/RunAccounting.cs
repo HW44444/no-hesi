@@ -49,6 +49,17 @@ namespace NoHesi.Core.Police
             return (economy ?? Economy.Default).RecordWheelie(stats, in w);
         }
 
+        /// <summary>
+        /// Per-step bookkeeping of a run. A crash ends the ride: the slide and tumble that follow it (the crash camera)
+        /// count neither as lean, speed nor time. Returns true while the ride goes on.
+        /// </summary>
+        public static bool AdvanceRide(RunStats stats, float dt, float speedMs, float leanDeg, bool crashed)
+        {
+            if (stats == null || crashed) return false;
+            stats.Advance(dt, speedMs, leanDeg);
+            return true;
+        }
+
         /// <summary>True when the distance just crossed a milestone; reports which one and its reward.</summary>
         public static bool CrossedMilestone(Economy economy, float previousDistanceM, float distanceM, out float atKm, out long reward)
         {
@@ -80,7 +91,7 @@ namespace NoHesi.Core.Police
         /// <summary>Seconds of grace left (0 once enforced).</summary>
         public float GraceRemainingS;
         public float SpeedDeficitMs;
-        /// <summary>Slow timer as a fraction of its limit.</summary>
+        /// <summary>Slow timer as a fraction of its limit (0 while the threat meter decides instead).</summary>
         public float SlowTimer01;
         public float PoliceThreat;
         public int PursuitTier;

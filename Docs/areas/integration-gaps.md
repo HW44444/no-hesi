@@ -187,24 +187,12 @@ Limitations:
 
 Gaps / expectations of other areas:
 
-- Traffic: TrafficManager has no runtime-settable density/aggressiveness/speed-variation multipliers (SpawnPolicy and brain settings are built once in Initialise), so DifficultyRamp outputs cannot be pushed; only Difficulty01 is consumed. A hook such as TrafficManager.SetDifficultyOverrides(DifficultyOutputs) would let the applier push the derived table.
+- Traffic / Environment: civilians and road read only `IRunClock.Difficulty01`; what it does is tuned on the TrafficManager, RoadNetwork and WeatherSystem. The Police area keeps no copy of those tables (the former `DifficultyApplier` had no listener and is gone).
 - Traffic: no way to register pursuit vehicles as obstacles in the LaneRegistry so civilians yield to police cars.
-- Environment: RoadNetwork exposes no runtime lane-drop/curvature multiplier (layout settings are read by the generator with Difficulty01), so DifficultyApplier cannot push LaneDropFrequencyMultiplier.
-- Progression/UI/Shared: GameSettingsData.chill now exists and RunDirector reads it in Awake (chillFromSettings), but Progression's SaveSerializer does not map it and the UI's SettingsController has no Chill row, so the option neither persists nor has a menu toggle until those areas add them.
 - Shared: IRiderInputSource has no edge-detected/peek API for one-shot buttons; pause/restart handling relies on Current plus rising-edge detection and on Read() while paused.
 - Audio: the brief names ISirenEmitter; the Audio area defines ISirenSource/ISirenSourceRegistry, so ISirenEmitter is declared here as a subinterface of ISirenSource and PoliceVehicle registers in that registry.
-- UI/Scenes: the HUD contract was not available; RunStatsSnapshot (via RunDirector.Snapshot/GetSnapshot) is the proposed read surface, and the GameplayBootstrap must add RunDirector, PoliceSystem and optionally DifficultyApplier (no wiring needed).
 
-Limitations:
-
-- Pursuit cars are the Police area's own PoliceVehicles rather than TrafficManager.SpawnSpecific vehicles: a pooled TrafficVehicle is driven by the civilian TrafficBrain and despawned by the manager's window, so it cannot chase at player+5 in the player's lane or honour the catch rule. TrafficManager.Active is used read-only for civilian avoidance; without a TrafficManager pursuers ignore traffic (kinematic, may pass through cars). Civilians do not yield to police (no LaneRegistry integration).
-- The threat meter reaching 1.0 ends the run as Caught (RunDirector.caughtAtFullThreat on, design §10.3); the slow timer, the stationary rule and the pursuers' catch rule are backstops, which makes the pursuit cars mostly visual. The design's 'off-road for 3 s' fail condition is not implemented.
-- The shipped minimum-speed curve is the design's (RunRulesTuning: 10 s grace, 80->200 km/h, tau 240 s, no distance term); the Core RunRulesSettings field defaults keep the gentler reference curve for the EditMode tests. The threat meter's proximity and time-pressure extensions ship with zero weight.
-- Chill mode is read from GameSettingsData.chill at scene start; persistence and the Settings row depend on Progression/UI (see above); money halving is applied to the summary and live figure, not inside the Economy.
-- Pause/restart detect rising edges of RiderInput.Pause/Restart on IRiderInputSource.Current; with no motorcycle controller consuming LegacyInputSource's latches a second press cannot be detected until something calls Read(). While paused the director consumes the input itself and ignores the Restart hotkey (the pause menu confirms destructive actions). Without a PoliceSystem the director's PoliceThreat stays 0.
-- DifficultyApplier pushes nothing into other areas because TrafficManager, RoadNetwork and WeatherSystem build their policies once from their own Inspector tuning and read IRunClock.Difficulty01 directly; the ramp reaches them only through Difficulty01.
-- Pursuers spawn only where the road network has generated road behind the player (falls back to 60 m behind); strobes are real point Lights (two per car); PlayMode tests are compile-checked here but execute only inside Unity.
-- A player flagged crashed without a RunEvents.Crashed event is recorded with cause Collision.
+Limitations: see `Docs/areas/Police.md` §4.
 
 ## UI
 
@@ -252,7 +240,7 @@ Checked against the code in the final pass (full `compile.sh` green with no warn
 `gen-meta.py` 0 created). These original entries no longer hold either:
 
 - Missing areas (Environment / Wheelie / Camera / UI): `MotorcycleController`, `CrashSystem`, `RiderRagdoll`, `PoliceSystem`, `RunDirector` and the five bootstraps exist. "No ... exists yet" and "the ... area did not exist" notes describe the order the areas were written in, not the shipped code.
-- Scene wiring (Wheelie / Crash / Police / Camera / Audio / UI): `GameplayBootstrap` adds `WheelieSystem`, `CrashSystem`, `BikeDamageVisual`, the near-miss and lane-split detectors, `RunDirector`, `PoliceSystem`, `DifficultyApplier`, `RiderCamera`, `HudController`, `PauseMenuController` and `RunSummaryController`, and calls `AudioRig.Create(bike)`. `MainMenuBootstrap` and `ShopBootstrap` add the menu and shop controllers; `BootBootstrap` creates the save.
+- Scene wiring (Wheelie / Crash / Police / Camera / Audio / UI): `GameplayBootstrap` adds `WheelieSystem`, `CrashSystem`, `BikeDamageVisual`, the near-miss and lane-split detectors, `RunDirector`, `PoliceSystem`, `RiderCamera`, `HudController`, `PauseMenuController` and `RunSummaryController`, and calls `AudioRig.Create(bike)`. `MainMenuBootstrap` and `ShopBootstrap` add the menu and shop controllers; `BootBootstrap` creates the save.
 - Failing tests (Environment / Physics): the Physics `EngineModel` tests and Progression's `BikeCatalogTests.TopGear_ReachesTopSpeedNearThePowerPeak` pass; the EditMode suite has no failures.
 - Wheelie payout inputs (Progression / Wheelie): `WheelieTracker` fills `WheelieResult.AverageAngleDeg`, `AverageSpeedMs` and `BalancePointDeg`, so the Economy no longer uses its fallback factors for a tracked wheelie.
 - Run economy (Progression / Police): `RunDirector` advances `RunStats`, shows `Economy.LiveMoney` and builds the summary with `Economy.BuildSummary`.
@@ -279,7 +267,7 @@ Checked against the code in the final pass (full `compile.sh` green with no warn
 Reported gaps that the code still has (the per-area "Limitations" lists above stay valid unless named in a resolved section):
 
 - Shared / Traffic / Environment: `IRoadNetwork` has no opposite-carriageway, closed-lane or taper-length members; Traffic uses the concrete `RoadNetwork` for them.
-- Police / Traffic / Environment: `DifficultyApplier` pushes nothing into other areas. The ramp reaches traffic, road and weather only through `IRunClock.Difficulty01`, and civilian traffic does not yield to pursuit cars.
+- Police / Traffic: civilian traffic does not yield to pursuit cars.
 - Physics / UI: Expert steering (`lean.expertInvertSteer`) and the rumble intensity have no `GameSettingsData` field or settings row, and no input backend sends `RumbleDriver`'s motor values to a pad.
 - UI / Progression: Minimal HUD is an Inspector / runtime toggle, not a saved setting. The Ultra preset shares the High quality level.
 - UI: minimap lane drops are orange markers at the taper start, not drawn tapers; reward popups fly in from a fixed offset, not from the event's screen position.

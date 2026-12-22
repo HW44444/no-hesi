@@ -48,7 +48,6 @@ namespace NoHesi.Scenes
         [Tooltip("Procedural audio rig (engine, bike, world, police, crash).")] public bool enableAudio = true;
         [Tooltip("Traffic manager with near-miss and lane-split detectors.")] public bool enableTraffic = true;
         [Tooltip("Police threat and pursuit cars.")] public bool enablePolice = true;
-        [Tooltip("Difficulty applier (publishes the ramp's outputs).")] public bool enableDifficultyApplier = true;
         [Tooltip("Rider camera (chase/helmet, helmet overlay, motion blur driver, minimap camera).")] public bool enableCamera = true;
         [Tooltip("Bind the motion blur driver to a URP volume. Off (or without URP) the camera's speed lines take over.")] public bool enableMotionBlurVolume = true;
         [Tooltip("UI Toolkit root, HUD, pause menu and run summary.")] public bool enableUi = true;
@@ -164,7 +163,7 @@ namespace NoHesi.Scenes
                 detectors.AddComponent<LaneSplitDetector>();
             }
 
-            // 6. Run rules, police, difficulty
+            // 6. Run rules and difficulty, police
             Director = BootstrapUtil.AddConfigured<RunDirector>("RunDirector", null, d =>
             {
                 d.autoStart = false;
@@ -172,7 +171,6 @@ namespace NoHesi.Scenes
                 d.gameplaySceneName = "";
             });
             if (enablePolice) Police = BootstrapUtil.AddConfigured<PoliceSystem>("Police", null, p => p.seed = roller.DeriveSeed(5));
-            if (enableDifficultyApplier) Director.gameObject.AddComponent<DifficultyApplier>();
 
             // 7. Camera (builds its own helmet overlay, motion blur driver and minimap camera)
             if (enableCamera)
