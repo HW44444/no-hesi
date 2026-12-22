@@ -234,9 +234,10 @@ the event bus (`RunEvents`) and the layer/tag constants are described in `Docs/a
   Editor scripts, visuals and audio are unverified in-editor. Expect first-run tuning of the WheelCollider-dependent
   values (lean gains, ABS thresholds, wheelie lift) - the Physics, Wheelie and Crash area docs name the first fields
   to adjust.
-* The reference assemblies are Unity 2021.3 while the project targets 6000.0: the code avoids renamed APIs
-  (`Rigidbody.linearVelocity`, `PhysicsMaterial`, `Painter2D`) so it compiles against both; a few deprecation
-  warnings may appear in the editor.
+* The reference assemblies are Unity 2021.3 while the project targets 6000.0: the code avoids APIs only one of them has
+  (`Rigidbody.linearVelocity`, `Painter2D`), so it compiles against both. `PhysicMaterial`, whose old name is an error in
+  Unity 6, goes through an alias switched by `UNITY_6000_0_OR_NEWER` in three files; that branch is compiled only by the editor. A
+  few deprecation warnings (`Rigidbody.velocity`, `angularDrag`) are suppressed where they occur.
 * The `.unity` scene files and `Assets/Settings/*.asset` are hand-written minimal YAML. If Unity rejects one, use
   **No Hesi > Rebuild Scenes** / **Regenerate URP Assets**, which write the same scenes and the same per-tier values
   through the editor API.
@@ -245,6 +246,9 @@ the event bus (`RunEvents`) and the layer/tag constants are described in `Docs/a
   three classic "works in the editor, missing in the build" cases; confirm with one development build that the
   menus draw, materials are not pink and distant fog is visible.
   Scene and settings GUIDs are fixed (see `ProjectSettings/EditorBuildSettings.asset` and `QualitySettings.asset`).
+* Until **No Hesi > Generate Build Support Assets** has been run once, every scene logs Unity's "No Theme Style Sheet set to
+  PanelSettings" warning: the UI panel is created in code and gets its theme one line later. The menus are unaffected.
+* After a caught run the bike brakes to a stop in its lane by itself, but it does not steer around traffic.
 * Art is placeholder: bikes, cars and the rider are boxes, cylinders and capsules; buildings are cubes with emissive
   windows; the road is a generated mesh. Audio is synthesised, not recorded: the engine is a real-time per-cylinder
   generator (`EngineSynthFilter`), with pre-rendered pitched loops as the Low-preset fallback, and every other sound

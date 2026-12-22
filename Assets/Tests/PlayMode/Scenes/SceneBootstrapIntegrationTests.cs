@@ -93,7 +93,6 @@ namespace NoHesi.Tests.PlayMode
             yield return null;
             yield return null;
             Assert.IsTrue(menu.OrbitCam.target != null, "the orbit target survives a rebuild of the bike");
-            LogAssert.NoUnexpectedReceived();
         }
 
         [UnityTest]

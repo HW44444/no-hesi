@@ -146,7 +146,44 @@ namespace NoHesi.Tests.Physics
                 Assert.AreEqual(g.Mu, g.Sideways.ExtremumValue, 1e-6f);
             }
             var zero = t.Evaluate(1300f, t.FrontReferenceLoadN, 0f, 0f, 1f, 0f, 0f, 0f);
-            Assert.GreaterOrEqual(zero.Forward.Stiffness, t.Config.MinStiffness, "stiffness never collapses to zero");
+            Assert.AreEqual(t.Config.ForwardExtremumSlip / t.Config.MinStiffness, zero.Forward.ExtremumSlip, 1e-4f, "a zero in data is floored, never a division by zero");
+        }
+
+        [Test]
+        public void TireStiffness_MovesThePeakToASmallerSlip_AndNeverChangesTheGrip()
+        {
+            // Unity multiplies the curve's values by WheelFrictionCurve.stiffness. A stiffness handed on as such would raise or
+            // lower the peak behind the back of everything that predicts it (the lean limit, the garage's braking distance).
+            var t = Warm(Spec());
+            float load = t.FrontReferenceLoadN;
+            var reference = t.Evaluate(load, load, 0f, 0f, 1f, 1f, 0f, 0f);
+            foreach (float stiffness in new[] { 0.85f, 1f, 1.265f })
+            {
+                var g = t.Evaluate(load, load, 0f, 0f, 1f, stiffness, 0.1f, -0.1f);
+                Assert.AreEqual(1f, g.Forward.Stiffness, 0f);
+                Assert.AreEqual(1f, g.Sideways.Stiffness, 0f);
+                Assert.AreEqual(reference.Mu, g.Forward.Evaluate(g.Forward.ExtremumSlip), 1e-5f, "the peak is mu");
+                Assert.AreEqual(reference.Mu, g.Sideways.Evaluate(g.Sideways.ExtremumSlip), 1e-5f);
+                Assert.AreEqual(t.Config.ForwardExtremumSlip / stiffness, g.Forward.ExtremumSlip, 1e-5f);
+                Assert.AreEqual(t.Config.SidewaysExtremumSlip / stiffness, g.Sideways.ExtremumSlip, 1e-5f);
+                Assert.AreEqual(t.Config.ForwardAsymptoteSlip / stiffness, g.Forward.AsymptoteSlip, 1e-5f);
+                Assert.AreEqual(0.1f * stiffness, g.ReferredForwardSlip, 1e-6f, "ABS and traction control see the slip as a share of the peak");
+                var peak = t.Evaluate(load, load, 0f, 0f, 1f, stiffness, g.Forward.ExtremumSlip, 0f);
+                Assert.AreEqual(1f, peak.CombinedSlip, 1e-4f, "1 = the friction peak, whatever the stiffness");
+            }
+            Assert.Greater(t.Evaluate(load, load, 0f, 0f, 1f, 1.2f, 0f, 0f).Forward.Evaluate(0.05f), reference.Forward.Evaluate(0.05f), "a stiffer tyre grips earlier");
+        }
+
+        [Test]
+        public void RearGripCarryingAll_IsTheWarmDryGripAtTheWholeWeight()
+        {
+            foreach (var spec in BikeCatalog.All)
+            {
+                var t = Warm(spec);
+                float weight = spec.TotalMassKg * MathUtil.Gravity;
+                Assert.AreEqual(t.FrictionCoefficient(weight, t.RearReferenceLoadN, 0f, 0f, 1f), t.RearGripCarryingAll(), 1e-5f, spec.id);
+                Assert.Less(t.RearGripCarryingAll(), spec.tireGripDry, spec.id + ": the extra load costs grip");
+            }
         }
 
         [Test]

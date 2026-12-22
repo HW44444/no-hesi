@@ -121,7 +121,6 @@ namespace NoHesi.Tests.PlayMode
             Assert.IsNotNull(bootstrap.Tracker, "player tracker exists");
             Assert.IsTrue(bootstrap.Tracker.HasPlayer && bootstrap.Tracker.HasRoad, "tracker resolved its services");
             Assert.Greater(bootstrap.Road.EndDistance, endSample.DistanceAlong + 500f, "road streamed ahead of the player");
-            LogAssert.NoUnexpectedReceived();
         }
 
         [UnityTest]

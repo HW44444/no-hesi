@@ -157,6 +157,18 @@ namespace NoHesi.Tests.Environment
                 var tyre = new TireModel(spec);
                 tyre.SetWarmup01(1f);
                 Assert.Greater(tyre.HoldableLeanDeg(0f, 1f, 0.9f), needed + 2f, $"{spec.displayName}: margin in the tightest turn at 200 km/h, dry");
+                // The tyres are only half of it: the bars must be able to command that lean at the minimum this bike is held
+                // to (RunDirector: 80 % of its listed top speed, at most 200 km/h), stock or tuned, stability assist or not.
+                foreach (int engine in new[] { 0, 3 })
+                foreach (bool assist in new[] { false, true })
+                {
+                    var tuned = UpgradeCatalog.ApplyOne(spec, UpgradeCategory.Engine, engine);
+                    float vMin = Units.KmhToMs(MathUtil.Min(200f, 0.8f * tuned.topSpeedKmh));
+                    var bars = new LeanModel(tuned);
+                    var cfg = bars.Config; cfg.StabilityAssist = assist; bars.Config = cfg;
+                    float full = bars.TargetLeanDeg(1f, vMin, 1f, tyre.HoldableLeanDeg(0f, 1f, cfg.GripLeanUtilisation));
+                    Assert.Greater(full, LeanNeeded(tightest, vMin) + 1f, $"{spec.displayName}, engine {engine}, assist {assist}: full steer at {Units.MsToKmh(vMin):0} km/h");
+                }
                 // In a downpour the tightest turns have to be taken slower than the late minimum speed, but not by much.
                 float wetLean = tyre.HoldableLeanDeg(1f, 1f, 0.9f);
                 Assert.Greater(wetLean, LeanNeeded(tightest, Units.KmhToMs(165f)), $"{spec.displayName}: rideable at 165 km/h on a soaked road");

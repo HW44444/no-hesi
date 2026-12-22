@@ -65,7 +65,7 @@ namespace NoHesi.Traffic
             Vector3 bikePos = player.Body != null ? player.Body.position : player.Transform.position;
             Vector3 bikeVel = player.Velocity;
             float bikeSpeed = bikeVel.magnitude;
-            Vector3 right = player.Transform.right, forward = player.Transform.forward;
+            Vector3 right = player.Transform.right, forward = MotorcycleController.HeadingOf(player.Transform);   // along the ground, whatever the pitch
             var road = GameServices.Road;
             if (road != null)
             {
@@ -96,7 +96,7 @@ namespace NoHesi.Traffic
             // Two staggered vehicles with a hole between them are a slalom, not a gap to split.
             bool between = leftId >= 0 && rightId >= 0 && ProximityRules.LongitudinalOverlap(leftFront, leftRear, rightFront, rightRear) >= settings.LaneSplitMinOverlapM;
             float slower = Mathf.Min(leftSpeed, rightSpeed);
-            float travel = Mathf.Max(0f, Vector3.Dot(bikeVel, player.Transform.forward)) * dt;
+            float travel = Mathf.Max(0f, Vector3.Dot(bikeVel, forward)) * dt;     // along the road: the pitched-up body axis reads short in a wheelie
             if (tracker.Update(between, leftId, rightId, leftGap, rightGap, bikeSpeed, slower, travel, now, out var info) && !player.IsCrashed)
             {
                 TrafficRewards.LaneSplitReward(ref info, now);

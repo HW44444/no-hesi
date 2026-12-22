@@ -53,8 +53,8 @@ namespace NoHesi
         [Tooltip("Fraction of max lean reached with full steer at 'midSpeedMs' (design: 0.6 at 40 km/h).")] public float fullSteerLeanFractionAtMid = LeanModel.Settings.Default.FullSteerLeanFractionAtMid;
         [Tooltip("Speed (m/s) of the mid point of the full-steer lean curve.")] public float midSpeedMs = LeanModel.Settings.Default.MidSpeedMs;
         [Tooltip("Speed (m/s) from which full steer reaches the maximum lean (design: 90 km/h).")] public float fullLeanSpeedMs = LeanModel.Settings.Default.FullLeanSpeedMs;
-        [Tooltip("Speed (m/s) up to which steer authority is 1; above it the demanded curvature falls as 1/(1+(v/highSpeedStabilityMs)^2) so high speed needs deliberate input.")] public float authorityReferenceMs = LeanModel.Settings.Default.AuthorityReferenceMs;
-        [Tooltip("Lean limit (deg) when the stability assist is on.")] public float stabilityAssistMaxLeanDeg = LeanModel.Settings.Default.StabilityAssistMaxLeanDeg;
+        [Tooltip("Speed (m/s) up to which steer authority is 1; above it the demanded curvature falls as 1/(1+(v/highSpeedStabilityMs)^2) so high speed needs deliberate input. Below about 35 m/s full steer no longer leans a fast bike enough for the tightest street turns at the highest police minimum (200 km/h).")] public float authorityReferenceMs = LeanModel.Settings.Default.AuthorityReferenceMs;
+        [Tooltip("Lean limit (deg) when the stability assist is on. Only a cap: below it the bars command the same lean as without the assist.")] public float stabilityAssistMaxLeanDeg = LeanModel.Settings.Default.StabilityAssistMaxLeanDeg;
         [Tooltip("Extra self-righting (fraction) added by the stability assist (design: 0.25).")] public float stabilityAssistExtraRighting = LeanModel.Settings.Default.StabilityAssistExtraRighting;
         [Tooltip("Limit the lean a steer input commands to what the tyres can hold right now (wetness, surface, tyre temperature): a held key then never low-sides the bike by itself. Off = expert: full stick always commands the design curve up to the mechanical lean limit and staying inside the grip is the rider's job.")] public bool limitLeanToGrip = true;
         [Tooltip("Fraction of the tyres' peak lateral friction a held steer input may use: the lean target is clamped to the lean whose cornering force g·tan(lean) is this fraction of the friction available at that lean (wetness, surface, tyre temperature). 0.9 keeps a full-stick corner just inside the grip; 1 rides the limit.")] [Range(0.5f, 1f)] public float gripLeanUtilisation = LeanModel.Settings.Default.GripLeanUtilisation;
@@ -173,7 +173,7 @@ namespace NoHesi
     [Serializable]
     public sealed class TireTuning
     {
-        [Tooltip("Forward slip ratio at the friction peak (WheelFrictionCurve.extremumSlip).")] public float forwardExtremumSlip = TireModel.Settings.Default.ForwardExtremumSlip;
+        [Tooltip("Forward slip ratio at the friction peak of a tyre of stiffness 1. This and the other three slips are divided by spec.front/rearTireStiffness before they reach the WheelFrictionCurve: a stiffer carcass builds its grip at a smaller slip.")] public float forwardExtremumSlip = TireModel.Settings.Default.ForwardExtremumSlip;
         [Tooltip("Forward slip ratio where friction settles to the sliding value.")] public float forwardAsymptoteSlip = TireModel.Settings.Default.ForwardAsymptoteSlip;
         [Tooltip("Sliding friction as a fraction of peak (forward).")] public float forwardAsymptoteRatio = TireModel.Settings.Default.ForwardAsymptoteRatio;
         [Tooltip("Sideways slip at the friction peak.")] public float sidewaysExtremumSlip = TireModel.Settings.Default.SidewaysExtremumSlip;
@@ -188,7 +188,7 @@ namespace NoHesi
         [Tooltip("Speed (m/s) above which the warm-up timer advances.")] public float warmupMinSpeedMs = TireModel.Settings.Default.WarmupMinSpeedMs;
         [Tooltip("Lower clamp of load/referenceLoad in the load-sensitivity term.")] public float loadRatioMin = TireModel.Settings.Default.LoadRatioMin;
         [Tooltip("Upper clamp of load/referenceLoad in the load-sensitivity term.")] public float loadRatioMax = TireModel.Settings.Default.LoadRatioMax;
-        [Tooltip("Smallest WheelFrictionCurve stiffness ever emitted.")] public float minStiffness = TireModel.Settings.Default.MinStiffness;
+        [Tooltip("Smallest tyre stiffness used when the curve's slips are divided by it.")] public float minStiffness = TireModel.Settings.Default.MinStiffness;
 
         public TireModel.Settings ToSettings() => new TireModel.Settings
         {
@@ -215,7 +215,7 @@ namespace NoHesi
     [Serializable]
     public sealed class AbsTuning
     {
-        [Tooltip("Longitudinal slip at which a full-strength ABS (spec.absStrength 1) releases the brake (design: keep slip below 12 %).")] public float releaseSlip = AbsModel.Settings.Default.ReleaseSlip;
+        [Tooltip("Longitudinal slip at which a full-strength ABS (spec.absStrength 1) releases the brake (design: keep slip below 12 %). For a tyre of stiffness 1, whose peak is at 20 %; on a stiffer or softer tyre it moves with the peak.")] public float releaseSlip = AbsModel.Settings.Default.ReleaseSlip;
         [Tooltip("Release slip of an ABS of vanishing strength; the threshold in use is interpolated by spec.absStrength, so a weaker system lets more slip build before it reacts.")] public float weakReleaseSlip = AbsModel.Settings.Default.WeakReleaseSlip;
         [Tooltip("Slip below which the brake is re-applied.")] public float reapplySlip = AbsModel.Settings.Default.ReapplySlip;
         [Tooltip("Release rate at full strength (fraction of full brake per second); the brake is released all the way until the wheel spins back up.")] public float releaseRate = AbsModel.Settings.Default.ReleaseRate;
@@ -240,6 +240,29 @@ namespace NoHesi
         };
     }
 
+    /// <summary>Inspector mirror of PullOverModel.Settings: how the bike is brought to a stop once the run is over.</summary>
+    [Serializable]
+    public sealed class PullOverTuning
+    {
+        [Tooltip("Deceleration (m/s²) the brakes are set for on an upright bike. 4 stops from 100 km/h in about 95 m.")] public float decelMs2 = PullOverModel.Settings.Default.DecelMs2;
+        [Tooltip("Share of that braking done by the front wheel.")] [Range(0f, 1f)] public float frontShare = PullOverModel.Settings.Default.FrontShare;
+        [Tooltip("Lean (deg) at which the brakes are released completely; they ease off in proportion below it so a leaned bike is not braked off its tyres.")] public float brakeReleaseLeanDeg = PullOverModel.Settings.Default.BrakeReleaseLeanDeg;
+        [Tooltip("The bike is steered back to its line over the distance ridden in this time (s). Shorter = tighter, but below about 0.8 s it starts to weave.")] public float pathTimeS = PullOverModel.Settings.Default.PathTimeS;
+        [Tooltip("Shortest such distance (m).")] public float minPathM = PullOverModel.Settings.Default.MinPathM;
+        [Tooltip("Largest lean asked for (deg).")] [Range(1f, 60f)] public float maxLeanDeg = PullOverModel.Settings.Default.MaxLeanDeg;
+        [Tooltip("The held line stays at least this far inside the edge of the open lanes (m), so a lane that ends does not lead into the barrier.")] public float edgeMarginM = 1f;
+
+        public PullOverModel.Settings ToSettings() => new PullOverModel.Settings
+        {
+            DecelMs2 = decelMs2,
+            FrontShare = frontShare,
+            BrakeReleaseLeanDeg = brakeReleaseLeanDeg,
+            PathTimeS = pathTimeS,
+            MinPathM = minPathM,
+            MaxLeanDeg = maxLeanDeg,
+        };
+    }
+
     /// <summary>Inspector mirror of WeightTransferModel.Settings. The rider's hang-off has one knob, lean.hangOffFraction:
     /// the controller always hands the lean model's lateral shift to the weight model.</summary>
     [Serializable]
@@ -247,7 +270,7 @@ namespace NoHesi
     {
         [Tooltip("Speed (m/s) where the rider starts tucking automatically (design: 180 km/h fully tucked).")] public float autoTuckStartMs = WeightTransferModel.Settings.Default.AutoTuckStartMs;
         [Tooltip("Speed (m/s) where the rider is fully tucked automatically.")] public float autoTuckFullMs = WeightTransferModel.Settings.Default.AutoTuckFullMs;
-        [Tooltip("How much of the rider-weight-back input counts as a tuck for the drag blend.")] [Range(0f, 1f)] public float weightBackTuckFraction = WeightTransferModel.Settings.Default.WeightBackTuckFraction;
+        [Tooltip("Tuck (drag blend) a rider with the weight fully back still holds. 0 = sitting up in the wind, as the rider pose shows (design §6.8: the automatic tuck applies unless the weight is back).")] [Range(0f, 1f)] public float weightBackTuckFraction = WeightTransferModel.Settings.Default.WeightBackTuckFraction;
 
         public WeightTransferModel.Settings ToSettings() => new WeightTransferModel.Settings
         {

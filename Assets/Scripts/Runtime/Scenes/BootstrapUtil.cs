@@ -13,10 +13,10 @@ namespace NoHesi.Scenes
     {
         /// <summary>
         /// Resources name of the PanelSettings asset the editor generates (No Hesi > Generate Build Support Assets, and
-        /// before every player build). The UI's own panel is created in code, so nothing else would reference UI
-        /// Toolkit's runtime shaders and a player build would strip them; this asset carries the references.
+        /// before every player build). The UiRoot's panel is a copy of it, and the asset carries the references that keep UI
+        /// Toolkit's runtime shaders in a player build.
         /// </summary>
-        public const string PanelSettingsResource = "NoHesiPanelSettings";
+        public const string PanelSettingsResource = UiRoot.PanelSettingsResource;
         /// <summary>Resources folder of the generated template materials that keep the shader variants of the code-created materials in a player build.</summary>
         public const string ShaderVariantsResourceFolder = "ShaderVariants";
 
@@ -24,7 +24,7 @@ namespace NoHesi.Scenes
 
         /// <summary>
         /// Loads the generated PanelSettings asset (once; kept referenced so its shaders stay loaded). With the asset in
-        /// memory the shaders it references are loaded too, so the panel the UiRoot creates in code finds them by name
+        /// memory the shaders it references are loaded too, so the panel the UiRoot makes has them
         /// in a player build exactly as it does in the Editor. Returns false when the asset has not been generated,
         /// which only matters in a player build (the build preprocessor generates it).
         /// </summary>

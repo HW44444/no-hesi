@@ -113,6 +113,13 @@ namespace NoHesi.Tests.UI
             Assert.AreEqual("lost the front at 47° of lean and 180 km/h", Text());
             s.crashCause = CrashCause.LoopOut;
             Assert.AreEqual("looped out of a wheelie at 61° and 180 km/h after 12.4 km", Text());
+            s.crashCause = CrashCause.Fall;
+            s.crashObjectTag = "";
+            Assert.AreEqual("dropped the bike at 180 km/h after 12.4 km", Text(), "tipped over on the road");
+            s.crashObjectTag = CrashInfo.WorldBoundsTag;
+            Assert.AreEqual("left the road at 180 km/h after 12.4 km", Text());
+            s.crashSpeedMs = 0f;
+            Assert.AreEqual("left the road after 12.4 km", Text());
         }
 
         [Test]

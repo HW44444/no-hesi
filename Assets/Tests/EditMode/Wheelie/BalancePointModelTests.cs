@@ -279,7 +279,7 @@ namespace NoHesi.Tests.Wheelie
             Assert.AreEqual(expectedMax, m.MaxRearBrakeForceN, 1e-3f);
             Assert.AreEqual(m.RearBrakeMomentNm(30f, expectedMax, 0f), m.RearBrakeMomentNm(30f, 1e6f, 0f), 1e-3f, "beyond the brake capacity nothing changes");
             spec.rearBrakeTorqueNm = 1e6f;
-            Assert.AreEqual(spec.tireGripDry * m.WeightN, m.MaxRearBrakeForceN, 1e-3f, "a huge brake is limited by grip");
+            Assert.AreEqual(m.MaxTractionForceN, m.MaxRearBrakeForceN, 1e-3f, "a huge brake is limited by grip");
             Assert.AreEqual(-m.MaxRearBrakeForceN * m.HeightAbovePivotM(30f, 0f), m.RearBrakeMomentNm(30f, 1e9f, 0f), 1e-2f);
             Assert.AreEqual(m.MaxRearBrakeForceN * m.HeightAbovePivotM(30f, 0f), m.MaxRearBrakeMomentNm(30f, 0f), 1e-2f);
             var cfg = m.Config; cfg.RearBrakeAuthority = 0.5f; m.Config = cfg;
@@ -296,7 +296,27 @@ namespace NoHesi.Tests.Wheelie
             Assert.Greater(at20, 0f);
             Assert.AreEqual(4f * at20, at40, 1e-3f * at40);
             Assert.Less(m.AeroMomentNm(45f, 20f, 0f), at20);
-            Assert.Less(m.DragForceN(30f, -1f), m.DragForceN(30f, 0f), "tucked (rider back) drag is lower");
+            // The drag follows the same tuck rule as the controller's (design §6.8).
+            Assert.AreEqual(m.DragForceN(30f, 0f), m.DragForceN(30f, -1f), 1e-3f, "below the automatic tuck the weight changes nothing");
+            Assert.Greater(m.DragForceN(60f, -1f), m.DragForceN(60f, 0f), "at speed the rider who sits back is out of the tuck");
+            var weights = new WeightTransferModel(m.Spec);
+            foreach (float v in new[] { 10f, 47f, 70f })
+                foreach (float w in new[] { -1f, -0.4f, 0f, 1f })
+                {
+                    float cda = weights.Compute(new WeightTransferModel.Input { SpeedMs = v, RiderWeight = w }).CdA;
+                    Assert.AreEqual(0.5f * m.Config.AirDensity * cda * v * v, m.DragForceN(v, w), 1e-2f, v + " m/s, weight " + w);
+                }
+        }
+
+        [Test]
+        public void MaxTraction_IsTheTyreModelsOwnGripWithTheWholeWeightOnTheRear()
+        {
+            foreach (var spec in BikeCatalog.All)
+            {
+                var m = new BalancePointModel(spec);
+                Assert.AreEqual(new TireModel(spec).RearGripCarryingAll() * m.WeightN, m.MaxTractionForceN, 0.01f, spec.id);
+                Assert.Less(m.MaxTractionForceN, spec.tireGripDry * m.WeightN, spec.id);
+            }
         }
 
         [Test]
@@ -326,7 +346,8 @@ namespace NoHesi.Tests.Wheelie
             }
             Assert.Less(m.RequiredDriveForceToHold(30f, 0f, 40f), m.RequiredDriveForceToHold(30f, 0f, 0f), "drag above the CoM helps hold the nose up");
             Assert.AreEqual(m.RequiredDriveForceToHold(30f, 0f) / m.MaxTractionForceN, m.RequiredDriveFractionOfTraction(30f, 0f), 1e-6f);
-            Assert.Less(m.RequiredDriveFractionOfTraction(0f, 0f), 1f, "the stock tyre can lift the front");
+            Assert.Less(m.RequiredDriveFractionOfTraction(0f, -1f), 0.9f, "the stock tyre lifts the front with the weight back");
+            Assert.Less(m.LiftForceN(0f), m.MaxTractionForceN, "and just unloads it with a neutral rider");
         }
 
         // ---------------------------------------------------------------- scenario 3: integration

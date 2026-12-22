@@ -186,7 +186,7 @@ namespace NoHesi
         }
 
         static WheelCollider CreateWheel(Transform root, string name, Vector3 axlePosOnGround, BikeSpec spec, BuildSettings s, float radius,
-            float travel, float spring, float damper, float wheelMass, float staticLoad, float stiffness)
+            float travel, float spring, float damper, float wheelMass, float staticLoad, float tireStiffness)
         {
             travel = Mathf.Max(0.02f, travel);
             spring = Mathf.Max(1000f, spring);
@@ -212,12 +212,8 @@ namespace NoHesi
             js.damper = Mathf.Max(0f, damper);
             js.targetPosition = s.targetPositionZeroIsExtended ? restFromExtended : 1f - restFromExtended;
             w.suspensionSpring = js;
-            var fc = w.forwardFriction;
-            fc.extremumSlip = 0.2f; fc.extremumValue = spec.tireGripDry; fc.asymptoteSlip = 0.6f; fc.asymptoteValue = spec.tireGripDry * 0.75f; fc.stiffness = Mathf.Max(0.2f, stiffness);
-            w.forwardFriction = fc;
-            var sc = w.sidewaysFriction;
-            sc.extremumSlip = 0.25f; sc.extremumValue = spec.tireGripDry; sc.asymptoteSlip = 0.6f; sc.asymptoteValue = spec.tireGripDry * 0.8f; sc.stiffness = Mathf.Max(0.2f, stiffness);
-            w.sidewaysFriction = sc;
+            // The tyre model's own curve for a tyre at rest under its static load; the controller replaces it every step.
+            MotorcycleController.ApplyFriction(w, new TireModel(spec).Evaluate(staticLoad, staticLoad, 0f, 0f, 1f, tireStiffness, 0f, 0f));
             w.motorTorque = 0f;
             w.brakeTorque = 0f;
             return w;

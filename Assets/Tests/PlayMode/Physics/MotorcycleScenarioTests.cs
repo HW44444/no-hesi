@@ -181,7 +181,7 @@ namespace NoHesi.Tests.PlayMode
             // Apply steer and let the lean build up.
             yield return BikeTestRig.SimulateSeconds(1.5f, t =>
             {
-                input.Next = new RiderInput { Steer = 0.6f, Throttle = BikeTestRig.HoldSpeedThrottle(30f, bike.Telemetry.SpeedMs) };
+                input.Next = new RiderInput { Steer = 0.5f, Throttle = BikeTestRig.HoldSpeedThrottle(30f, bike.Telemetry.SpeedMs) };
                 return true;
             });
             float minLean = float.MaxValue, maxLean = float.MinValue, minYaw = float.MaxValue, maxSlip = 0f, yawSum = 0f;
@@ -189,7 +189,7 @@ namespace NoHesi.Tests.PlayMode
             yield return BikeTestRig.SimulateSeconds(3f, t =>
             {
                 var tm = bike.Telemetry;
-                input.Next = new RiderInput { Steer = 0.6f, Throttle = BikeTestRig.HoldSpeedThrottle(30f, tm.SpeedMs) };
+                input.Next = new RiderInput { Steer = 0.5f, Throttle = BikeTestRig.HoldSpeedThrottle(30f, tm.SpeedMs) };
                 minLean = Mathf.Min(minLean, tm.LeanDeg);
                 maxLean = Mathf.Max(maxLean, tm.LeanDeg);
                 minYaw = Mathf.Min(minYaw, tm.YawRateDegS);
@@ -200,7 +200,7 @@ namespace NoHesi.Tests.PlayMode
             });
             Assert.Greater(steps, 250);
             float target = bike.LastLeanOutput.TargetLeanDeg;
-            Assert.That(target, Is.InRange(35f, 45f), "steer 0.6 at 30 m/s commands about 40 degrees; target " + target);
+            Assert.That(target, Is.InRange(35f, 45f), "steer 0.5 at 30 m/s commands about 39 degrees; target " + target);
             Assert.GreaterOrEqual(minLean, target - 6f, "the lean holds on its target; min " + minLean + ", target " + target);
             Assert.LessOrEqual(maxLean, target + 6f, "max " + maxLean + ", target " + target);
             Assert.Greater(minYaw, 0f, "turning right = positive yaw rate throughout; min " + minYaw);

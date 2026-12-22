@@ -1,5 +1,10 @@
 using UnityEngine;
 using UnityEngine.Rendering;
+#if UNITY_6000_0_OR_NEWER
+using PhysMat = UnityEngine.PhysicsMaterial;                    // Unity 6 renamed the type; the old name is a compile error there
+#else
+using PhysMat = UnityEngine.PhysicMaterial;                     // the compile check's Unity 2021.3 reference assemblies
+#endif
 
 namespace NoHesi.Environment
 {
@@ -27,9 +32,7 @@ namespace NoHesi.Environment
         public float StartDistance, EndDistance;
         public bool Active => Root.activeSelf;
 
-#pragma warning disable 618   // PhysicMaterial: renamed PhysicsMaterial in Unity 6; the compile check's 2021.3 references have only the old name
-        public RoadSegmentView(Transform parent, RoadMaterials mats, PhysicMaterial physics)
-#pragma warning restore 618
+        public RoadSegmentView(Transform parent, RoadMaterials mats, PhysMat physics)
         {
             materials = mats;
             Root = new GameObject("RoadSegment");
@@ -61,9 +64,7 @@ namespace NoHesi.Environment
             return m;
         }
 
-#pragma warning disable 618   // PhysicMaterial: see the constructor
-        MeshRenderer Make(string name, Mesh mesh, Material[] mats, int layer, string tag, bool collider, PhysicMaterial physics, out MeshCollider mc)
-#pragma warning restore 618
+        MeshRenderer Make(string name, Mesh mesh, Material[] mats, int layer, string tag, bool collider, PhysMat physics, out MeshCollider mc)
         {
             var go = new GameObject(name);
             go.layer = layer;

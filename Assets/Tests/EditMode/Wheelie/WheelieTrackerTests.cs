@@ -1,5 +1,6 @@
 using System.Collections.Generic;
 using NoHesi.Core;
+using NoHesi.Core.Police;
 using NUnit.Framework;
 
 namespace NoHesi.Tests.Wheelie
@@ -549,6 +550,62 @@ namespace NoHesi.Tests.Wheelie
             Assert.AreEqual(0, s.Tracker.Count);
             Assert.False(s.Tracker.HasResult);
             Assert.AreEqual(WheelieTracker.Phase.Idle, s.Tracker.CurrentPhase);
+        }
+
+        [Test]
+        public void EndNow_RecordsAWheelieInTheAir_WithoutALanding()
+        {
+            var s = new Script();
+            s.Run(3f, t => Up(30f));
+            Assert.AreEqual(1, s.Started);
+            Assert.IsTrue(s.Tracker.EndNow());
+            var r = s.Tracker.LastResult;
+            Assert.AreEqual(3f, r.DurationS, 0.02f);
+            Assert.AreEqual(60f, r.DistanceM, 0.5f);
+            Assert.AreEqual(30f, r.MaxAngleDeg, 1e-3f);
+            Assert.AreEqual(Balance, r.BalancePointDeg, 1e-2f);
+            Assert.IsTrue(r.Crashed, "never landed: priced like one that ended in a crash");
+            Assert.IsFalse(r.LoopedOut);
+            Assert.AreEqual(0, new WheelieScorer().Reward(in r));
+            Assert.AreEqual(WheelieTracker.Phase.Idle, s.Tracker.CurrentPhase);
+            Assert.IsFalse(s.Tracker.EndNow(), "only once");
+            Assert.AreEqual(1, s.Tracker.Count);
+
+            // The bests and the count of the run see it.
+            var stats = new RunStats();
+            Assert.AreEqual(0, RunAccounting.CreditWheelie(null, stats, in r));
+            Assert.AreEqual(1, stats.WheelieCount);
+            Assert.AreEqual(0, stats.LoopOuts);
+            Assert.AreEqual(r.DistanceM, stats.LongestWheelieM, 1e-3f);
+            Assert.AreEqual(r.DurationS, stats.LongestWheelieS, 1e-3f);
+        }
+
+        [Test]
+        public void EndNow_DuringTheConfirmationOfALanding_PaysTheLandedWheelie()
+        {
+            var s = new Script();
+            s.Run(3f, t => Up(30f, 20f, -20f));
+            // Down for 0.05 s: not confirmed yet, and the landing judge is still watching the fork.
+            s.Run(0.05f, t => { var g = Grounded(); g.LandingJudgePending = true; g.JudgedLanding = LandingQuality.Slam; return g; });
+            Assert.AreEqual(0, s.Ended);
+            Assert.IsTrue(s.Tracker.EndNow());
+            var r = s.Tracker.LastResult;
+            Assert.IsFalse(r.Crashed);
+            Assert.AreEqual(20f, r.LandingPitchRateDegS, 1e-3f);
+            Assert.Greater(r.LandingQuality, WheelieTracker.CleanLandingQuality, "judged by its own touchdown, not by an older verdict");
+            Assert.AreEqual(3f, r.DurationS, 0.02f);
+            Assert.Greater(new WheelieScorer().Reward(in r), 0);
+        }
+
+        [Test]
+        public void EndNow_DropsALiftThatHadNotCounted()
+        {
+            var s = new Script();
+            Assert.IsFalse(s.Tracker.EndNow());
+            s.Run(0.3f, t => Up(20f));
+            Assert.IsFalse(s.Tracker.EndNow());
+            Assert.IsFalse(s.Tracker.HasResult);
+            Assert.AreEqual(0, s.Tracker.Count);
         }
 
         [Test]

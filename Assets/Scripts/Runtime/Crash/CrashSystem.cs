@@ -435,7 +435,7 @@ namespace NoHesi
             {
                 lastLandingQuality = verdict.Quality;
                 if (verdict.Quality > LandingQuality.Clean) controller.ApplyLanding(verdict.JitterS, verdict.SpeedLossFraction);
-                if (verdict.Quality == LandingQuality.Slam && notifySlamLandings) RunEvents.RaiseNotification(TextSlam);
+                if (verdict.Quality == LandingQuality.Slam && notifySlamLandings && !Police.RunDirector.RunIsOver) RunEvents.RaiseNotification(TextSlam);
                 LandingJudged?.Invoke(verdict.Quality);
             }
             lastVelocity = controller.Velocity;
@@ -524,7 +524,8 @@ namespace NoHesi
                 RunEvents.RaiseCrashed(lastCrash);
                 raising = false;
             }
-            if (notify) RunEvents.RaiseNotification(CauseText(cause));
+            // Leaving the road is announced by the rule that ended the ride; after the run nothing is announced over its summary.
+            if (notify && lastCrash.ObjectTag != CrashInfo.WorldBoundsTag && !Police.RunDirector.RunIsOver) RunEvents.RaiseNotification(CauseText(cause));
         }
 
         static string CauseText(CrashCause cause)

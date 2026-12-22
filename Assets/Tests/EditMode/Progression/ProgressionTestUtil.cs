@@ -75,9 +75,9 @@ namespace NoHesi.Tests.Progression
             longestLockS = 0f;
             while (v > 3f && n < 5000)
             {
-                float fraction = abs.Step((v - w * r) / v, v, true, spec.absStrength, dt);
                 float load = weight.Compute(new WeightTransferModel.Input { LongitudinalAccel = accel, SpeedMs = v }).FrontLoadN;
-                var grip = tyre.Evaluate(load, tyre.FrontReferenceLoadN, 0f, wetness, surfaceGrip, spec.frontTireStiffness, 0f, 0f);
+                var grip = tyre.Evaluate(load, tyre.FrontReferenceLoadN, 0f, wetness, surfaceGrip, spec.frontTireStiffness, (v - w * r) / v, 0f);
+                float fraction = abs.Step(grip.ReferredForwardSlip, v, true, spec.absStrength, dt);
                 float sum = 0f;
                 for (int k = 0; k < sub; k++)
                 {

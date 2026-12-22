@@ -25,6 +25,7 @@ namespace NoHesi.Tests.PlayMode.UI
         {
             GameServices.Clear();
             RunEvents.ClearAll();
+            if (UiRoot.Current != null) Object.DestroyImmediate(UiRoot.Current.gameObject);     // left by another fixture
             uiGo = new GameObject("UiRoot");
             ui = uiGo.AddComponent<UiRoot>();
         }
@@ -32,9 +33,12 @@ namespace NoHesi.Tests.PlayMode.UI
         [TearDown]
         public void TearDown()
         {
-            if (hudGo != null) Object.Destroy(hudGo);
-            if (playerGo != null) Object.Destroy(playerGo);
-            if (uiGo != null) Object.Destroy(uiGo);
+            // DestroyImmediate: the framework runs the next SetUp in this same frame, and a UiRoot that is only marked for
+            // destruction is still UiRoot.Current, so the next test's root would destroy itself.
+            if (hudGo != null) Object.DestroyImmediate(hudGo);
+            if (playerGo != null) Object.DestroyImmediate(playerGo);
+            if (uiGo != null) Object.DestroyImmediate(uiGo);
+            if (UiRoot.Current != null) Object.DestroyImmediate(UiRoot.Current.gameObject);
             hudGo = null; playerGo = null; uiGo = null; hud = null; player = null; ui = null;
             Time.timeScale = 1f;
             GameServices.Clear();
@@ -187,7 +191,7 @@ namespace NoHesi.Tests.PlayMode.UI
             Assert.IsFalse(pause.IsShown);
             Assert.AreEqual(1f, Time.timeScale, 1e-6f);
             Assert.IsNull(ui.Navigation.Active);
-            Object.Destroy(go);
+            Object.DestroyImmediate(go);
         }
 
         [UnityTest]
@@ -206,7 +210,7 @@ namespace NoHesi.Tests.PlayMode.UI
             summary.Hide();
             yield return null;
             Assert.IsFalse(summary.IsShown);
-            Object.Destroy(go);
+            Object.DestroyImmediate(go);
         }
             // ------------------------------------------------------------------ menus (design §13.2)
 
@@ -278,7 +282,7 @@ namespace NoHesi.Tests.PlayMode.UI
             ui.Navigation.Active.OnCancel();
             yield return null;
             Assert.IsFalse(stats.IsVisible);
-            Object.Destroy(go);
+            Object.DestroyImmediate(go);
         }
 
         [UnityTest]
@@ -320,7 +324,7 @@ namespace NoHesi.Tests.PlayMode.UI
             while (t < 1f) { yield return null; t += Time.unscaledDeltaTime; }
             Assert.AreEqual("Buy", buy.text);
             Assert.IsFalse(save.data.OwnsBike(BikeCatalog.Kestrel650));
-            Object.Destroy(go);
+            Object.DestroyImmediate(go);
         }
 
         [UnityTest]
@@ -364,7 +368,7 @@ namespace NoHesi.Tests.PlayMode.UI
             Assert.IsFalse(settings.IsCapturing);
             Assert.IsFalse(ui.Navigation.Suspended);
             Assert.Greater(save.saves, 0);
-            Object.Destroy(go);
+            Object.DestroyImmediate(go);
         }
 
         [UnityTest]

@@ -35,7 +35,9 @@ namespace NoHesi.Core
             public float MidSpeedMs;
             /// <summary>Speed (m/s) from which full steer reaches the maximum lean (design: 90 km/h).</summary>
             public float FullLeanSpeedMs;
-            /// <summary>Speed at which the high-speed authority roll-off equals 1 (it falls as 1/(1+(v/vHigh)²) above).</summary>
+            /// <summary>Speed at which the high-speed authority roll-off equals 1 (it falls as 1/(1+(v/vHigh)²) above). High enough
+            /// that full steer still reaches the lean the road's tightest turn needs at the highest police minimum (200 km/h,
+            /// RoadLayoutSettings.MaxLeanDeg) on every bike that is held to it.</summary>
             public float AuthorityReferenceMs;
             /// <summary>Lean limit when StabilityAssist is on (deg).</summary>
             public float StabilityAssistMaxLeanDeg;
@@ -165,7 +167,7 @@ namespace NoHesi.Core
                 FullSteerLeanFractionAtMid = 0.6f,
                 MidSpeedMs = 11.1f,
                 FullLeanSpeedMs = 25f,
-                AuthorityReferenceMs = 25f,
+                AuthorityReferenceMs = 40f,
                 StabilityAssistMaxLeanDeg = 50f,
                 StabilityAssistExtraRighting = 0.25f,
                 GripLeanUtilisation = 0.9f,
@@ -302,6 +304,7 @@ namespace NoHesi.Core
         /// <summary>Yaw inertia estimate used by the yaw assist (kg·m²).</summary>
         public float YawInertiaEstimate => spec.TotalMassKg * spec.wheelbaseM * spec.wheelbaseM / 8f;
 
+        /// <summary>Largest lean the controller allows (deg): the spec's, or the stability assist's limit when that is lower.</summary>
         public float MaxLeanDeg => cfg.StabilityAssist ? MathUtil.Min(spec.maxLeanDeg, cfg.StabilityAssistMaxLeanDeg) : spec.maxLeanDeg;
 
         /// <summary>Clears the shaping state and assumes the bars are centred (so a step input after a reset is shaped).</summary>
@@ -400,7 +403,9 @@ namespace NoHesi.Core
         public float TargetLeanDeg(float steer, float speedMs, float gripMultiplier, float gripLeanLimitDeg)
         {
             steer = MathUtil.Clamp(steer, -1f, 1f);
-            float fullLean = MathUtil.Min(89f, MaxLeanDeg * FullSteerLeanFraction(speedMs));
+            // The bike's own lean range, not the stability assist's: the assist only caps the result (LeanLimitDeg). Scaling the
+            // whole curve down to its 50° would take a quarter of the steering away at every lean.
+            float fullLean = MathUtil.Min(89f, spec.maxLeanDeg * FullSteerLeanFraction(speedMs));
             float tanFull = MathUtil.Tan(fullLean * MathUtil.Deg2Rad);
             float tanTarget = steer * tanFull * SteerAuthority(speedMs);
             float lean = MathUtil.Atan(tanTarget) * MathUtil.Rad2Deg;

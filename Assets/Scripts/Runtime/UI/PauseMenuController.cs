@@ -38,6 +38,7 @@ namespace NoHesi.UI
         Button pendingConfirm;
         string pendingOriginalText;
         bool directorHandledPause, tookOverPause;
+        AxisButton pauseAxis;           // the Pause action when it is bound to a pad axis (d-pad, trigger)
 
         public bool IsShown => shown;
         public bool IsPaused => director != null ? director.IsPaused : selfPaused;
@@ -103,18 +104,20 @@ namespace NoHesi.UI
         }
 
         /// <summary>
-        /// The key / button bound to Pause closes the menu it opened. UiNavigation's fixed cancel keys (Escape, B,
+        /// The key, button or pad axis bound to Pause closes the menu it opened. UiNavigation's fixed cancel keys (Escape, B,
         /// Start) cover the defaults only; after a rebind the player expects the new key to work both ways. Ignored
         /// while a dialog (Settings) is on top or the menu is still in its input lock-out.
         /// </summary>
         bool PauseBindingPressed()
         {
+            if (!(GameServices.Input is LegacyInputSource source) || source.bindings == null) return false;
+            var b = source.bindings;
+            // Stepped on every frame the menu is up, before any early return, so that its held state stays current.
+            bool axisPressed = pauseAxis.Step(b.joyPauseAxis, LegacyInputSource.SafeAxis(b.joyPauseAxis), b.axisButtonThreshold, b.axisButtonHysteresis);
             var ui = UiRoot.Current;
             var nav = ui != null ? ui.Navigation : null;
             if (nav == null || group == null || nav.Active != group || nav.Suspended || !nav.IsArmed(group)) return false;
-            if (!(GameServices.Input is LegacyInputSource source) || source.bindings == null) return false;
-            var b = source.bindings;
-            return (b.pause != KeyCode.None && Input.GetKeyDown(b.pause)) || (b.joyPause != KeyCode.None && Input.GetKeyDown(b.joyPause));
+            return axisPressed || (b.pause != KeyCode.None && Input.GetKeyDown(b.pause)) || (b.joyPause != KeyCode.None && Input.GetKeyDown(b.joyPause));
         }
 
         // ------------------------------------------------------------------ pause state
@@ -159,6 +162,7 @@ namespace NoHesi.UI
                 ui.Navigation.Add(group, resume); ui.Navigation.Add(group, restartButton); ui.Navigation.Add(group, settingsButton); ui.Navigation.Add(group, quitButton);
             }
             shown = true;
+            pauseAxis.Reset();          // the deflection that opened the menu is not a press in it
             // While the menu is up, UiNavigation owns the pause/cancel keys (so Escape inside Settings closes the
             // dialog instead of resuming the run); the director's own pause toggle is handed back on hide.
             if (director != null && !tookOverPause)
@@ -227,13 +231,14 @@ namespace NoHesi.UI
         }
 
         /// <summary>
-        /// Ends the run as <see cref="RunEndReason.Quit"/> through the director first, so RunEvents.RunEnded is
-        /// raised and the SaveSystem credits the abandoned run (money, distance, bests) before the scene changes.
+        /// Ends the run through the director first (<see cref="RunDirector.EndRunEarly"/>: a run already crashed or caught
+        /// keeps that outcome), so RunEvents.RunEnded is raised and the SaveSystem credits the abandoned run (money,
+        /// distance, bests) before the scene changes.
         /// </summary>
         public void QuitToMenu()
         {
             HideMenu();
-            if (director != null && director.IsRunning) director.EndRun(RunEndReason.Quit);
+            if (director != null && director.IsRunning) director.EndRunEarly();
             if (director != null) director.SetPaused(false); else SetPaused(false);
             if (!UiScenes.SaveAndLoad(mainMenuSceneName)) SetPaused(false);
         }

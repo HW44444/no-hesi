@@ -82,6 +82,7 @@ namespace NoHesi
         bool wasCrashed;
         bool assistUsedThisWheelie;
         bool startRaised;
+        bool runOver;               // EndForRun: nothing is a wheelie any more until the next run or reset
         float lastDistance;
         float groundSpeed, groundDistance;
         float frontRimSpeedAirMs;
@@ -182,6 +183,7 @@ namespace NoHesi
         void SyncTuning()
         {
             balanceModel.Config = balance.ToSettings();
+            if (controller != null && controller.WeightTransfer != null) balanceModel.Posture = controller.WeightTransfer.Config;
             loopOutDetector.Config = balance.ToLoopOutSettings();
             tracker.Config = tracking.ToSettings();
             scorer.AssistPayoutScale = scoring.assistPayoutScale;
@@ -197,6 +199,7 @@ namespace NoHesi
             externalCrash = false;
             externalLoopOutPending = false;
             startRaised = false;
+            runOver = false;
             groundDistance = 0f;
             frontRimSpeedAirMs = 0f;
             lastTankSlapperS = 0f;
@@ -213,6 +216,30 @@ namespace NoHesi
             ResetState();
             hasResult = false;
             lastResult = default;
+        }
+
+        /// <summary>
+        /// The run is about to end: a wheelie still in progress ends with it, so its distance, duration and count are in the
+        /// summary and the personal bests. Landed already = paid; still in the air = recorded without money, as in a crash.
+        /// </summary>
+        public void EndForRun()
+        {
+            runOver = true;
+            if (tracker != null && tracker.EndNow()) FinishWheelie();
+        }
+
+        /// <summary>Prices the tracker's finished wheelie and announces it.</summary>
+        void FinishWheelie()
+        {
+            // A loop-out before the lift had counted ends as a wheelie too: listeners always get the pair.
+            if (!startRaised) RunEvents.RaiseWheelieStarted();
+            startRaised = false;
+            var r = tracker.LastResult;
+            r.Reward = scorer.Reward(in r, assistUsedThisWheelie);
+            lastResult = r;
+            hasResult = true;
+            assistUsedThisWheelie = false;
+            RunEvents.RaiseWheelieEnded(r);
         }
 
         public void SetAssist(bool enabled)
@@ -355,7 +382,7 @@ namespace NoHesi
                 DistanceM = groundDistance,
                 BalanceAngleDeg = balanceDeg,
                 LoopOut = loopOutNow,
-                Crashed = crashed && !loopOutNow,
+                Crashed = (crashed || runOver) && !loopOutNow,
                 LandingJudgePending = judge != null && judge.Watching,
                 JudgedLanding = judge != null ? judge.LastQuality : LandingQuality.None,
             };
@@ -368,18 +395,8 @@ namespace NoHesi
                     RunEvents.RaiseWheelieStarted();
                     break;
                 case WheelieTracker.Event.Ended:
-                    {
-                        // A loop-out before the lift had counted ends as a wheelie too: listeners always get the pair.
-                        if (!startRaised) RunEvents.RaiseWheelieStarted();
-                        startRaised = false;
-                        var r = tracker.LastResult;
-                        r.Reward = scorer.Reward(in r, assistUsedThisWheelie);
-                        lastResult = r;
-                        hasResult = true;
-                        assistUsedThisWheelie = false;
-                        RunEvents.RaiseWheelieEnded(r);
-                        break;
-                    }
+                    FinishWheelie();
+                    break;
             }
             if (tracker.IsActive && assistEnabled) assistUsedThisWheelie = true;
 

@@ -199,7 +199,9 @@ namespace NoHesi.Core.UI
                         case CrashCause.LowSide: return "Lost the front at " + Degrees(s.maxLeanDeg) + " of lean" + (hasCrashSpeed ? " and " + FormatSpeedWithUnit(s.crashSpeedMs, unit) : speedNote);
                         case CrashCause.HighSide: return "High-sided under power" + speedNote;
                         case CrashCause.ExtremeLean: return "Leaned past the limit (" + Degrees(s.maxLeanDeg) + ")" + speedNote;
-                        case CrashCause.Fall: return "Fell off the road after " + FormatDistanceWithUnit(s.distanceM, unit);
+                        case CrashCause.Fall:
+                            // One cause, two events: leaving the road (the world-bounds rule tags it) and a bike that tips over on it.
+                            return (s.crashObjectTag == CrashInfo.WorldBoundsTag ? "Left the road" : "Dropped the bike") + at + " after " + FormatDistanceWithUnit(s.distanceM, unit);
                         default: return CollisionPhrase(s.crashObjectTag) + at + " after " + FormatDistanceWithUnit(s.distanceM, unit) + (hasCrashSpeed ? "" : speedNote);
                     }
                 default:

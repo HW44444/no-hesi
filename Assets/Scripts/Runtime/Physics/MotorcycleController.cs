@@ -80,6 +80,7 @@ namespace NoHesi
         public TireTuning tire = new TireTuning();
         public AbsTuning abs = new AbsTuning();
         public WeightTransferTuning weightTransfer = new WeightTransferTuning();
+        [Tooltip("How the bike stops by itself after a run that ended without a crash (SetRideOver).")] public PullOverTuning pullOver = new PullOverTuning();
 
         [Header("Debug")]
         [Tooltip("Draw the centre of mass, the lean target and the applied forces as gizmos.")] public bool drawGizmos = true;
@@ -98,6 +99,7 @@ namespace NoHesi
         TireModel tireModel;
         WeightTransferModel weightModel;
         AbsModel absFront, absRear;
+        readonly PullOverModel pullOverModel = new PullOverModel();
 
         // ---- state ----
         IRiderInputSource inputSource;
@@ -107,6 +109,8 @@ namespace NoHesi
         bool riderOffsetExternal;
         float pitchTorqueBuffer;
         bool crashed;
+        bool rideOver, lineHeld;
+        float heldLineM;
         float gripMultiplier = 1f;
         Vector3 prevVelocity;
         bool hasPrevVelocity;
@@ -133,6 +137,9 @@ namespace NoHesi
         bool onBridge;
         Vector3 roadRight;
         bool hasRoadRight;
+        bool onRoad;
+        Vector3 roadForward;
+        float roadCurvature, roadLateralM, roadHalfWidthM;
         // driveline
         float bareRearWheelMass = -1f, appliedReflectedInertia;
         float drivelineAccel;
@@ -151,12 +158,14 @@ namespace NoHesi
         public WheelCollider RearWheel => rearWheel;
         public Vector3 Velocity => body != null ? body.GetPointVelocity(body.worldCenterOfMass) : Vector3.zero;
         public bool IsCrashed => crashed;
+        /// <summary>True once the run is over and the bike brings itself to a stop; the player's controls are ignored.</summary>
+        public bool IsRideOver => rideOver;
         public float CurrentGripMultiplier => gripMultiplier;
         /// <summary>Weather grip multiplier at the bike's own position (a tunnel deck is drier than the open road).</summary>
         public float LocalWeatherGripMultiplier => localWeatherGrip;
         /// <summary>Engine inertia currently added to the rear wheel (kg·m²; 0 while the clutch slips or the option is off).</summary>
         public float ReflectedEngineInertia => appliedReflectedInertia;
-        /// <summary>The input consumed by the last physics step (raw, before the crash zeroing).</summary>
+        /// <summary>The input consumed by the last physics step (raw, before the crash zeroing; the pull-over's own once the ride is over).</summary>
         public RiderInput LastInput => lastInput;
         public EngineModel Engine => engineModel;
         public LeanModel Lean => leanModel;
@@ -287,6 +296,7 @@ namespace NoHesi
             landingJitterTimer = landingJitterDuration = landingJitterPhase = 0f;
             landingSpeedToShedMs = landingShedTimeLeftS = 0f;
             crashed = false;
+            SetRideOver(false);
             prevVelocity = velocity;
             hasPrevVelocity = true;
             odometer = 0f;
@@ -382,6 +392,46 @@ namespace NoHesi
             }
         }
 
+        /// <summary>
+        /// The run is over without a crash (true): the rider shuts the throttle, brakes to a stop and stays in the lane, because
+        /// the player's keys and stick work the summary screen from now on. Every step still reads (and drops) the input source.
+        /// Cleared by false and by ResetTo.
+        /// </summary>
+        public void SetRideOver(bool value)
+        {
+            rideOver = value;
+            lineHeld = false;
+        }
+
+        /// <summary>This step's input of the PullOverModel, from the last telemetry and the last road sample.</summary>
+        RiderInput PullOverInput()
+        {
+            pullOverModel.Config = pullOver.ToSettings();
+            float speed = Mathf.Max(0f, telemetry.SpeedMs);
+            if (onRoad)
+            {
+                if (!lineHeld) { heldLineM = roadLateralM; lineHeld = true; }
+                float reach = Mathf.Max(0f, roadHalfWidthM - Mathf.Max(0f, pullOver.edgeMarginM));
+                heldLineM = Mathf.Clamp(heldLineM, -reach, reach);
+            }
+            Vector3 heading = HeadingOf(cachedTransform);
+            var ride = new PullOverModel.Input
+            {
+                SpeedMs = speed,
+                LeanDeg = telemetry.LeanDeg,
+                OnRoad = onRoad,
+                RoadCurvature = roadCurvature,
+                HeadingErrorRad = onRoad ? Mathf.Atan2(Vector3.Dot(heading, roadRight), Vector3.Dot(heading, roadForward)) : 0f,
+                LineErrorM = roadLateralM - heldLineM,
+                FullSteerLeanDeg = leanModel.TargetLeanDeg(1f, speed, 1f),
+            };
+            var o = pullOverModel.Ride(in ride, spec);
+            // The model steers in lean commands: undo the expert mode's inverted bars, and balance by hand where that mode leaves it to the rider.
+            o.Steer = o.Steer * leanModel.SteerMappingSign(speed)
+                    + (1f - Mathf.Clamp01(lean.lowSpeedAssist)) * LeanModel.BalanceSteer(telemetry.LeanDeg, telemetry.LeanRateDegS, speed);
+            return o.Clamped();
+        }
+
         public void SetWheelieInfo(float balancePointDeg, float marginDeg, bool active)
         {
             wheelieBalancePointDeg = balancePointDeg;
@@ -414,6 +464,7 @@ namespace NoHesi
             // ---- 1. Input ----
             if (inputSource == null) inputSource = GameServices.Input;
             RiderInput input = inputSource != null ? inputSource.Read().Clamped() : RiderInput.None;
+            if (rideOver && !crashed) input = PullOverInput();
             lastInput = input;
             RiderInput control = crashed ? RiderInput.None : input;
             // Wheelie assist (design §7.8): rear brake added, throttle cut, before anything consumes the input, so the
@@ -519,7 +570,7 @@ namespace NoHesi
             ApplyFriction(rearWheel, gripR);
 
             // ---- 7. Engine ----
-            engineModel.RearSlip = rearSlipF;                         // ECU traction control acts on the rear's forward slip
+            engineModel.RearSlip = gripR.ReferredForwardSlip;         // ECU traction control acts on the rear's forward slip, as a share of the tyre's peak
             engineModel.Step(control.Throttle, control.Clutch, control.ShiftUp, control.ShiftDown, rearRadS, rearGrounded, dt);
             float driveTorque = crashed ? 0f : engineModel.DriveTorqueNm;
             // With the clutch locked the engine turns with the wheel: the wheel gets the reflected engine inertia, so slip
@@ -533,8 +584,8 @@ namespace NoHesi
             if (!settling) rearWheel.motorTorque = driveTorque + inertiaTorque;      // the spin-up owns motorTorque for its few steps
 
             // ---- 8. Brakes with ABS ----
-            float frontAbs = absFront.Step(frontSlipF, speed, frontGrounded, spec.absStrength, dt);
-            float rearAbs = absRear.Step(rearSlipF, speed, rearGrounded, spec.absStrength * abs.rearStrengthFraction, dt);
+            float frontAbs = absFront.Step(gripF.ReferredForwardSlip, speed, frontGrounded, spec.absStrength, dt);
+            float rearAbs = absRear.Step(gripR.ReferredForwardSlip, speed, rearGrounded, spec.absStrength * abs.rearStrengthFraction, dt);
             float frontBrake = crashed ? 0f : control.FrontBrake * spec.frontBrakeTorqueNm * frontAbs;
             float rearBrake = crashed ? 0f : control.RearBrake * spec.rearBrakeTorqueNm * rearAbs;
             frontWheel.brakeTorque = frontBrake;
@@ -717,6 +768,7 @@ namespace NoHesi
             }
             onBridge = false;
             hasRoadRight = false;
+            onRoad = false;
             bool hasSurface = false;
             SurfaceState surface = default;
             if (road != null)
@@ -726,6 +778,14 @@ namespace NoHesi
                 {
                     onBridge = sample.OnBridge;
                     if (sample.Right.sqrMagnitude > 0.5f) { roadRight = sample.Right; hasRoadRight = true; }
+                    if (hasRoadRight && sample.Forward.sqrMagnitude > 0.5f)
+                    {
+                        onRoad = true;
+                        roadForward = sample.Forward;
+                        roadCurvature = sample.Curvature;
+                        roadLateralM = sample.LateralOffset;
+                        roadHalfWidthM = 0.5f * Mathf.Max(1, sample.LaneCount) * sample.LaneWidth;
+                    }
                     if (sample.Surface.GripMultiplier > 0f) { surface = sample.Surface; hasSurface = true; }
                 }
             }
@@ -764,7 +824,8 @@ namespace NoHesi
             return windDirection * (windMs * windBlend);
         }
 
-        static void ApplyFriction(WheelCollider wheel, in WheelGrip grip)
+        /// <summary>Writes a tyre-model result into a wheel's two friction curves.</summary>
+        internal static void ApplyFriction(WheelCollider wheel, in WheelGrip grip)
         {
             var f = wheel.forwardFriction;
             f.extremumSlip = grip.Forward.ExtremumSlip;

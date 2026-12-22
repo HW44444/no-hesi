@@ -589,6 +589,24 @@ namespace NoHesi.Tests.Physics
         }
 
         [Test]
+        public void StabilityAssist_OnlyCapsTheLean_ItNeverWeakensTheSteering()
+        {
+            // Design §3.3: "limits lean to 50°. Disables nothing else."
+            foreach (var spec in BikeCatalog.All)
+            {
+                var plain = new LeanModel(spec);
+                var assisted = new LeanModel(spec);
+                var s = assisted.Config; s.StabilityAssist = true; assisted.Config = s;
+                for (float v = 2f; v <= 85f; v += 3f)
+                    for (float steer = 0.2f; steer <= 1f; steer += 0.2f)
+                    {
+                        float free = plain.TargetLeanDeg(steer, v, 1f);
+                        Assert.AreEqual(MathUtil.Min(50f, free), assisted.TargetLeanDeg(steer, v, 1f), 1e-3f, $"{spec.id} steer {steer:0.0} at {v} m/s");
+                    }
+            }
+        }
+
+        [Test]
         public void LateralComShift_FollowsLeanSign()
         {
             var spec = Spec();
@@ -612,10 +630,11 @@ namespace NoHesi.Tests.Physics
         public void GripLeanLimit_AHeldSteerInputNeverAsksTheTyresForMoreThanTheyHave()
         {
             // The controller steers to the kinematic radius of the lean, so the tyres must supply g·tan(lean). For every
-            // catalog bike, speed and condition the settled full-steer target stays inside the friction at that lean.
+            // catalog bike, tyre tier, speed and condition the settled full-steer target stays inside the friction at that lean.
             foreach (var id in BikeCatalog.Ids)
+            for (int tier = 0; tier <= UpgradeCatalog.MaxLevel; tier++)
             {
-                var spec = BikeCatalog.Get(id);
+                var spec = UpgradeCatalog.ApplyOne(BikeCatalog.Get(id), UpgradeCategory.Tires, tier);
                 foreach (var (wetness, surface, warm, name) in new[] { (0f, 1f, true, "dry warm"), (0f, 1f, false, "dry cold"), (1f, 1f, true, "wet"), (1f, 1f, false, "wet cold"), (1f, 0.85f, false, "wet paint") })
                 {
                     float limit = HoldableLean(spec, wetness, surface, warm, out var tyre);
@@ -627,8 +646,11 @@ namespace NoHesi.Tests.Physics
                         for (int k = 0; k < 3; k++)
                             o = model.Step(new LeanModel.Input { Steer = 1f, SpeedMs = Units.KmhToMs(kmh), GripMultiplier = 1f, GripLeanLimitDeg = limit, Grounded = true, Dt = 0.01f });
                         float need = MathUtil.Tan(o.TargetLeanDeg * MathUtil.Deg2Rad);
-                        float have = tyre.FrictionCoefficient(tyre.RearReferenceLoadN, tyre.RearReferenceLoadN, o.TargetLeanDeg, wetness, surface);
-                        Assert.LessOrEqual(need, 0.95f * have, $"{id} {name} {kmh} km/h: target {o.TargetLeanDeg:0.0} deg needs mu {need:0.00}, the tyre has {have:0.00}");
+                        // The peak of the curves the WheelColliders are really given, front and rear, stiffness included.
+                        float front = tyre.Evaluate(tyre.FrontReferenceLoadN, tyre.FrontReferenceLoadN, o.TargetLeanDeg, wetness, surface, spec.frontTireStiffness, 0f, 0f).Sideways.PeakValue;
+                        float rear = tyre.Evaluate(tyre.RearReferenceLoadN, tyre.RearReferenceLoadN, o.TargetLeanDeg, wetness, surface, spec.rearTireStiffness, 0f, 0f).Sideways.PeakValue;
+                        float have = MathUtil.Min(front, rear);
+                        Assert.LessOrEqual(need, 0.95f * have, $"{id} tyres {tier} {name} {kmh} km/h: target {o.TargetLeanDeg:0.0} deg needs mu {need:0.00}, the tyre has {have:0.00}");
                         Assert.LessOrEqual(o.EffectiveTargetLeanDeg, o.LeanLimitDeg + 1e-3f);
                         Assert.LessOrEqual(o.LeanLimitDeg, limit + 1e-3f);
                     }

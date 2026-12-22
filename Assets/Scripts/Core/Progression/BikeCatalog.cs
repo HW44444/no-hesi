@@ -156,7 +156,7 @@ namespace NoHesi.Core
                 frontSpringN = 22000f, rearSpringN = 42000f, frontDamperNs = 1700f, rearDamperNs = 3000f, frontTravelM = 0.12f, rearTravelM = 0.13f, rakeDeg = 24.7f, trailM = 0.092f,
                 maxLeanDeg = 52f, leanRateDegPerS = 85f, leanDamping = 5f, leanResponse = 1.08f, selfRightingGain = 1.15f, steerResponse = 1.15f, countersteerGain = 0.85f,
                 maxSteerDeg = 35f, lowSpeedStabilityMs = 3.5f, highSpeedStabilityMs = 32f,
-                wheelieEase = 1.1f, balancePointDeg = 52f, riderWeightShiftM = 0.30f, riderWeightShiftHeightM = 0.07f, wheelieControlAuthority = 1.2f,
+                wheelieEase = 1.1f, balancePointDeg = 52f, riderWeightShiftM = 0.33f, riderWeightShiftHeightM = 0.07f, wheelieControlAuthority = 1.2f,
                 ratingAcceleration = 3f, ratingTopSpeed = 2f, ratingBraking = 5f, ratingHandling = 8f, ratingWheelie = 3f, topSpeedKmh = 165f,
             };
             vespo.cgRearFraction = RearFractionFor(vespo.balancePointDeg, vespo.cgHeightM, vespo.wheelbaseM);

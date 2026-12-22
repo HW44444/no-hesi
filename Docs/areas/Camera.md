@@ -115,7 +115,7 @@ When `IsCrashed` goes false (`ResetTo` / run restart) the camera cuts to the rid
   chase view and off for the first moments of the way out.
   *Audio view source*: implements the Audio area's `ICameraViewSource` and registers it in `GameServices`, so the
   wind / rain mix follows the live mode in the same frame; `Tuck01` is `CameraRigMath.RiderTuck01` (weight forward
-  or the 40–55 m/s automatic tuck = 1, weight fully back = 0.5), smoothed at 6 /s.
+  or the 40–55 m/s automatic tuck = 1, weight fully back = 0.5: the head is lower but not behind the screen, while the drag counts that rider as upright), smoothed at 6 /s.
 * **`HelmetOverlay`** – UI Toolkit (design §4.1 / §5.6). A container at index 0 of `UiRoot.HudLayer` (below every HUD
   element) holding two elements that draw their own meshes through `generateVisualContent`:
   `VisorFrameElement`, the helmet edge around a superellipse opening (clear inside, fading to the helmet colour over

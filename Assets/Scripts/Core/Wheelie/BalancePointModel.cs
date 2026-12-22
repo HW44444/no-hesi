@@ -82,17 +82,22 @@ namespace NoHesi.Core
         }
 
         readonly BikeSpec spec;
+        readonly TireModel tyre;
         Settings cfg;
 
         public BalancePointModel(BikeSpec spec) : this(spec, Settings.Default) { }
         public BalancePointModel(BikeSpec spec, Settings settings)
         {
             this.spec = spec ?? new BikeSpec();
+            tyre = new TireModel(this.spec);
             cfg = settings;
         }
 
         public Settings Config { get => cfg; set => cfg = value; }
         public BikeSpec Spec => spec;
+        /// <summary>How the rider's tuck follows the speed and the weight input (the drag term). The WheelieSystem hands over the
+        /// controller's own settings, so both see the same drag.</summary>
+        public WeightTransferModel.Settings Posture { get; set; } = WeightTransferModel.Settings.Default;
 
         // ------------------------------------------------------------------ geometry
 
@@ -216,8 +221,9 @@ namespace NoHesi.Core
             return icm + MassKg * d * d;
         }
 
-        /// <summary>The most longitudinal force the rear tyre can transmit with the whole weight on it (N).</summary>
-        public float MaxTractionForceN => MathUtil.Max(0.1f, spec.tireGripDry) * WeightN;
+        /// <summary>The most longitudinal force the warm rear tyre can transmit on a dry road with the whole weight on it (N): the tyre
+        /// model's own grip at that load, load sensitivity included. A cold tyre has up to 15 % less, a wet one a third less.</summary>
+        public float MaxTractionForceN => tyre.RearGripCarryingAll() * WeightN;
         /// <summary>Rear-brake force at the contact patch (N) that the brake can produce, limited by grip.</summary>
         public float MaxRearBrakeForceN => MathUtil.Min(MathUtil.Max(0f, spec.rearBrakeTorqueNm) / MathUtil.Max(0.05f, spec.wheelRadiusM), MaxTractionForceN);
         /// <summary>Largest nose-down brake moment at a pitch (Nm, positive magnitude).</summary>
@@ -239,7 +245,7 @@ namespace NoHesi.Core
 
         public float DragForceN(float speedMs, float riderWeight)
         {
-            float cda = MathUtil.Lerp(spec.dragCdAUpright, spec.dragCdA, MathUtil.Clamp01(-riderWeight));
+            float cda = MathUtil.Lerp(spec.dragCdAUpright, spec.dragCdA, WeightTransferModel.TuckFraction(Posture, speedMs, riderWeight));
             return 0.5f * MathUtil.Max(0f, cfg.AirDensity) * MathUtil.Max(0f, cda) * speedMs * speedMs;
         }
 

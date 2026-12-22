@@ -49,6 +49,7 @@ namespace NoHesi.Tests.PlayMode
             if (cameraGo != null) BikeTestRig.Destroy(cameraGo);
             if (bike != null) BikeTestRig.Destroy(bike.gameObject);
             BikeTestRig.Destroy(ground);
+            if (NoHesi.UI.UiRoot.Current != null) Object.DestroyImmediate(NoHesi.UI.UiRoot.Current.gameObject);     // created by the helmet overlay
             cameraGo = null; rider = null; bike = null; input = null; ground = null;
             GameServices.Clear();
         }

@@ -262,6 +262,27 @@ namespace NoHesi.Core
             }
         }
 
+        /// <summary>
+        /// Closes a wheelie that is still going because the ride is over (caught, quit, restarted) and returns true when
+        /// there was one: LastResult then holds it. A front wheel already back on the ground has landed and is judged by its
+        /// touchdown rate (the fork's verdict would come too late); one still in the air never landed, so like a wheelie
+        /// that ends in a crash it is recorded but pays nothing. A lift that had not counted yet is dropped.
+        /// </summary>
+        public bool EndNow()
+        {
+            TouchedDownThisStep = false;
+            if (phase != Phase.Active)
+            {
+                phase = Phase.Idle;
+                ClearAccumulators();
+                return false;
+            }
+            judgeWatched = false;
+            var i = new Input { DistanceM = lastDistance };
+            Finalize(in i, false, !touchedDown);
+            return true;
+        }
+
         void Accumulate(in Input i, float dt)
         {
             durationS += dt;

@@ -6,8 +6,9 @@ Owner files: `Assets/Scripts/Core/UI/`, `Assets/Scripts/Runtime/UI/`, `Assets/Te
 
 ## 1. Design
 
-Everything is UI Toolkit created from C#: no UXML and no USS assets. `UiRoot` makes a `PanelSettings` at runtime
-(ScaleWithScreenSize, 1920×1080, match 0.5) and loads the one style sheet the project ships, the default runtime
+Everything is UI Toolkit created from C#: no UXML and no USS assets. `UiRoot` makes its `PanelSettings` at runtime, a copy
+of the generated `Resources/NoHesiPanelSettings` when that exists and a new one otherwise
+(ScaleWithScreenSize, 1920×1080, match 0.5), and loads the one style sheet the project ships, the default runtime
 theme `Assets/Resources/UnityDefaultRuntimeTheme.tss`. Every element also gets explicit inline styles through
 `UiStyle` (palette: near-black translucent panels, white text, cyan/magenta accents, red for danger, amber for
 caution, police blue), so the UI stays usable if the theme fails to load. Fonts are the engine's built-in
@@ -81,7 +82,9 @@ UiNavigation (0)            focus-group stack; keys, d-pad and stick move the hi
   the central 40 % × 40 %, which stays clear, and a popup that merges with the one before stays in its place. Popups show
   what is really paid (halved in chill mode, nothing once the run has ended). A crash or loop-out is announced by the
   crash system's notification only. Between the police verdict and the end of the run the full-screen CAUGHT overlay
-  (design §10.4) is up. The odometer is the lifetime distance at the start of the run plus the run's distance.
+  (design §10.4) is up. The odometer is the lifetime distance at the start of the run plus the run's distance,
+  and the wallet beside the run's money is the one the run started with: the SaveSystem credits both the moment the run
+  ends, and the live figures would show the finished run twice.
   The upcoming strip leaves out the segment the bike is already in, takes a lane drop's side from a sample at the
   taper (the player's own sample only looks 150 m ahead), and counts in feet in MPH mode. The visor overlay uses
   `HelmetOverlay.GenerateDroplets` for its texture and is hidden in first person when the camera's overlay exists.
@@ -95,12 +98,14 @@ UiNavigation (0)            focus-group stack; keys, d-pad and stick move the hi
   `SaveSystem` is shown as a toast when the player reaches a run before any menu.
 * **`PauseMenuController`** – follows `RunDirector.PauseChanged`; without a director it toggles `Time.timeScale`
   itself from `RiderInput.Pause`. While shown it sets `director.handlePause = false` and `Resume()` consumes the
-  input latches, so Escape/Start inside the menu or the Settings dialog never double-toggles. The key or
-  button the player bound to Pause closes the menu too. Disabled and re-enabled while paused, the menu comes back;
+  input latches, so Escape/Start inside the menu or the Settings dialog never double-toggles (the menu under a
+  dialog that was just closed takes nothing until the press is released). The key,
+  button or pad axis the player bound to Pause closes the menu too. Disabled and re-enabled while paused, the menu comes back;
   destroyed while it holds a pause of its own, it restores the time scale. Restart and Quit
   require a confirming second press (3 s timeout). `SetPaused`, `Resume`, `Restart`, `OpenSettings`, `QuitToMenu`.
-  Quit to menu ends the run through `RunDirector.EndRun(RunEndReason.Quit)` first, so `RunEvents.RunEnded` fires and
-  the `SaveSystem` credits the abandoned run (money, distance, bests, `lastRun.cause = "quit"`) before the scene changes.
+  Quit to menu ends the run through `RunDirector.EndRunEarly()` first, so `RunEvents.RunEnded` fires and
+  the `SaveSystem` credits the abandoned run (money, distance, bests, `lastRun.cause` = "quit", or "crash" / "caught" when
+  that had already happened) before the scene changes.
 * **`RunSummaryController`** – `Show(RunSummary)` / `Hide()`; auto-shows `showDelayS` after `RunEnded`. Badges for every personal best the run
   beat (`Beaten`), compared with the bests captured at `RunStarted`: the SaveSystem has already credited the run when the
   screen is built. Wheelie distances are in metres / feet; the near-miss row carries the best combo. The buttons ignore
@@ -150,7 +155,7 @@ UiNavigation (0)            focus-group stack; keys, d-pad and stick move the hi
   `NavigationMove` / `Submit` / `CancelEvent`s are swallowed at the root, otherwise Enter and gamepad A would act twice
   (once here, once through the focused `Button`). A pushed group takes the highlight and the panel focus from the one
   below and accepts nothing until `inputLockoutS` has passed and every navigation control has been released; the same
-  release is awaited after a capture. Disabled controls are skipped. In a `ScrollView` the whole card or row around the
+  release is awaited after a capture and by a group that becomes active again when the one above it is popped. Disabled controls are skipped. In a `ScrollView` the whole card or row around the
   highlight is scrolled into view when it fits.
 * **`UiScenes`** – `TryLoad` / `SaveAndLoad` / `CanLoad` (checks the build settings, restores the time scale).
 
@@ -227,9 +232,9 @@ and a capture suspends navigation; the units action flips the saved unit and def
 `UiNavigationPlayTests` covers the event path: one activation per Submit for a button and a toggle (also while
 suspended), highlight and focus across push / pop, the lock-out, markers surviving focus changes, every shop button in
 the focus group, tab switching, the highlight kept across a purchase and a carousel step, the shop overlay built once;
-the upcoming strip (left lane drop from 400 m, relabelled curves, passed segments, feet), the drawn tapers and a hidden minimap, the odometer
+the upcoming strip (left lane drop from 400 m, relabelled curves, passed segments, feet), the drawn tapers and a hidden minimap, the odometer and the wallet
 after the run is credited, a disabled and re-enabled HUD, a replaced bike, the CAUGHT overlay, popup amounts in chill
-mode, the toast column's place, mesh winding, summary badges, the pause menu re-enabled while paused, pad swaps.
+mode, the toast column's place, mesh winding, summary badges, the pause menu re-enabled while paused, a closed dialog that leaves the screen under it locked until the press is released, pad swaps.
 
 ## 4. Limitations
 
@@ -252,6 +257,9 @@ mode, the toast column's place, mesh winding, summary badges, the pause menu re-
   `HelmetOverlay` does, in first person).
 * Minimap traffic dots come from `TrafficManager.Active` (the pooled civilian list) and police dots from
   `PoliceSystem`'s pool; vehicles from other sources are not shown.
+* Without the generated `NoHesiPanelSettings` asset (it is not committed) Unity logs "No Theme Style Sheet set to
+  PanelSettings" once per scene: the panel checks for a theme while it is being created, one line before it gets it. The
+  menus are unaffected; **No Hesi > Generate Build Support Assets** ends the message.
 * The cause line quotes the crash speed and what was hit by layer (traffic, police car, roadside) from
   `RunSummary.crashSpeedMs` / `crashObjectTag`; the vehicle type ("a box truck") is not recorded.
 * Notification texts written by other areas ("10 KM  +$500") are not converted in MPH mode.

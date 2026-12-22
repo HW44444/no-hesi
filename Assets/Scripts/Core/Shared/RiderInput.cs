@@ -14,7 +14,7 @@ namespace NoHesi.Core
         public float FrontBrake;
         /// <summary>Rear brake 0..1.</summary>
         public float RearBrake;
-        /// <summary>Rider weight shift, -1 (fully back / tucked over the rear) .. +1 (fully forward over the tank).</summary>
+        /// <summary>Rider weight shift, -1 (fully back, sitting up over the rear) .. +1 (fully forward over the tank).</summary>
         public float RiderWeight;
         /// <summary>Clutch 0..1 (optional; 1 = fully disengaged).</summary>
         public float Clutch;

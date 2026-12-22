@@ -1,5 +1,6 @@
 using System.Collections.Generic;
 using NoHesi.Core;
+using NoHesi.Tests.Wheelie;
 using NUnit.Framework;
 
 namespace NoHesi.Tests.Progression
@@ -271,28 +272,29 @@ namespace NoHesi.Tests.Progression
             Assert.AreEqual(0f, BikeStatsCalculator.PeakLiftRatio(BikeCatalog.Get("vespo400"), 0, 0f), "neutral");
         }
 
-        [Test]
-        public void StarterBike_PinnedInFirstWithTheWeightBack_ActuallyRises()
+        [TestCase(1f)]
+        [TestCase(0.85f)]           // as every run starts: cold tyres
+        public void StarterBike_PinnedInFirstWithTheWeightBack_MakesAWheelieThatCounts(float tyreTemperature)
         {
-            // The wheelie model's own pitch equation, driven by the real engine torque, second by second from 35 km/h.
-            float PeakPitch(float riderWeight)
+            // The real engine, gearbox and moment balance, with the rear tyre limited to the grip the wheel really has.
+            int Counted(float riderWeight, out float peak)
             {
-                var spec = BikeCatalog.Get(BikeCatalog.StarterBikeId);
-                var balance = new BalancePointModel(spec);
-                float v = Units.KmhToMs(35f), pitch = 0f, rate = 0f, peak = 0f;
-                for (int i = 0; i < 150; i++)
+                int n = 0;
+                peak = 0f;
+                for (float v = 2f; v <= 20f; v += 0.5f)
                 {
-                    float force = spec.EngineTorque(spec.GroundSpeedToRpm(v, 1), 1f) * spec.OverallRatio(1) * spec.drivelineEfficiency / spec.wheelRadiusM;
-                    if (spec.GroundSpeedToRpm(v, 1) > spec.redlineRpm * 0.95f) force = 0f;
-                    balance.Step(ref pitch, ref rate, force, 0f, v, riderWeight, 0.01f);
-                    if (pitch <= 0f) { pitch = 0f; rate = MathUtil.Max(0f, rate); }
-                    v += (force - balance.DragForceN(v, riderWeight)) / spec.TotalMassKg * 0.01f;
-                    peak = MathUtil.Max(peak, pitch);
+                    var sim = new WheelieSim(BikeCatalog.Get(BikeCatalog.StarterBikeId), v) { GripScale = tyreTemperature };
+                    sim.Run(4f, 1f, 0f, riderWeight);
+                    if (sim.Started > 0) n++;
+                    peak = MathUtil.Max(peak, sim.MaxPitchDeg);
                 }
-                return peak;
+                return n;
             }
-            Assert.Greater(PeakPitch(-1f), 5f, "weight back: the front comes up");
-            Assert.AreEqual(0f, PeakPitch(0f), 1e-4f, "neutral: it stays down");
+            int back = Counted(-1f, out float peakBack);
+            Assert.GreaterOrEqual(back, 12, "of 37 start speeds between 7 and 72 km/h");
+            Assert.Greater(peakBack, BikeCatalog.Get(BikeCatalog.StarterBikeId).balancePointDeg * 0.6f, "a full wheelie, not a skim");
+            Assert.AreEqual(0, Counted(0f, out float peakNeutral), "neutral: it stays down");
+            Assert.AreEqual(0f, peakNeutral, 1e-4f);
         }
 
         [Test]

@@ -181,6 +181,56 @@ namespace NoHesi.Tests.PlayMode.Police
 
         // ------------------------------------------------------------------------------------------
         [UnityTest]
+        public IEnumerator AfterACaughtRun_TheBikeStopsByItself_AndTheMenuKeysDoNotRideIt()
+        {
+            SpawnBike(28f);
+            SpawnDirector(30f, 10f, 10f, 2.5f, 0.2f);
+            director.StartRun();
+            Assert.IsFalse(bike.IsRideOver);
+            yield return BikeTestRig.SimulateSeconds(0.5f);
+            director.BeginCaught();
+            // D held to reach the Shop button, W and Space too: the summary's keys are throttle, steering and brake.
+            float maxLean = 0f;
+            yield return BikeTestRig.SimulateSeconds(14f, _ =>
+            {
+                input.Next = new RiderInput { Throttle = 1f, Steer = director.IsEnded ? 1f : 0f, RiderWeight = -1f };
+                if (director.IsEnded) maxLean = Mathf.Max(maxLean, Mathf.Abs(bike.Telemetry.LeanDeg));
+                return true;
+            });
+            Assert.AreEqual(RunEndReason.Caught, director.EndReason);
+            Assert.IsTrue(bike.IsRideOver);
+            Assert.IsFalse(bike.IsCrashed);
+            Assert.Less(Mathf.Abs(bike.Telemetry.SpeedMs), 0.5f, "stopped");
+            Assert.Less(maxLean, 5f, "upright on a straight road");
+            bike.ResetTo(new Vector3(0f, 0.05f, 0f), Quaternion.identity, 10f);
+            Assert.IsFalse(bike.IsRideOver, "a respawn hands the controls back");
+        }
+
+        // ------------------------------------------------------------------------------------------
+        [UnityTest]
+        public IEnumerator EndRunEarly_KeepsTheOutcomeTheRunAlreadyHas()
+        {
+            SpawnBike(20f);
+            SpawnDirector(30f, 10f, 10f, 2.5f, 2f);
+            director.StartRun();
+            yield return BikeTestRig.SimulateSeconds(0.2f);
+            director.EndRunEarly();
+            Assert.AreEqual(RunEndReason.Quit, ended.endReason);
+            director.StartRun();
+            yield return BikeTestRig.SimulateSeconds(0.2f);
+            director.BeginCaught();
+            director.EndRunEarly();
+            Assert.AreEqual(RunEndReason.Caught, ended.endReason);
+            director.StartRun();
+            yield return BikeTestRig.SimulateSeconds(0.2f);
+            RunEvents.RaiseCrashed(new CrashInfo { Cause = CrashCause.Collision, SpeedMs = 20f, ObjectTag = "Traffic" });
+            director.EndRunEarly();
+            Assert.AreEqual(RunEndReason.Crashed, ended.endReason, "quitting during the crash camera is still a crash");
+            Assert.AreEqual(3, endedCount);
+        }
+
+        // ------------------------------------------------------------------------------------------
+        [UnityTest]
         public IEnumerator ASinglePressOfRestart_OnlyAsks_DuringALiveRun()
         {
             var before = GameServices.Input;

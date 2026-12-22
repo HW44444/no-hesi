@@ -180,6 +180,8 @@ namespace NoHesi.UI
         bool minimapShown = true;
         float odoBaseM;
         bool odoBaseSet;
+        long walletBase;            // the wallet at the start of the run
+        bool walletBaseSet;
         bool settingsSaveDirty;
         MotorcycleController unitsSource;
         bool pendingUnitsToggle, prevPolledUnitsToggle;
@@ -189,6 +191,8 @@ namespace NoHesi.UI
         public string GearText => gearLabel != null ? gearLabel.text : "";
         /// <summary>Odometer readout: lifetime distance at the start of the run plus the run's distance, in the display unit.</summary>
         public string OdometerText => odoLabel != null ? odoLabel.text : "";
+        /// <summary>Wallet readout: the money at the start of the run (the run's own is beside it).</summary>
+        public string WalletText => walletLabel != null ? walletLabel.text : "";
         /// <summary>The notification toast column (its bottom edge sits above the screen centre).</summary>
         public VisualElement ToastColumn => toastColumn;
         public SpeedUnit DisplayUnit => units;
@@ -542,6 +546,7 @@ namespace NoHesi.UI
             if (weather == null) weather = GameServices.Weather;
             if (save == null) save = GameServices.Save;
             if (!odoBaseSet) CaptureOdometerBase();
+            if (!walletBaseSet) CaptureWalletBase();
             if (traffic == null) traffic = GameServices.Get<TrafficManager>();
             if (policeSystem == null) policeSystem = GameServices.Get<PoliceSystem>();
             if (player != null && !ReferenceEquals(player.Spec, lastSpec))
@@ -564,6 +569,17 @@ namespace NoHesi.UI
             if (save == null || save.Data == null || save.Data.stats == null) return;
             odoBaseM = save.Data.stats.totalDistanceM;
             odoBaseSet = true;
+        }
+
+        /// <summary>
+        /// The wallet is shown as it was at the start of the run, with the run's money beside it, for the same reason: the
+        /// SaveSystem adds the payout to the wallet the moment the run ends, and "$6,000 +$1,000" would show it twice.
+        /// </summary>
+        void CaptureWalletBase()
+        {
+            if (save == null || save.Data == null) return;
+            walletBase = save.Data.money;
+            walletBaseSet = true;
         }
 
         /// <summary>A save that had to be reset at boot is announced here when the player reaches a run before any menu (design §12.6).</summary>
@@ -963,7 +979,8 @@ namespace NoHesi.UI
             if (ot != lastOdoTenths) { lastOdoTenths = ot; odoLabel.text = HudFormat.FormatTenths(ot); }
 
             // Money.
-            long wallet = save != null && save.Data != null ? save.Data.money : 0L;
+            // Beside a run's money the wallet is the one the run started with; without a run clock it is live.
+            long wallet = run != null && walletBaseSet ? walletBase : save != null && save.Data != null ? save.Data.money : 0L;
             if (wallet != lastWallet) { lastWallet = wallet; walletLabel.text = HudFormat.FormatMoney(wallet); }
             long runMoney = run != null ? run.RunMoney : 0L;
             moneyAnim.SetTarget(runMoney);
@@ -1059,6 +1076,7 @@ namespace NoHesi.UI
             moneyAnim.Snap(0); lastRunMoneyShown = long.MinValue;
             if (save == null) save = GameServices.Save;
             CaptureOdometerBase();
+            CaptureWalletBase();
         }
 
         void OnNotification(string text)

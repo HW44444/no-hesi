@@ -61,8 +61,8 @@ Moments about `P`, positive nose-up (`NetMomentNm`):
 |---|---|---|
 | gravity | `−m·g·x(θ) = −m·g·d·sin(θ_b − θ)` | restoring below `θ_b`, tipping beyond it (the loop-out) |
 | drive | `+F_drive·y(θ)` | the tyre pushes the pivot forward below the CoM; equivalent to the design's `m·a_x·y(θ)` with `a_x = F/m` |
-| rear brake | `−min(F_rb, F_rb,max)·y(θ)·rearBrakeAuthority` | the tyre pulls the pivot back; `F_rb,max = min(rearBrakeTorqueNm / r, μ·m·g)` |
-| aero | `+D·c_aero·cos θ`, `D = ½ρ·CdA·v²` | drag acts `c_aero` (0.1 m, the controller's `aeroCentreHeightOffsetM`) above the CoM |
+| rear brake | `−min(F_rb, F_rb,max)·y(θ)·rearBrakeAuthority` | the tyre pulls the pivot back; `F_rb,max = min(rearBrakeTorqueNm / r, μ·m·g)` with μ = the tyre model's grip at the whole weight, load sensitivity included (`MaxTractionForceN`; stock 1.155, not 1.25) |
+| aero | `+D·c_aero·cos θ`, `D = ½ρ·CdA·v²` | drag acts `c_aero` (0.1 m, the controller's `aeroCentreHeightOffsetM`) above the CoM; `CdA` follows the controller's tuck rule (`WeightTransferModel.TuckFraction`, `Posture`): weight back = upright |
 | damping | `−c·θ̇` | the Rigidbody's angular drag (0.05/s × 60 kg·m² ≈ 3 Nm·s) |
 
 Derivation of the drive term: take moments about the CoM. The ground force `F` (forward) acts at `P`, `y(θ)`
@@ -132,6 +132,12 @@ the judge is watching this touchdown, and its verdict caps the quality (`Quality
 landing the fork upgrades to a Slam pays half, and the event comes about 0.02 s later than without a judge.
 Distance, duration and the landing rate are still those of the touchdown; a washout inside the window ends the wheelie as
 `Crashed`, a hop continues it. Without a crash system the rate decides alone.
+
+*The end of the run.* A wheelie still going when the run ends without a crash (caught, quit, restart, closing the game)
+ends with it: `RunDirector.EndRun` calls `WheelieSystem.EndForRun()` before it builds the summary, and `EndNow()` closes the
+tracker. A front wheel already down has landed and is paid by its touchdown rate; one still in the air never landed, so it
+counts (number, distance, duration, bests) but pays nothing, exactly like a wheelie cut short by a crash. Nothing
+is tracked after that until the next run or `ResetTo`.
 
 ### WheelieScorer (Core)
 
@@ -211,7 +217,7 @@ the controller; nothing here duplicates it. No allocations per step (structs onl
   Divided per bike by `spec.wheelieControlAuthority` (catalog 0.85–1.2: the small bikes let the rider move
   faster, the hyperbike slower).
 * `balance.riderRangeScale` (1) – global multiplier on the rider range; per bike use `spec.riderWeightShiftM`
-  (back, 0.23–0.27 m), `spec.riderWeightShiftForwardM` (forward, 0.22 m), `spec.riderWeightShiftHeightM`
+  (back, 0.23–0.33 m), `spec.riderWeightShiftForwardM` (forward, 0.22 m), `spec.riderWeightShiftHeightM`
   (0.07–0.085 m) and `spec.wheelieEase`.
 * `balance.rearSquatScale` (1) – how much of the predicted rear-spring squat lowers the described CoM. If the
   editor shows the bike balancing above the HUD tick, raise it (PhysX may load the tilted spring harder than the
@@ -305,7 +311,10 @@ anticipation and the pinned-throttle fade; the tank-slapper rule.
 
 `WheelieSim` (test helper) is a one-degree-of-freedom wheelie built from the real Core classes: `BalancePointModel`
 moments, `EngineModel` thrust (locked clutch), the spec's rear brake, `LoopOutDetector`, `WheelieAssistModel`,
-`WheelieTracker`, `WheelieScorer`, wired the way `WheelieSystem` wires them. On it:
+`WheelieTracker`, `WheelieScorer`, wired the way `WheelieSystem` wires them. The drive is capped at `MaxTractionForceN` ×
+`GripScale` (0.85 = tyres as cold as every run starts). On it:
+* `BikeCatalogTests`: the starter bike pinned in first with the weight back makes a counted, full wheelie from at least a
+  third of the start speeds between 7 and 72 km/h, warm and cold, and never lifts with a neutral rider.
 * `WheelieAssistModelTests`: 80 % throttle with the weight back loops out alone and with the bare formula, and is
   held just short of balance with the anticipation; no bike loops out at ≤ 95 % throttle with the assist; every
   bike that can loop out still does with the throttle pinned; an assisted wheelie pays 60 %.

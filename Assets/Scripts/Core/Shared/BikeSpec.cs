@@ -81,7 +81,7 @@ namespace NoHesi.Core
         public float tireGripDry = 1.25f;             // peak friction coefficient on dry asphalt
         public float tireGripWet = 0.85f;
         public float tireLoadSensitivity = 0.08f;     // grip drop per +100% nominal load
-        public float frontTireStiffness = 1.0f;       // Pacejka-style stiffness multipliers
+        public float frontTireStiffness = 1.0f;       // Pacejka-style stiffness: how steeply the grip builds with slip (peak slip ÷ this); never the peak grip
         public float rearTireStiffness = 1.0f;
         public float tireWarmupS = 20f;
 

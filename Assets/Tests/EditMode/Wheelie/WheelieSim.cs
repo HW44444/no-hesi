@@ -24,6 +24,8 @@ namespace NoHesi.Tests.Wheelie
         public float PitchDeg, PitchRateDegS, SpeedMs, TimeS, RiderWeight, DistanceM;
         public float RiderShiftTimeS = 0.35f;
         public bool AssistOn;
+        /// <summary>Tyre grip relative to a warm tyre on a dry road (0.85 = as spawned, about 0.65 = soaked).</summary>
+        public float GripScale = 1f;
         public bool LoopedOut;
         public float LoopOutTimeS, LoopOutPitchDeg;
         public float MaxPitchDeg;
@@ -58,7 +60,7 @@ namespace NoHesi.Tests.Wheelie
             Engine.Step(appliedThrottle, 0f, false, false, SpeedMs / r, true, Dt);
             float drive = LoopedOut ? 0f : Engine.DriveTorqueNm / r;
             float brake = appliedBrake * Spec.rearBrakeTorqueNm / r;
-            float grip = Balance.MaxTractionForceN;
+            float grip = Balance.MaxTractionForceN * GripScale;
             float tyreForce = MathUtil.Clamp(drive - brake, -grip, grip);       // + forward on the bike
 
             float moment = Balance.GravityMomentNm(PitchDeg, RiderWeight)

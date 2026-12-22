@@ -10,6 +10,8 @@ namespace NoHesi.Tests.PlayMode.Traffic
         public BikeSpec spec = new BikeSpec();
         public MotorcycleTelemetry telemetry;
         public bool crashed;
+        /// <summary>Nose-up pitch (deg) the stand-in holds: a wheelie. Its velocity stays along the road.</summary>
+        public float pitchDeg;
 
         public Transform Transform => transform;
         public Rigidbody Body => null;
@@ -35,7 +37,7 @@ namespace NoHesi.Tests.PlayMode.Traffic
                 {
                     float speed = velocity.magnitude;
                     velocity = s.Forward * speed;
-                    transform.rotation = Quaternion.LookRotation(s.Forward, s.Up);
+                    transform.rotation = Quaternion.LookRotation(s.Forward, s.Up) * Quaternion.Euler(-pitchDeg, 0f, 0f);
                 }
             }
             transform.position += velocity * Time.fixedDeltaTime;

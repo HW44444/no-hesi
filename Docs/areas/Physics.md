@@ -99,9 +99,12 @@ post-reset spin-up.
 
 ### LeanModel
 * **Target lean**: `tan(phi_t) = steer · tan(phi_max · k(v)) · authority(v)` with the design curve
-  `k(v)` (0.25 at 0, 0.6 at 40 km/h, 1 from 90 km/h) and `authority = min(1, (1+(vRef/vHigh)²)/(1+(v/vHigh)²))`
-  (`vHigh = spec.highSpeedStabilityMs`) so above ~100 km/h a given stick deflection leans less and the
-  bike needs deliberate input. The equivalent demanded curvature is `tan(phi_t)·g/v²`.
+  `k(v)` (0.25 at 0, 0.6 at 40 km/h, 1 from 90 km/h), `phi_max = spec.maxLeanDeg` and `authority = min(1, (1+(vRef/vHigh)²)/(1+(v/vHigh)²))`
+  (`vHigh = spec.highSpeedStabilityMs`, `vRef` = 40 m/s) so above 144 km/h a given stick deflection leans less and the
+  bike needs deliberate input. Full steer still commands what the road asks for: at each bike's highest police minimum
+  (80 % of its top speed, at most 200 km/h) it reaches 44–48° against the 42° of the tightest street turn, stock or with
+  engine tier 3 (with `vRef` = 25 four bikes stopped at 35–40° and could not follow that turn; `RoadLayoutGeneratorTests`
+  checks both limits, the tyres' and the bars'). The equivalent demanded curvature is `tan(phi_t)·g/v²`.
 * **Lean limit = what the tyres can hold.** The controller steers to the kinematic radius of the lean, so the tyres
   must supply `g·tan(lean)`. The design curve alone asks for the mechanical `spec.maxLeanDeg` at 90 km/h: 58° on the
   stock bike needs 1.6 g from a tyre whose edge grip there is under 0.9, and a held steer key low-sided the bike at
@@ -177,9 +180,18 @@ the global multiplier, asphalt in a tunnel read as surface factor 1.40 and the w
 weather's.) `f_load = (load/ref)^-k` (doubling the load loses `tireLoadSensitivity`), `f_lean` = 1 up to 45°, 0.7 at
 `maxLeanDeg`, then -0.03/deg to a 0.3 floor, `f_warm` 0.85→1 over `tireWarmupS` of rolling minus 5 % at
 full wetness (`SetWarmup01` sets it directly). Emits `WheelFrictionCurve` values (extremum = mu, asymptote 0.75/0.8
-mu, slips 0.2/0.6 and 0.25/0.6, stiffness from the spec), a combined-slip estimate `sqrt((fs/fsExt)²+(ss/ssExt)²)`,
-`HoldableLeanDeg` (the lean limit above) and `TireFrictionParams.Evaluate(slip)`, an approximation of the curve's
+mu, slips 0.2/0.6 and 0.25/0.6 **divided by the spec's tyre stiffness**, curve stiffness always 1), a combined-slip
+estimate `sqrt((fs/fsExt)²+(ss/ssExt)²)` (1 = the peak on any tyre), the forward slip referred to a tyre of stiffness 1
+(`WheelGrip.ReferredForwardSlip` = slip × stiffness, which the ABS and the traction control act on, so their thresholds
+sit at the same share of the peak on every tyre),
+`HoldableLeanDeg` (the lean limit above), `RearGripCarryingAll` (what the Wheelie area's traction limit uses) and `TireFrictionParams.Evaluate(slip)`, an approximation of the curve's
 shape for the Core simulators and tests.
+
+Grip is counted once. Unity multiplies a `WheelFrictionCurve`'s values by its `stiffness`, so handing
+`front/rearTireStiffness` on as that factor scaled the peak: the entry bike (0.85) had 15 % less grip than the lean limit,
+the braking figures and the garage assumed and low-sided with the stick held over, and tyre tier 3 gave +27 % instead
+of +10 %. The stiffness now only steepens the curve (Pacejka's cornering stiffness): the peak is at a slip of 0.235 on
+the Vespo, 0.2 on the reference tyre and 0.16 on a Corsa with tier 3 tyres, and its height is `mu` everywhere.
 
 ### WeightTransferModel
 CoM = (lateral shift + rider.x, `cgHeight` + rider.y, `(cgRearFraction-0.5)·wb` + rider.z). The lateral shift is the
@@ -187,12 +199,14 @@ caller's when `Input.UseLateralShift` is set (the controller always supplies the
 included, so `lean.hangOffFraction` is the single knob and 0 really switches it off); stand-alone the model uses its
 own `HangOffFraction · h · sin(lean)`. Loads (used by the Core simulators; the controller takes the real ones from
 the WheelColliders): static split by CoM position, transfer `m·ax·h/wb`, clamped to [0, weight] with the
-sum preserved. Also `LiftAccel`, `StoppieDecel`, tuck (auto 40→55 m/s or rider back) and the CdA blend.
+sum preserved. Also `LiftAccel`, `StoppieDecel`, tuck (automatic 40→55 m/s, given up again in proportion as the rider moves
+back: `TuckFraction`, design §6.8; `weightBackTuckFraction` 0 = a rider sitting back is upright in the wind, so weight back never cuts
+drag) and the CdA blend. The wheelie model's drag uses the same rule.
 `ApplyRiderOffset` moves the combined CoM **1:1**; until it is called the controller maps the
 `RiderWeight` input itself (`riderWeightShiftM` fore/aft, `riderWeightShiftHeightM` down when back).
 
 ### AbsModel
-Per wheel. Slip ≥ the release threshold lets the brake go **completely** (towards zero at `ReleaseRate`; held where it
+Per wheel, on the slip referred to a tyre of stiffness 1 (`WheelGrip.ReferredForwardSlip`). Slip ≥ the release threshold lets the brake go **completely** (towards zero at `ReleaseRate`; held where it
 is once the slip is falling again, `RecoverySlipDrop`); slip ≤ `ReapplySlip` brings it back quickly to `HoldFraction`
 (0.9) of the level that locked the wheel and then slowly (`SlowReapplyRate`) beyond it, probing for the limit. The
 lever torque is a ceiling, never a floor. (The old floor of `1 − absStrength` of the lever torque was above the front
@@ -202,6 +216,13 @@ is the quality of the system: the release threshold is interpolated from `WeakRe
 `MinSpeedMs` and when airborne. The rear uses `absStrength · rearStrengthFraction`. In the one-wheel model of the
 tests (wheel inertia, friction curve, load transfer, 100 Hz ABS with 12 sub-steps) every catalog bike recovers on dry,
 cold, wet and wet-paint surfaces with 70–85 % mean utilisation of the grip.
+
+### PullOverModel
+Rides the bike once the run is over without a crash (`SetRideOver`): throttle shut, brakes for `DecelMs2` (4 m/s², 70 %
+front, eased off to nothing at 50° of lean), and the steer whose lean gives the road's curvature corrected towards the
+held line (critically damped over the distance ridden in `PathTimeS`, 1.2 s). It returns an ordinary `RiderInput`; the
+controller undoes the expert mode's inverted bars. Through the lean controller's plant every catalog bike stops from
+100 km/h in about 96 m and stays within 1.6 m of its line in the tightest street turn from 150 km/h (80 % of the top speed on the Vespo).
 
 ### ChassisGeometry
 Frame-box ground clearance at lean (`FrameEdgeClearanceM`, `MinFrameBottomM`), the suspension's extra cornering
@@ -232,9 +253,9 @@ The Scenes scenario runner warms the tyres for its 0–100 and 100–0 measureme
 
 | Quantity | Model prediction | Target |
 |---|---|---|
-| 45° lean at 100 km/h | **0.50 s** (steer 0.67), overshoot 3 % | 0.45–0.6 s |
-| Steer step +1 at 30 m/s | front wheel −0.71° at once; lean +0.5° after 0.03 s, +5.4° at 0.1 s, +16.6° at 0.2 s; never negative | wheel flicks away, roll starts the commanded way |
-| Full-steer target at 100 / 144 / 216 km/h | design curve 56° / 48° / 34°, clamped to the holdable lean | ≤ holdable lean |
+| 45° lean at 100 km/h | **0.49 s** (steer 0.62), overshoot 3 % | 0.45–0.6 s |
+| Steer step +1 at 30 m/s | front wheel −0.71° at once; lean +0.6° after 0.03 s, +5.5° at 0.1 s, +16.9° at 0.2 s; never negative | wheel flicks away, roll starts the commanded way |
+| Full-steer target at 100 / 144 / 216 km/h | design curve 58° / 58° / 45°, clamped to the holdable lean | ≤ holdable lean |
 | Holdable lean (0.9 of peak friction) | 47.0° warm dry · 43.7° cold · 36.0° wet · 31.7° wet + cold · 38.2° dry metal plate | `tan(lean) ≤ 0.95·mu(lean)` for every catalog bike |
 | Rate-loop step gain at top speed | ≤ 0.8 on every bike and Handling tier (unbounded: up to 2.5) | < 1 |
 | Expert mode, 1.5 m/s, no input, 2° start | 30° after 1.11 s (free pendulum 0.95 s) | paced by gravity |
@@ -256,8 +277,8 @@ apply live) and `MotorcycleBuilder.BuildSettings` (read once when the hierarchy 
   `lean.leanCommandLagS` (0.08) – how softly a steer step turns in (no dead time).
 * `lean.limitLeanToGrip` (on) / `gripLeanUtilisation` (0.9) – how much of the tyres' lateral grip a held steer input
   may use; 1 rides the limit, off lets the stick ask for the mechanical lean limit. `gripLeanLimitTimeConstantS` (0.25).
-* `lean.authorityReferenceMs` (25) – speed above which the stick gets less lean per deflection; lower it
-  for a calmer highway bike.
+* `lean.authorityReferenceMs` (40) – speed above which the stick gets less lean per deflection; lower it
+  for a calmer highway bike, but below about 35 the bars can no longer follow the tightest street turn at 200 km/h.
 * `lean.countersteerSteerDeg` (2.5), `countersteerTimeConstantS` (0.1) – size and duration of the front-wheel
   counter-flick. `countersteerLeanRad` (0) – optional wrong-way lean pulse (0.3 = the bike visibly dips the other way
   first; unrealistic, off by default).
@@ -267,7 +288,8 @@ apply live) and `MotorcycleBuilder.BuildSettings` (read once when the hierarchy 
   authority to catch a fall), `footDownSpeedMs` (1; 0 = no feet), `footDownStiffness` / `Damping` / `MaxTorque`.
 * `lean.gripFadeSlipStart/End` (1.2 / 2.2) – how soon a sliding tyre lets the bike fall; raise both for a more
   forgiving bike. `lean.rearSlipLeanFullDeg` (20). `lean.expertInvertSteer` + `expertInvertSpeedMs`.
-* `stabilityAssist` – +25 % righting, 50° limit (design §3.3; the friction limit still applies below it).
+* `stabilityAssist` – +25 % righting, 50° limit (design §3.3; the friction limit still applies below it). The limit is a
+  cap: up to it the bars command the same lean as without the assist.
 * `lean.yawAssistGain` (1) – 0 relies purely on WheelCollider lateral slip (the bike then runs wider than
   the kinematic radius); 2 is very "on rails".
 
@@ -282,7 +304,7 @@ apply live) and `MotorcycleBuilder.BuildSettings` (read once when the hierarchy 
 * Driveline: `reflectEngineInertia` (on; untick if a gear change visibly disturbs the rear wheel in your Unity
   version – `WheelCollider.mass` is written at run time), `drivelineAccelSmoothingS` (0.05), `engine.upshiftDwellS`
   (0.05), `tractionControl`.
-* Grip: `tire.*` slips and ratios map straight onto `WheelFrictionCurve`; `leanPenaltyAtMaxLean` (0.7)
+* Grip: `tire.*` slips (for a tyre of stiffness 1; divided by `spec.front/rearTireStiffness`) and ratios map onto `WheelFrictionCurve`; `leanPenaltyAtMaxLean` (0.7)
   sets how much edge grip is left; `warmupStartFactor` (0.85).
 
 **Hierarchy** (`build.*`): inertias (roll 25 / pitch 60 / yaw 48 kg·m² at 275 kg) – pitch inertia sets
@@ -305,6 +327,9 @@ axis (design §6.8; −0.03 winglets ≈ −65 N at 60 m/s, steadier front, whee
 **Landing effects** (requested by the Crash area): `landingJitterAmplitudeDeg` (4), `landingJitterHz` (9),
 `landingSpeedLossS` (0.25).
 
+**After the run** (`pullOver.*`): `decelMs2` (4), `frontShare` (0.7), `brakeReleaseLeanDeg` (50), `pathTimeS` (1.2),
+`minPathM` (10), `maxLeanDeg` (42), `edgeMarginM` (1: how far inside the open lanes the held line stays).
+
 **Rumble** (`RumbleDriver` + `PadVibration` on the bike; the saved `rumbleIntensity` overwrites `intensity`, and the saved
 `expertSteering` overwrites `lean.expertInvertSteer`, both through `RiderAssistApplier`; `build.addRumbleDriver`): `intensity` slider, `tuning.*` (engine load → low
 motor, tyre slip → high motor, bumps, gear-change, near-miss and police-threat pulses).
@@ -326,7 +351,9 @@ offset, the published wheelie info and the cached lean/weight outputs),
 `ApplyAssistInput(rearBrake01, throttleScale01)` (one-shot input shaping for the next step, design §7.8),
 `ApplyLanding(jitterS, speedLossFraction)` (design §7.6), `SetBodyMass(kg)` (mass **and** the explicit inertia
 tensor; used by SetSpec and the crash system), `SetTyreWarmup(0..1)` (ResetTo leaves the tyres cold),
-`static HeadingOf(Transform)`, `SetCrashed(bool)`, `SetWheelieInfo(balancePointDeg, marginDeg, active)`,
+`static HeadingOf(Transform)`, `SetCrashed(bool)`, `SetRideOver(bool)` / `IsRideOver` (the run ended without a crash: the
+bike stops by itself in its lane and the player's controls are read but ignored, because they work the summary screen;
+cleared by `ResetTo`), `SetWheelieInfo(balancePointDeg, marginDeg, active)`,
 `Configure(spec, build, visuals)`, `SetSpec(spec)`, `event TelemetryUpdated`; read-outs `CurrentCrosswindMs`,
 `LastLiftForceN`, `LastSurfaceTypeGrip`, `SpinUpStepsLeft`, `LandingJitterLeftS`, `LandingSpeedToShedMs`. Registered as `IPlayerMotorcycle` in `Awake`.
 `MotorcycleBuilder.Build(spec, parent, withVisuals = true[, settings])` returns a ready controller.
@@ -344,7 +371,8 @@ PlayMode: `BikeTestRig.CreateFlatGround`, `CreateBike`, `AttachScriptedInput`, `
   `GetPointVelocity(worldCenterOfMass)`, assigns it in `ResetTo` through `Rigidbody.velocity` (present in both
   versions; the Unity 6 rename warning CS0618 is suppressed at that one line),
   and configures the frame friction through `collider.material` (no type name). If `collider.material`
-  returns null in a given Unity version the frame keeps the default friction (0.6). `frictionCombine` is set to
+  returns null in a given Unity version the frame keeps the default friction (0.6). (Where a type name is needed, in
+  the road and the physics test scene, an alias picks `PhysicsMaterial` or `PhysicMaterial` by `UNITY_6000_0_OR_NEWER`.) `frictionCombine` is set to
   Minimum through an inferred enum conversion (value 2 in both `PhysicMaterialCombine` and `PhysicsMaterialCombine`).
 * `Rigidbody.angularDrag` is left at Unity's default (0.05/s) because the property name changed in Unity 6;
   this is negligible pitch damping compared with the gravity moment.

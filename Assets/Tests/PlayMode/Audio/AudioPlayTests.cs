@@ -531,7 +531,7 @@ namespace NoHesi.Tests.PlayMode.Audio
                 Assert.IsTrue(f != null && f.enabled, src.name);
                 Assert.Less(f.cutoffFrequency, 5000f, src.name + " is dulled");
             }
-            Assert.IsNull(police.DistantWail.GetComponent<AudioLowPassFilter>(), "only the siren stays bright");
+            Assert.IsFalse(police.DistantWail.TryGetComponent<AudioLowPassFilter>(out _), "only the siren stays bright");   // not IsNull(GetComponent): the Editor returns a placeholder object
             RunEvents.RaisePoliceThreatChanged(0f);
             yield return new WaitForSeconds(2.5f);
             Assert.Less(police.DistantWail.volume + police.DistantYelp.volume, 0.02f);

@@ -34,6 +34,8 @@ namespace NoHesi.Tests.PlayMode.Progression
         {
             if (current != null) Object.DestroyImmediate(current);
             current = null;
+            // At once, not at the end of the frame: the next test starts in this one and would find the dying root.
+            if (NoHesi.UI.UiRoot.Current != null) Object.DestroyImmediate(NoHesi.UI.UiRoot.Current.gameObject);
             CatalogAsset.Active = null;
             GameServices.Unregister<ISaveService>();
             RunEvents.ClearAll();
@@ -221,7 +223,7 @@ namespace NoHesi.Tests.PlayMode.Progression
             ((System.Action)cycle.userData)();
             yield return null; yield return null;
             Assert.AreEqual("Saved", settings.StatusText);
-            Object.Destroy(go); Object.Destroy(uiGo);
+            Object.DestroyImmediate(go);
         }
 
         [UnityTest]

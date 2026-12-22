@@ -60,6 +60,10 @@ namespace NoHesi.Core
 
     public struct CrashInfo
     {
+        /// <summary>ObjectTag of a crash raised by the world-bounds rule: the bike left the road or fell out of the world
+        /// (Cause Fall without it is a bike that tipped over on the road).</summary>
+        public const string WorldBoundsTag = "World";
+
         public CrashCause Cause;
         public float SpeedMs;
         public float ImpulseNs;

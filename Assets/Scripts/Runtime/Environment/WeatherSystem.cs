@@ -275,6 +275,12 @@ namespace NoHesi.Environment
             skybox = new Material(shader) { name = "NoHesi Sky" };
             if (skybox.HasProperty("_SunSize")) skybox.SetFloat("_SunSize", 0.04f);
             if (skybox.HasProperty("_SunSizeConvergence")) skybox.SetFloat("_SunSizeConvergence", 5f);
+            // The shader draws its sun only in a _SUNDISK_* variant. A material made in code has none of those keywords, and
+            // a player then falls back to the first one, 'no sun', whatever the property says.
+            if (skybox.HasProperty("_SunDisk")) skybox.SetFloat("_SunDisk", 2f);
+            skybox.DisableKeyword("_SUNDISK_NONE");
+            skybox.DisableKeyword("_SUNDISK_SIMPLE");
+            skybox.EnableKeyword("_SUNDISK_HIGH_QUALITY");
             RenderSettings.skybox = skybox;
         }
 

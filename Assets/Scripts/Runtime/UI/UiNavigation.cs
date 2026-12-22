@@ -28,7 +28,8 @@ namespace NoHesi.UI
     /// <para>
     /// A newly pushed group ignores input until its lock-out has passed and every navigation control has been
     /// released (<see cref="NavInputGate"/>): the keys still held from the ride (Space brake, A / D steering) and
-    /// the press that opened the screen never act on it.
+    /// the press that opened the screen never act on it. The same holds for a group that becomes active again
+    /// because the dialog above it closed: the press that closed the dialog does nothing underneath.
     /// </para>
     /// </summary>
     public sealed class UiNavigation : MonoBehaviour
@@ -206,6 +207,9 @@ namespace NoHesi.UI
             stack.Remove(g);
             var a = Active;
             if (a == null || !wasActive) return;
+            // The press that closed the dialog is still down this frame (and a stick may still be deflected): the screen
+            // underneath takes nothing until every navigation control has been released, like a newly opened one.
+            a.Gate.Close(0f);
             a.Index = FirstUsable(a, a.Index);
             Highlight(a);
         }

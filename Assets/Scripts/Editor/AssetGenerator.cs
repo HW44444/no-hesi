@@ -449,9 +449,9 @@ namespace NoHesi.EditorTools
         // ---- UI Toolkit panel settings
 
         /// <summary>
-        /// Creates Resources/NoHesiPanelSettings.asset when it is missing. The UI's panel is a PanelSettings instance
-        /// created in code; such an instance looks its shaders up by name, and UI Toolkit's runtime shaders ship in a
-        /// player only when an asset in the build references them. A PanelSettings created in the editor has those
+        /// Creates Resources/NoHesiPanelSettings.asset when it is missing. The UI's panel is a copy of it
+        /// (UiRoot); without it the panel is created in code and looks its shaders up by name, and UI Toolkit's runtime
+        /// shaders ship in a player only when an asset in the build references them. A PanelSettings created in the editor has those
         /// references filled in (that is what its hidden shader fields are for), and under Resources it is always in
         /// the build. The scene bootstraps load it before they create the UI (BootstrapUtil.EnsureUi).
         /// </summary>
@@ -465,7 +465,7 @@ namespace NoHesi.EditorTools
                 panel = ScriptableObject.CreateInstance<UnityEngine.UIElements.PanelSettings>();
                 panel.name = BootstrapUtil.PanelSettingsResource;
             }
-            // The values the UiRoot gives its own panel, so the asset also works as a template for it.
+            // The values the UiRoot gives its own panel, which it copies from this asset.
             panel.scaleMode = UnityEngine.UIElements.PanelScaleMode.ScaleWithScreenSize;
             panel.referenceResolution = new Vector2Int(1920, 1080);
             panel.screenMatchMode = UnityEngine.UIElements.PanelScreenMatchMode.MatchWidthOrHeight;

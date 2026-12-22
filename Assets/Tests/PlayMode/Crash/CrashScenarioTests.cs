@@ -224,6 +224,18 @@ namespace NoHesi.Tests.PlayMode
             Assert.AreEqual(1, crashes.Count, "still one Crashed event");
         }
 
+        // Leaving the road is announced by the world-bounds rule itself ("OFF THE ROAD"), not as a dropped bike as well ---
+        [UnityTest]
+        public IEnumerator ACrashOfTheWorldBoundsRule_IsNotAlsoAnnouncedAsADroppedBike()
+        {
+            Spawn(15f);
+            yield return BikeTestRig.SimulateSeconds(0.2f);
+            notifications.Clear();
+            RunEvents.RaiseCrashed(new CrashInfo { Cause = CrashCause.Fall, SpeedMs = 15f, Severity = 0.6f, ObjectTag = CrashInfo.WorldBoundsTag });
+            Assert.IsTrue(crash.HasCrashed);
+            Assert.AreEqual(0, notifications.Count);
+        }
+
         // The real hand-over: WheelieSystem (order 50) calls the loop-out, CrashSystem (order 60) processes it ---------
         [UnityTest]
         public IEnumerator LoopOut_CalledByTheRealWheelieSystem_IsRaisedOnce_AndThrowsTheRiderOffTheBack()

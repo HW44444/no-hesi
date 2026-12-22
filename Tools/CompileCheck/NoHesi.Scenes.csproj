@@ -4,7 +4,7 @@
   <PropertyGroup>
     <AssemblyName>NoHesi.Scenes</AssemblyName>
     <RootNamespace>NoHesi.Scenes</RootNamespace>
-    <DefineConstants>UNITY_5_3_OR_NEWER;UNITY_2021_3_OR_NEWER;UNITY_6000_0_OR_NEWER;UNITY_STANDALONE;UNITY_RENDER_PIPELINE_UNIVERSAL</DefineConstants>
+    <DefineConstants>UNITY_5_3_OR_NEWER;UNITY_2021_3_OR_NEWER;UNITY_STANDALONE;UNITY_RENDER_PIPELINE_UNIVERSAL</DefineConstants>
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="$(RepoRoot)Assets/Scripts/Runtime/Scenes/**/*.cs" />

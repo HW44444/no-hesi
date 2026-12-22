@@ -5,7 +5,8 @@ using UnityEngine.UIElements;
 namespace NoHesi.UI
 {
     /// <summary>
-    /// Owns the single runtime UI Toolkit document of a scene. Creates a <see cref="PanelSettings"/> in code
+    /// Owns the single runtime UI Toolkit document of a scene. Makes its own <see cref="PanelSettings"/>, a copy of the
+    /// generated Resources/NoHesiPanelSettings asset when that exists and a new one otherwise
     /// (scale with screen size, 1920×1080 reference, match 0.5), loads the default runtime theme from Resources
     /// (Assets/Resources/UnityDefaultRuntimeTheme.tss; every element additionally carries explicit inline styles
     /// from <see cref="UiStyle"/>, including the parts of sliders, toggles and scroll views, so the UI is
@@ -21,12 +22,16 @@ namespace NoHesi.UI
     [DefaultExecutionOrder(-350)]
     public sealed class UiRoot : MonoBehaviour
     {
+        /// <summary>Resources name of the PanelSettings asset the editor generates (No Hesi > Generate Build Support Assets, and before every player build).</summary>
+        public const string PanelSettingsResource = "NoHesiPanelSettings";
+
         public static UiRoot Current { get; private set; }
 
         [Header("Panel")]
         [Tooltip("Reference resolution for ScaleWithScreenSize (design: 1920×1080).")] public Vector2Int referenceResolution = new Vector2Int(1920, 1080);
         [Tooltip("Width/height match for ScaleWithScreenSize (0 = match width, 1 = match height).")] [Range(0f, 1f)] public float match = 0.5f;
         [Tooltip("Sort order of the panel among other UI documents.")] public float sortingOrder = 0f;
+        [Tooltip("Resources path of a PanelSettings asset the panel is copied from (the generated NoHesiPanelSettings, which brings its theme and shader references). Not found or empty = the panel is created from scratch, and Unity logs a 'No Theme Style Sheet' warning that the next line makes untrue.")] public string panelSettingsResourcePath = PanelSettingsResource;
         [Tooltip("Resources path of the ThemeStyleSheet (the project ships Assets/Resources/UnityDefaultRuntimeTheme.tss). Not found → null theme and a warning; the inline styles keep every control usable.")] public string themeResourcePath = "UnityDefaultRuntimeTheme";
         [Tooltip("Keep the document alive across scene loads (off: each scene bootstrap creates its own).")] public bool persistAcrossScenes = false;
 
@@ -88,14 +93,18 @@ namespace NoHesi.UI
             font = LoadFont();
             UiStyle.DefaultFont = font;
 
-            panel = ScriptableObject.CreateInstance<PanelSettings>();
+            // PanelSettings warns about a missing theme while it is being created, before a theme can be assigned; a copy of
+            // the generated asset has one from the start.
+            var template = string.IsNullOrEmpty(panelSettingsResourcePath) ? null : Resources.Load<PanelSettings>(panelSettingsResourcePath);
+            panel = template != null ? Instantiate(template) : ScriptableObject.CreateInstance<PanelSettings>();
             panel.name = "RuntimePanelSettings";
             panel.scaleMode = PanelScaleMode.ScaleWithScreenSize;
             panel.referenceResolution = referenceResolution;
             panel.screenMatchMode = PanelScreenMatchMode.MatchWidthOrHeight;
             panel.match = match;
             panel.sortingOrder = sortingOrder;
-            panel.themeStyleSheet = LoadTheme();
+            var theme = LoadTheme();
+            if (theme != null) panel.themeStyleSheet = theme;
 
             document = gameObject.GetComponent<UIDocument>();
             if (document == null) document = gameObject.AddComponent<UIDocument>();

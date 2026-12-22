@@ -99,11 +99,20 @@ namespace NoHesi.Tests.Physics
             var fast = Compute(spec, 0f, speed: 60f);
             Assert.AreEqual(spec.dragCdA, fast.CdA, 1e-5f, "auto tuck at very high speed");
             var back = Compute(spec, 0f, speed: 20f, riderWeight: -1f);
-            Assert.AreEqual(spec.dragCdA, back.CdA, 1e-5f, "weight back = tucked");
+            Assert.AreEqual(spec.dragCdAUpright, back.CdA, 1e-5f, "weight back = sitting up (design §6.8), no free cut in drag");
+            var fastBack = Compute(spec, 0f, speed: 60f, riderWeight: -1f);
+            Assert.AreEqual(spec.dragCdAUpright, fastBack.CdA, 1e-5f, "and it cancels the automatic tuck");
+            var fastHalf = Compute(spec, 0f, speed: 60f, riderWeight: -0.5f);
+            Assert.AreEqual(0.5f, fastHalf.Tuck, 1e-5f, "in proportion to the weight shift");
+            Assert.AreEqual(fast.CdA, Compute(spec, 0f, speed: 60f, riderWeight: 1f).CdA, 1e-5f, "weight forward keeps the tuck");
             var mid = Compute(spec, 0f, speed: 47.5f);
             Assert.Greater(mid.CdA, spec.dragCdA);
             Assert.Less(mid.CdA, spec.dragCdAUpright);
+            var crouched = WeightTransferModel.Settings.Default; crouched.WeightBackTuckFraction = 0.5f;
+            Assert.AreEqual(0.5f, new WeightTransferModel(spec, crouched).TuckFraction(60f, -1f), 1e-5f, "tunable: a rider who stays half down");
+            Assert.AreEqual(0.5f, new WeightTransferModel(spec, crouched).TuckFraction(10f, -1f), 1e-5f);
         }
+
         [Test]
         public void SuppliedLateralShift_ReplacesTheModelsOwnHangOff_ZeroIncluded()
         {

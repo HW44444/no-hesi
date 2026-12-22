@@ -18,6 +18,7 @@ namespace NoHesi.Tests.PlayMode.Traffic
         TrafficTestPlayer player;
         int nearMisses, laneSplits;
         NearMissInfo lastMiss;
+        LaneSplitInfo lastSplit;
 
         [SetUp]
         public void SetUp()
@@ -59,7 +60,7 @@ namespace NoHesi.Tests.PlayMode.Traffic
         }
 
         void OnNearMiss(NearMissInfo n) { nearMisses++; lastMiss = n; }
-        void OnLaneSplit(LaneSplitInfo l) { laneSplits++; }
+        void OnLaneSplit(LaneSplitInfo l) { laneSplits++; lastSplit = l; }
 
         void PlacePlayer(float distance, int lane, float rightOfLaneCentre, float speed)
         {
@@ -130,6 +131,24 @@ namespace NoHesi.Tests.PlayMode.Traffic
             for (int i = 0; i < 400; i++) yield return new WaitForFixedUpdate();
             Assert.AreEqual(1, laneSplits);
             Assert.AreEqual(2, nearMisses, "both cars were passed within reach");
+        }
+
+        [UnityTest]
+        public IEnumerator ALaneSplitInAWheelie_IsAsLongAsOneOnBothWheels()
+        {
+            var lengths = new float[2];
+            for (int k = 0; k < 2; k++)
+            {
+                player.pitchDeg = k * 45f;
+                float start = 100f + 500f * k;
+                manager.SpawnSpecific(VehicleArchetypeId.Sedan, start + 40f, 0, 25f);
+                manager.SpawnSpecific(VehicleArchetypeId.Sedan, start + 40f, 1, 25f);
+                PlacePlayer(start, 0, 1.8f, 45f);
+                for (int i = 0; i < 400; i++) yield return new WaitForFixedUpdate();
+                Assert.AreEqual(k + 1, laneSplits);
+                lengths[k] = lastSplit.LengthM;
+            }
+            Assert.AreEqual(lengths[0], lengths[1], 0.1f * lengths[0], "metres along the road, not along the pitched-up bike");
         }
 
         [UnityTest]

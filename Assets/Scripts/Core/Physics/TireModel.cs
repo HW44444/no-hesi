@@ -9,6 +9,9 @@ namespace NoHesi.Core
         public float AsymptoteValue;
         public float Stiffness;
 
+        /// <summary>The peak friction coefficient the wheel really gets: Unity multiplies the curve by its stiffness.</summary>
+        public float PeakValue => ExtremumValue * MathUtil.Max(0f, Stiffness);
+
         /// <summary>
         /// Friction coefficient at a slip magnitude, approximating the shape of Unity's WheelFrictionCurve: a smooth rise
         /// from the origin to the extremum, a smooth fall to the asymptote, flat beyond (× stiffness). For the Core
@@ -40,6 +43,10 @@ namespace NoHesi.Core
         public float Mu;
         /// <summary>Combined slip estimate 0..1+ (1 = at the friction peak).</summary>
         public float CombinedSlip;
+        /// <summary>The forward slip (signed) referred to a tyre of stiffness 1: slip × stiffness. A stiff carcass reaches its
+        /// peak at a smaller slip and a soft one at a larger, so the ABS and the traction control, whose thresholds are written
+        /// for the reference tyre (peak at ForwardExtremumSlip), work at the same share of the peak on every tyre.</summary>
+        public float ReferredForwardSlip;
         public float LoadFactor;
         public float LeanFactor;
         public float WarmupFactor;
@@ -49,14 +56,18 @@ namespace NoHesi.Core
     /// Tyre friction model. Produces the peak friction coefficient
     /// <c>mu = blend(dry, wet; wetness) * surfaceGrip * f_load * f_lean * f_warmup</c>
     /// and converts it into WheelFrictionCurve parameters for the forward and sideways directions,
-    /// plus a combined-slip estimate for telemetry. Warm-up is a per-bike timer that only advances
-    /// while the bike is rolling.
+    /// plus a combined-slip estimate for telemetry. Grip is counted once, in mu: Unity multiplies the whole curve by
+    /// WheelFrictionCurve.stiffness, so that is always 1 here, and the spec's tyre stiffness (Pacejka's cornering
+    /// stiffness) sets how steeply the curve rises instead, by dividing its slips. Everything that predicts what the tyres
+    /// can hold (HoldableLeanDeg, the simulators, the garage's numbers) therefore uses the peak the wheel really gets.
+    /// Warm-up is a per-bike timer that only advances while the bike is rolling.
     /// </summary>
     public sealed class TireModel : ISimModel
     {
         public struct Settings
         {
-            /// <summary>Forward slip ratio at the friction peak.</summary>
+            /// <summary>Forward slip ratio at the friction peak of a tyre of stiffness 1 (all four slips are divided by the
+            /// spec's tyre stiffness: a stiffer carcass builds its grip at a smaller slip).</summary>
             public float ForwardExtremumSlip;
             /// <summary>Forward slip ratio where friction settles to the sliding value.</summary>
             public float ForwardAsymptoteSlip;
@@ -84,7 +95,7 @@ namespace NoHesi.Core
             public float WarmupMinSpeedMs;
             /// <summary>Clamp for load/referenceLoad in the load-sensitivity term.</summary>
             public float LoadRatioMin, LoadRatioMax;
-            /// <summary>Smallest friction-curve stiffness emitted.</summary>
+            /// <summary>Smallest tyre stiffness used (the slips of the curve are divided by it).</summary>
             public float MinStiffness;
 
             public static Settings Default => new Settings
@@ -169,6 +180,11 @@ namespace NoHesi.Core
             return MathUtil.Pow(ratio, -k);
         }
 
+        /// <summary>Peak friction coefficient of the warm, upright rear tyre on dry asphalt with the bike's whole weight on it
+        /// (a wheelie): the dry grip less what the load sensitivity takes for the extra load.</summary>
+        public float RearGripCarryingAll()
+            => MathUtil.Max(MinFrictionCoefficient, spec.tireGripDry * LoadFactor(spec.TotalMassKg * MathUtil.Gravity, RearReferenceLoadN));
+
         public float WetBlend(float wetness) => MathUtil.Lerp(spec.tireGripDry, spec.tireGripWet, MathUtil.Clamp01(wetness));
 
         /// <summary>
@@ -230,8 +246,9 @@ namespace NoHesi.Core
             return lo;
         }
 
-        /// <summary>Full evaluation for one wheel for this step.</summary>
-        public WheelGrip Evaluate(float loadN, float referenceLoadN, float leanDeg, float wetness, float surfaceGrip, float stiffnessMultiplier, float forwardSlip, float sidewaysSlip)
+        /// <summary>Full evaluation for one wheel for this step. 'tireStiffness' (BikeSpec.front/rearTireStiffness) steepens the
+        /// curve, i.e. moves its peak to a smaller slip; it never changes the peak itself.</summary>
+        public WheelGrip Evaluate(float loadN, float referenceLoadN, float leanDeg, float wetness, float surfaceGrip, float tireStiffness, float forwardSlip, float sidewaysSlip)
         {
             wetness = MathUtil.Clamp01(wetness);
             var g = new WheelGrip();
@@ -239,25 +256,26 @@ namespace NoHesi.Core
             g.LeanFactor = LeanFactor(leanDeg);
             g.WarmupFactor = TemperatureFactor(wetness);
             g.Mu = FrictionCoefficient(loadN, referenceLoadN, leanDeg, wetness, surfaceGrip);
-            float stiff = MathUtil.Max(cfg.MinStiffness, stiffnessMultiplier);
+            float stiff = MathUtil.Max(cfg.MinStiffness, tireStiffness);
             g.Forward = new TireFrictionParams
             {
-                ExtremumSlip = cfg.ForwardExtremumSlip,
+                ExtremumSlip = cfg.ForwardExtremumSlip / stiff,
                 ExtremumValue = g.Mu,
-                AsymptoteSlip = cfg.ForwardAsymptoteSlip,
+                AsymptoteSlip = cfg.ForwardAsymptoteSlip / stiff,
                 AsymptoteValue = g.Mu * cfg.ForwardAsymptoteRatio,
-                Stiffness = stiff,
+                Stiffness = 1f,
             };
             g.Sideways = new TireFrictionParams
             {
-                ExtremumSlip = cfg.SidewaysExtremumSlip,
+                ExtremumSlip = cfg.SidewaysExtremumSlip / stiff,
                 ExtremumValue = g.Mu,
-                AsymptoteSlip = cfg.SidewaysAsymptoteSlip,
+                AsymptoteSlip = cfg.SidewaysAsymptoteSlip / stiff,
                 AsymptoteValue = g.Mu * cfg.SidewaysAsymptoteRatio,
-                Stiffness = stiff,
+                Stiffness = 1f,
             };
-            float fs = forwardSlip / MathUtil.Max(0.01f, cfg.ForwardExtremumSlip);
-            float ss = sidewaysSlip / MathUtil.Max(0.01f, cfg.SidewaysExtremumSlip);
+            g.ReferredForwardSlip = forwardSlip * stiff;
+            float fs = g.ReferredForwardSlip / MathUtil.Max(0.01f, cfg.ForwardExtremumSlip);
+            float ss = sidewaysSlip * stiff / MathUtil.Max(0.01f, cfg.SidewaysExtremumSlip);
             g.CombinedSlip = MathUtil.Sqrt(fs * fs + ss * ss);
             return g;
         }

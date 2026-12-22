@@ -19,7 +19,8 @@ namespace NoHesi.Core
         /// <summary>
         /// Lean angle the bike must never need at the design speed. Below what the warm tyres of every bike hold on a dry
         /// road (TireModel.HoldableLeanDeg at the controller's 90 % utilisation: 45° for the entry bike), so the lean the
-        /// grip limiter allows is always enough for the tightest turn at the highest police minimum. Not true in the wet.
+        /// grip limiter allows is always enough for the tightest turn at the highest police minimum, and below what full steer
+        /// commands there (LeanModel.Settings.AuthorityReferenceMs). Not true in the wet.
         /// </summary>
         public float MaxLeanDeg = 42f;
         /// <summary>Fraction of the safe curvature cap used at difficulty 0 (curves get tighter with difficulty).</summary>

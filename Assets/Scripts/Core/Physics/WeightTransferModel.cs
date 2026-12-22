@@ -17,7 +17,7 @@ namespace NoHesi.Core
             public float AutoTuckStartMs;
             /// <summary>Speed (m/s) where the rider is fully tucked automatically.</summary>
             public float AutoTuckFullMs;
-            /// <summary>How much of the rider-weight-back input counts as a tuck (0..1).</summary>
+            /// <summary>Tuck a rider with the weight fully back still holds (0..1). 0 = sitting up, as design §6.8 and the rider pose have it.</summary>
             public float WeightBackTuckFraction;
             /// <summary>Lateral hang-off used when the caller supplies no lateral shift of its own (Input.UseLateralShift false):
             /// CoM x = HangOffFraction · h · sin(lean), 0.15 per design. The Runtime controller always supplies the lean
@@ -28,7 +28,7 @@ namespace NoHesi.Core
             {
                 AutoTuckStartMs = 40f,
                 AutoTuckFullMs = 55f,
-                WeightBackTuckFraction = 1f,
+                WeightBackTuckFraction = 0f,
                 HangOffFraction = 0.15f,
             };
         }
@@ -80,11 +80,15 @@ namespace NoHesi.Core
 
         public float WeightN => spec.TotalMassKg * MathUtil.Gravity;
 
-        public float TuckFraction(float speedMs, float riderWeight)
+        /// <summary>Tuck 0..1 (design §6.8): the rider tucks by themselves at speed unless their weight is back; moving back
+        /// sits them up again in proportion, down to WeightBackTuckFraction.</summary>
+        public float TuckFraction(float speedMs, float riderWeight) => TuckFraction(in cfg, speedMs, riderWeight);
+
+        /// <summary>The same rule for a caller with its own settings (BalancePointModel).</summary>
+        public static float TuckFraction(in Settings s, float speedMs, float riderWeight)
         {
-            float auto = MathUtil.SmoothStep(MathUtil.InverseLerp(cfg.AutoTuckStartMs, cfg.AutoTuckFullMs, MathUtil.Abs(speedMs)));
-            float manual = MathUtil.Clamp01(-riderWeight) * MathUtil.Clamp01(cfg.WeightBackTuckFraction);
-            return MathUtil.Max(auto, manual);
+            float auto = MathUtil.SmoothStep(MathUtil.InverseLerp(s.AutoTuckStartMs, s.AutoTuckFullMs, MathUtil.Abs(speedMs)));
+            return MathUtil.Lerp(auto, MathUtil.Clamp01(s.WeightBackTuckFraction), MathUtil.Clamp01(-riderWeight));
         }
 
         public Output Compute(in Input i)

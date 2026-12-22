@@ -139,11 +139,11 @@ namespace NoHesi.Scenes
                 WasWheelie = t.WheelieActive,
                 // Whoever announces a crash puts the gear protection into the severity (the crash system keeps the number as it is).
                 Severity = CrashSeverity.ApplyProtection(verdict == WorldBoundsModel.Verdict.Fell ? fellSeverity : offRoadSeverity, CrashSystem.GearProtection01()),
-                ObjectTag = "World"
+                ObjectTag = CrashInfo.WorldBoundsTag
             };
             RunEvents.RaiseCrashed(info);
             if (controller != null && !controller.IsCrashed) controller.SetCrashed(true);
-            if (!string.IsNullOrEmpty(fellMessage)) RunEvents.RaiseNotification(fellMessage);
+            if (!string.IsNullOrEmpty(fellMessage) && !Police.RunDirector.RunIsOver) RunEvents.RaiseNotification(fellMessage);
         }
     }
 }

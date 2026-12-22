@@ -223,7 +223,7 @@ Entries above are the area agents' original reports; these of them no longer hol
 - Settings (UI): rows for every assist, chill, resolution, fullscreen, rain quality and the three extra volumes; bindings are rebound with a press-a-key capture (keyboard) and a button / axis capture (gamepad) and stored in the save. `AudioSettingsApplier` maps the new volumes onto the Environment / Effects / UI channels.
 - Units action (Shared / UI): `RiderInput.UnitsToggle` (U / d-pad down) exists and the HUD flips and saves the unit.
 - Main menu (UI): Garage and Stats screens exist; the shop compares each bike with the selected one and asks for a second press before buying a bike.
-- Quit to menu (UI / Police): the pause menu ends the run through `RunDirector.EndRun(RunEndReason.Quit)`, so the run is credited and saved.
+- Quit to menu (UI / Police): the pause menu ends the run through `RunDirector.EndRunEarly()`, so the run is credited and saved with the outcome it already has.
 - Corrupt-save notice (Progression / UI): the notice stays pending on the `SaveSystem` until the main menu (dialog) or the HUD (toast) shows it.
 - Helmet overlay (Camera / UI): the visor frame and the droplets are UI Toolkit elements at the bottom of the HUD layer; the opening follows the equipped helmet's aperture and the droplets are individual (accumulate, run, blown off with speed).
 - First-person view (Camera): the eye rides the mounted rider's head; head lead 35 %, counter-rotation 60 %; chase roll 70 %, FOV 65–78°.
@@ -285,9 +285,26 @@ Checked against the code in the final pass (full `compile.sh` green with no warn
 - Rain bed (Audio): the level follows the square root of the apparent rain, so a downpour is heard at a standstill too.
 - Save notices (UI / Progression): the settings screen says "Saved" only after a write that succeeded; the load notice has a title of its own for a reset, a restored backup and a file that could not be opened.
 
+## Resolved in the final cross-area review
+
+- Unity 6 compile (Environment / Scenes): `PhysicMaterial` is not a deprecated alias in Unity 6 but a compile error, so the road and the physics test scene use an alias switched by `UNITY_6000_0_OR_NEWER`; the compile check no longer defines that symbol, because its reference assemblies are 2021.3.
+- Tyre stiffness (Physics / Progression): it no longer scales the grip through `WheelFrictionCurve.stiffness`, only the slips of the curve, so the lean limit, the brake and thrust predictions and the garage figures use the grip the wheels get. ABS and traction control act on the slip referred to the tyre's own peak.
+- Cornering at the police minimum (Physics / Environment / Police): full steer reaches the lean of the tightest street turn at every bike's highest dry minimum, with and without the stability assist, which now only caps the lean at 50°.
+- Starter bike (Progression / Wheelie): it makes counted wheelies in first with the weight back on cold and warm tyres; `BalancePointModel.MaxTractionForceN` uses the tyre model's load-sensitive grip.
+- Rider tuck (Physics / Wheelie): weight back cancels the automatic tuck in the drag as it does in the rider pose; `BalancePointModel` shares the rule.
+- End of the run (Police / Physics / Wheelie / Crash / Scenes): after a run that ends without a crash the bike stops by itself in its lane, a wheelie in progress is recorded, nothing is announced over the summary, and leaving early during the crash camera or the CAUGHT overlay keeps that outcome.
+- Off-road crash (Scenes / Crash / UI): `CrashInfo.WorldBoundsTag` tells it from a bike dropped on the road, in the toast and in the summary's cause line.
+- Pause menu and HUD (UI): closing Settings with Escape or Start no longer resumes the run in the same press; a Pause action bound to a pad axis closes the menu too; the wallet does not include the payout still shown beside it.
+- Lane splits (Traffic): the length is measured along the road, so a split in a wheelie is as long as one on both wheels.
+- Sky (Environment): the sun disc keyword is set in code.
+- PlayMode fixtures (UI / Progression / Camera / Audio / Scenes): UI roots are destroyed at once between tests, no test fails on a mere warning in the log of a scene with UI, and a missing component is checked with `TryGetComponent`.
+
 ## Still open
 
 Reported gaps that stay (the per-area "Limitations" lists stay valid unless named in a resolved section):
 
 - Progression / Scenes: no `CatalogAsset`, bike assets or `InputBindings` asset is committed. Writing them needs the Unity Editor (**No Hesi > Generate Catalog Assets**); until then the runtime uses the identical in-code data.
+- UI: `Resources/NoHesiPanelSettings` is not committed either, so until it is generated every scene logs Unity's "No Theme Style Sheet set to PanelSettings" warning once. The theme is assigned right after; the menus are unaffected.
+- Physics: the pull-over after a run steers along the road and brakes, but does not avoid traffic; a car stopped ahead in the lane is still hit.
+- Tools: the Unity 6 branch of the `PhysicsMaterial` aliases is not covered by the compile check (its reference assemblies are Unity 2021.3).
 - All areas: nothing has run inside Unity. PlayMode tests, scene YAML, URP assets and Editor menu items are compile-checked or hand-written only.

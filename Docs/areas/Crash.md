@@ -21,7 +21,7 @@ CrashSystem.FixedUpdate (order 60):
                  controller.SetCrashed(true)
                  CrashSeverity.LevelFrame → RagdollImpulseAgainst(seat velocity, obstacle velocity) → RiderRagdoll.Release(velocity, angularVelocity)
                  CrashSeverity.BikeTumbleKick → Rigidbody.AddTorque(VelocityChange) in the level frame, frame friction up, rider mass off
-                 RunEvents.RaiseCrashed(info) once (never for an event somebody else raised) + RunEvents.Notification
+                 RunEvents.RaiseCrashed(info) once (never for an event somebody else raised) + RunEvents.Notification (not for a crash tagged CrashInfo.WorldBoundsTag, which its own rule announces, nor after the run has ended)
     after:       motor 0, brakes locked after brakeDelayS; respawn (ResetTo / RunStarted) re-arms and re-mounts
 RiderRagdoll.LateUpdate (order 80): mounted pose from RiderPoseModel + TwoBoneIk (kinematic bones under RiderAnchor)
 RiderRagdoll.FixedUpdate: mounted → sweep the head/torso sensors; released → close the widened joint limits, let separated pairs collide again

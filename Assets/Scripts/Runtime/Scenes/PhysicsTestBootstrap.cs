@@ -5,6 +5,13 @@ using NoHesi.Environment;
 using NoHesi.Progression;
 using NoHesi.UI;
 using UnityEngine;
+#if UNITY_6000_0_OR_NEWER
+using PhysMat = UnityEngine.PhysicsMaterial;                    // Unity 6 renamed the type; the old name is a compile error there
+using PhysMatCombine = UnityEngine.PhysicsMaterialCombine;
+#else
+using PhysMat = UnityEngine.PhysicMaterial;                     // the compile check's Unity 2021.3 reference assemblies
+using PhysMatCombine = UnityEngine.PhysicMaterialCombine;
+#endif
 
 namespace NoHesi.Scenes
 {
@@ -185,16 +192,14 @@ namespace NoHesi.Scenes
         {
             var profile = Road.profile;
             float roadHalfWidth = Road.medianHalfWidth + Track.Lanes * Road.laneWidth + profile.shoulderWidth + profile.barrierThickness + profile.vergeWidth;
-#pragma warning disable 618   // PhysicMaterial: renamed PhysicsMaterial in Unity 6 (alias); the compile check's 2021.3 references only know the old name
-            var asphalt = new PhysicMaterial("TestAreaAsphalt")
+            var asphalt = new PhysMat("TestAreaAsphalt")
             {
                 dynamicFriction = Road.asphaltDynamicFriction,
                 staticFriction = Road.asphaltStaticFriction,
                 bounciness = 0f,
-                frictionCombine = PhysicMaterialCombine.Average,
-                bounceCombine = PhysicMaterialCombine.Minimum
+                frictionCombine = PhysMatCombine.Average,
+                bounceCombine = PhysMatCombine.Minimum
             };
-#pragma warning restore 618
             if (buildGround)
             {
                 float size = Mathf.Max(1000f, groundSizeM);
@@ -213,9 +218,7 @@ namespace NoHesi.Scenes
             }
         }
 
-#pragma warning disable 618
-        static void Flatten(GameObject slab, PhysicMaterial material)
-#pragma warning restore 618
+        static void Flatten(GameObject slab, PhysMat material)
         {
             slab.isStatic = true;
             var collider = slab.GetComponent<Collider>();

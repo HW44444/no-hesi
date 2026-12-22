@@ -28,6 +28,7 @@ namespace NoHesi.Tests.PlayMode.UI
         {
             GameServices.Clear();
             RunEvents.ClearAll();
+            if (UiRoot.Current != null) Object.DestroyImmediate(UiRoot.Current.gameObject);     // left by another fixture
             uiGo = new GameObject("UiRoot");
             ui = uiGo.AddComponent<UiRoot>();
         }
@@ -35,10 +36,13 @@ namespace NoHesi.Tests.PlayMode.UI
         [TearDown]
         public void TearDown()
         {
-            if (screenGo != null) Object.Destroy(screenGo);
-            if (hudGo != null) Object.Destroy(hudGo);
-            if (playerGo != null) Object.Destroy(playerGo);
-            if (uiGo != null) Object.Destroy(uiGo);
+            // DestroyImmediate: the framework runs the next SetUp in this same frame, and a UiRoot that is only marked for
+            // destruction is still UiRoot.Current, so the next test's root would destroy itself.
+            if (screenGo != null) Object.DestroyImmediate(screenGo);
+            if (hudGo != null) Object.DestroyImmediate(hudGo);
+            if (playerGo != null) Object.DestroyImmediate(playerGo);
+            if (uiGo != null) Object.DestroyImmediate(uiGo);
+            if (UiRoot.Current != null) Object.DestroyImmediate(UiRoot.Current.gameObject);
             screenGo = null; hudGo = null; playerGo = null; uiGo = null; ui = null; player = null;
             Time.timeScale = 1f;
             GameServices.Clear();
@@ -457,6 +461,25 @@ namespace NoHesi.Tests.PlayMode.UI
         }
 
         [UnityTest]
+        public IEnumerator Hud_Wallet_DoesNotShowThePayoutTwiceWhenItIsCredited()
+        {
+            var save = RegisterSave(5000);
+            var hud = SpawnHud(40f);
+            var clock = new StubRunClock { IsRunning = true, DistanceM = 1000f };
+            hud.BindRunClock(clock);
+            yield return null;
+            hud.ForceTextRefresh();
+            Assert.AreEqual(HudFormat.FormatMoney(5000), hud.WalletText);
+            clock.IsRunning = false;
+            save.data.money += 1000;            // RunEnded: the SaveSystem credits the run while the HUD still shows "+$1,000"
+            hud.ForceTextRefresh();
+            Assert.AreEqual(HudFormat.FormatMoney(5000), hud.WalletText);
+            RunEvents.RaiseRunStarted();
+            hud.ForceTextRefresh();
+            Assert.AreEqual(HudFormat.FormatMoney(6000), hud.WalletText, "the next run starts from the credited wallet");
+        }
+
+        [UnityTest]
         public IEnumerator Hud_DisabledAndEnabledAgain_ShowsTheCurrentValues()
         {
             var hud = SpawnHud(100f / 3.6f);
@@ -641,6 +664,27 @@ namespace NoHesi.Tests.PlayMode.UI
             Assert.IsTrue(nav.IsArmed(group), "armed again once everything is released");
             nav.Pop(group);
             button.RemoveFromHierarchy();
+        }
+
+        [UnityTest]
+        public IEnumerator ClosingADialog_LeavesTheScreenUnderneathLockedUntilThePressIsReleased()
+        {
+            // Escape in Settings over the pause menu: the same GetKeyDown must not also resume the run.
+            yield return null;
+            var nav = ui.Navigation;
+            int cancelled = 0;
+            var under = nav.Push("pause", () => cancelled++, 0, 0f);
+            yield return null; yield return null;
+            Assert.IsTrue(nav.IsArmed(under));
+            UiNavigation.FocusGroup dialog = null;
+            dialog = nav.Push("settings", () => nav.Pop(dialog), 0, 0f);
+            nav.CancelActive();
+            Assert.AreSame(under, nav.Active);
+            Assert.AreEqual(0, cancelled);
+            Assert.IsFalse(nav.IsArmed(under), "the press that closed the dialog is still down");
+            yield return null; yield return null;
+            Assert.IsTrue(nav.IsArmed(under), "armed again once every control is released");
+            nav.Pop(under);
         }
 
         [Test]

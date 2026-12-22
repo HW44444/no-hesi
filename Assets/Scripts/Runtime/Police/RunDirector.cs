@@ -211,6 +211,7 @@ namespace NoHesi.Police
             runRules.BikeCapMs = float.PositiveInfinity;
             runRules.PressureHeld = false;
             restartPress.Reset();
+            ReleaseBike(false);
             started = true; ended = false; caughtPending = false;
             endReason = RunEndReason.None;
             elapsed = 0f; distance = 0f; prevDistance = 0f; speed = 0f;
@@ -254,10 +255,17 @@ namespace NoHesi.Police
             if (caughtDelayS <= 0f) EndRun(RunEndReason.Caught);
         }
 
-        /// <summary>Ends the run exactly once: builds the summary, marks the best distance, raises RunEvents.RunEnded and freezes the clock.</summary>
+        /// <summary>Ends a run that is still going with the outcome it already has: Caught during the CAUGHT overlay, Crashed during
+        /// the crash camera, else Quit. For every early exit (restart, quit to the menu, quitting the application).</summary>
+        public void EndRunEarly() => EndRun(caughtPending ? RunEndReason.Caught : HasCrashed ? RunEndReason.Crashed : RunEndReason.Quit);
+
+        /// <summary>Ends the run exactly once: closes a wheelie still in the air, builds the summary, marks the best distance, raises
+        /// RunEvents.RunEnded, freezes the clock and, unless the bike lies on the road already, lets it come to a stop by itself.</summary>
         public void EndRun(RunEndReason reason)
         {
             if (!started || ended) return;
+            var wheelies = GameServices.Get<WheelieSystem>();
+            if (wheelies != null) wheelies.EndForRun();            // while the run still counts what it hears
             ended = true;
             caughtPending = false;
             endReason = reason;
@@ -273,7 +281,25 @@ namespace NoHesi.Police
             var save = GameServices.Save;
             var best = save != null && save.Data != null && save.Data.stats != null ? save.Data.stats.bestDistanceM : 0f;
             summary.IsNewBestDistance = distance > best;
+            if (!HasCrashed) ReleaseBike(true);
             RunEvents.RaiseRunEnded(summary);
+        }
+
+        /// <summary>From the end of the run the controls belong to the summary screen, so the bike stops by itself (MotorcycleController.SetRideOver).</summary>
+        static void ReleaseBike(bool over)
+        {
+            var bike = GameServices.Player as MotorcycleController;
+            if (bike != null) bike.SetRideOver(over);
+        }
+
+        /// <summary>True once the run in the scene has ended: what still happens to the bike is not announced over the summary.</summary>
+        public static bool RunIsOver
+        {
+            get
+            {
+                var director = GameServices.Get<RunDirector>();
+                return director != null && director.IsEnded;
+            }
         }
 
         static void ScaleSummaryMoney(RunSummary s, float k)
@@ -299,7 +325,7 @@ namespace NoHesi.Police
         public void Restart()
         {
             if (paused) SetPaused(false);
-            if (IsRunning && elapsed > 0f) EndRun(caughtPending ? RunEndReason.Caught : HasCrashed ? RunEndReason.Crashed : RunEndReason.Quit);
+            if (IsRunning && elapsed > 0f) EndRunEarly();
             Time.timeScale = 1f;
             if (!string.IsNullOrEmpty(gameplaySceneName)) { SceneManager.LoadScene(gameplaySceneName); return; }
             var scene = SceneManager.GetActiveScene();

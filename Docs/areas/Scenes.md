@@ -28,7 +28,7 @@ PhysicsTest PhysicsTestBootstrap flat straight in pieces + half loop + tail (Phy
 
 Every bootstrap that shows UI creates it through `BootstrapUtil.EnsureUi()`, which first loads the generated
 `Resources/NoHesiPanelSettings` asset (when it exists) so that UI Toolkit's runtime shaders are loaded before the
-`UiRoot` creates its own panel in code; see "Shaders in player builds" below.
+`UiRoot` makes its panel from it; see "Shaders in player builds" below.
 
 Every bootstrap except Boot starts the same way: `BootstrapUtil.EnsureSave()`, then
 `BootstrapUtil.ApplySavedDisplay(save)` (Inspector toggle `applyDisplaySettings`), which resolves the saved settings
@@ -177,10 +177,10 @@ the problem is invisible. `AssetGenerator.PrepareBuild` does four things, and `A
   `RenderSettings.fog` on from code with `FogMode.Linear`, the scene files have fog off, and the default Automatic
   mode derives the fog variants to keep from the scene files alone: fog would be missing from every player build.
 * **UI Toolkit shaders.** `Assets/Resources/NoHesiPanelSettings.asset` is a `PanelSettings` created by the editor,
-  whose hidden shader fields exist precisely "so they don't get stripped". `UiRoot` creates its panel with
-  `ScriptableObject.CreateInstance`, and such an instance falls back to `Shader.Find` for those shaders; with the
-  asset in Resources they are in the build, and `BootstrapUtil.EnsureUi` loads it before the UI is created so they
-  are in memory as well. The generator reports how many shader references the asset carries and, if the editor
+  whose hidden shader fields exist precisely "so they don't get stripped". `UiRoot` instantiates its panel from
+  this asset (which also brings the theme, so Unity's "No Theme Style Sheet" warning does not appear); without it the
+  panel is made with `ScriptableObject.CreateInstance` and falls back to `Shader.Find` for those shaders. With the
+  asset in Resources they are in the build, and `BootstrapUtil.EnsureUi` loads it before the UI is created. The generator reports how many shader references the asset carries and, if the editor
   left some empty, calls the panel's own shader initialiser once before warning.
 
 The templates and the panel asset are generated, not committed (they cannot be written by hand reliably); the first
@@ -321,7 +321,7 @@ later Return, in the same frame as the runner's own handler.
 either side of the road (shoulder 2.5 m + barrier: past it the bike is over the barrier);
 `maxHeightAboveRoadM` 6 m (bridges have their own road sample, so this only triggers when the bike leaves the deck),
 `offRoadSeverity` 0.6 / `fellSeverity` 1 (crash severity before the equipped gear takes its share off, as the wheelie
-system's loop-out does), `fellMessage` toast text, `endRunOnFall`/`offRoadRule` toggles. `OffsetFromCentreline` and `Drivable` show what the
+system's loop-out does), `fellMessage` toast text (the only toast of such a crash; none once the run has ended), `endRunOnFall`/`offRoadRule` toggles. `OffsetFromCentreline` and `Drivable` show what the
 last check measured.
 
 ### BootBootstrap

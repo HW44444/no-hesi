@@ -199,7 +199,7 @@ namespace NoHesi.Progression
         {
             var run = GameServices.Get<RunDirector>();
             if (run == null || !run.IsRunning || run.ElapsedS <= 0f) return;
-            run.EndRun(run.IsCaughtPending ? RunEndReason.Caught : run.HasCrashed ? RunEndReason.Crashed : RunEndReason.Quit);
+            run.EndRunEarly();
         }
 
         // ------------------------------------------------------------------ ISaveService
