@@ -11,19 +11,19 @@ namespace NoHesi
         [Header("Offset")]
         [Tooltip("Distance behind the bike at rest (m). Design: 2.6.")] public float baseDistanceM = 2.6f;
         [Tooltip("Extra distance at the reference speed (m); the camera backs off slightly as speed rises.")] public float distanceGainAtSpeedM = 0.7f;
-        [Tooltip("Height above the bike origin at rest (m). Design: 1.05.")] public float baseHeightM = 1.05f;
-        [Tooltip("Height lost at the reference speed (m); the camera drops to emphasise speed.")] public float heightDropAtSpeedM = 0.25f;
+        [Tooltip("Height above the bike's centre of mass at rest (m). Design: 1.05 (about 1.67 m above the road).")] public float baseHeightM = 1.05f;
+        [Tooltip("Height lost at the reference speed (m); a lower camera emphasises speed, but above about 0.1 the tucked rider hides the lane ahead. Design: constant height.")] public float heightDropAtSpeedM = 0f;
         [Tooltip("Speed at which the speed-driven offsets and the FOV saturate (m/s). 70 m/s = 252 km/h.")] public float speedRefMs = 70f;
         [Header("Field of view")]
         [Tooltip("FOV at rest (deg). Design: 65.")] public float fovMinDeg = 65f;
         [Tooltip("FOV at and above the reference speed (deg). Design: 78.")] public float fovMaxDeg = 78f;
         [Header("Lean")]
         [Tooltip("Camera roll as a fraction of the bike lean (design: 0.7 = 70 %).")] [Range(0f, 1f)] public float leanFollow = 0.7f;
-        [Tooltip("Exponential smoothing rate of the roll (1/s); higher = snappier.")] public float rollDampLambda = 10f;
-        [Tooltip("Look yaw into the corner per degree of lean (deg/deg).")] public float lookYawPerLeanDeg = 0.15f;
-        [Tooltip("Cap of the look yaw into the corner (deg). Design: 6.")] public float maxLookYawDeg = 6f;
+        [Tooltip("Exponential smoothing rate of the roll and of the yaw into the corner (1/s); higher = snappier.")] public float rollDampLambda = 10f;
+        [Tooltip("Yaw of the whole view into the corner per degree of lean (deg/deg).")] public float lookYawPerLeanDeg = 0.15f;
+        [Tooltip("Cap of the view yaw into the corner (deg). Design: 6.")] public float maxLookYawDeg = 6f;
         [Header("Look target")]
-        [Tooltip("Look point height above the bike origin (m).")] public float lookHeightM = 0.7f;
+        [Tooltip("Look point height above the bike's centre of mass (m). Also the pivot of the collision sphere-cast.")] public float lookHeightM = 0.45f;
         [Tooltip("Look-ahead along the velocity in seconds of travel.")] public float lookAheadS = 0.08f;
         [Tooltip("Cap of the look-ahead distance (m).")] public float lookAheadMaxM = 4f;
         [Header("Follow spring")]
@@ -108,14 +108,25 @@ namespace NoHesi
         [Tooltip("Natural frequency of the spring carrying the camera onto the orbit (rad/s).")] public float followOmega = 5f;
         [Tooltip("Look point above the focus (m).")] public float lookHeightM = 0.4f;
         [Tooltip("Smoothing rate of the focus point (1/s); ragdolls jitter.")] public float focusDampLambda = 8f;
-        [Tooltip("In first person after a crash: smoothing rate of the head-cam rotation (1/s).")] public float headFollowLambda = 10f;
-        [Tooltip("In first person after a crash: eye offset from the rider head body centre (local m).")] public Vector3 headEyeOffset = new Vector3(0f, 0.04f, 0.08f);
+        [Tooltip("The focus is the rider, drawn half way towards the bike but by no more than this (m), so the rider stays in shot when the two separate.")] public float focusBikePullM = 2f;
+        [Tooltip("Smoothing rate of the view turning towards the crash and levelling out (1/s); lower = the camera keeps its pre-crash roll and direction for longer.")] public float lookDampLambda = 7f;
+        [Header("First person")]
+        [Tooltip("In first person the camera rides the rider's head for this long before it detaches and orbits (s). 0 = detach at once; 10 = stay in the helmet for the whole crash.")] public float headCamS = 0.35f;
+        [Tooltip("Smoothing rate of the head-cam rotation and FOV (1/s).")] public float headFollowLambda = 10f;
+        [Tooltip("Eye offset from the rider head body centre (m, in the view's own frame).")] public Vector3 headEyeOffset = new Vector3(0f, 0.04f, 0.08f);
+        [Header("Impact shake")]
+        [Tooltip("Camera offset at severity 1 (m); scales with the crash severity (design §8.3). Keep it below the collision sphere radius.")] public float shakeMaxM = 0.15f;
+        [Tooltip("Camera roll at severity 1 (deg).")] public float shakeMaxRollDeg = 3.5f;
+        [Tooltip("The shake has died out after this long (s).")] public float shakeDurationS = 0.6f;
+        [Tooltip("Base frequency of the shake (Hz).")] public float shakeHz = 9f;
 
         public CrashCameraSettings ToSettings() => new CrashCameraSettings
         {
             FreeFlightS = freeFlightS, FreeFlightDecay = freeFlightDecay, OrbitRateDegS = orbitRateDegS, OrbitRadiusStartM = orbitRadiusStartM, OrbitRadiusEndM = orbitRadiusEndM,
             OrbitHeightM = orbitHeightM, ZoomS = zoomS, FovEndDeg = fovEndDeg, FollowOmega = followOmega, LookHeightM = lookHeightM, FocusDampLambda = focusDampLambda,
         };
+
+        public ImpactShakeSettings ToShakeSettings() => new ImpactShakeSettings { MaxOffsetM = shakeMaxM, MaxRollDeg = shakeMaxRollDeg, DurationS = shakeDurationS, Hz = shakeHz };
     }
 
     /// <summary>Speed → motion blur mapping (design §4.1: 0 at 60 km/h to 0.6 at 300 km/h in first person).</summary>

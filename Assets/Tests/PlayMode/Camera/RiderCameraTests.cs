@@ -7,8 +7,9 @@ using UnityEngine.TestTools;
 namespace NoHesi.Tests.PlayMode
 {
     /// <summary>
-    /// Camera scenarios on the real bike: the chase camera stays behind the accelerating bike within 2–7 m,
-    /// the toggle blends to first person within 0.1 m of the HeadAnchor, and the effect values behave.
+    /// Camera scenarios on the real bike: the chase camera stays behind the accelerating bike within 2–7 m and in
+    /// front of obstacles, the toggle blends to first person within 0.1 m of the HeadAnchor without losing the bike,
+    /// respawns cut, the crash view carries on from the riding pose and orbits the rider, and the effect values behave.
     /// Everything (ground, bike, camera) is built in code and destroyed afterwards. Runs inside Unity's
     /// PlayMode test runner; compile-checked only outside it.
     /// </summary>
@@ -184,10 +185,220 @@ namespace NoHesi.Tests.PlayMode
             Assert.Less(rider.Camera.fieldOfView, 60f, "slow zoom narrowed the FOV");
 
             bike.ResetTo(new Vector3(0f, 0.05f, 300f), Quaternion.identity, 5f);
-            yield return Frames(0.8f, 0.3f);
+            yield return null;
+            yield return null;
             Assert.IsFalse(rider.IsCrashView, "ResetTo clears the crashed flag and the camera returns");
+            Assert.Less(Vector3.Distance(cameraGo.transform.position, bike.Transform.position), 7f, "with a cut, not a flight across the level");
+            yield return Frames(0.8f, 0.3f);
             float chaseDist = Vector3.Distance(cameraGo.transform.position, bike.Transform.position);
             Assert.Less(chaseDist, 7f);
+        }
+
+        [UnityTest]
+        public IEnumerator Toggle_AtSpeed_NeverLosesTheBike()
+        {
+            bike.ResetTo(new Vector3(0f, 0.05f, -1200f), Quaternion.identity, 55f);
+            yield return Frames(0.5f, 0.6f);
+            Assert.Greater(bike.Telemetry.SpeedMs, 45f);
+            for (int toggle = 0; toggle < 2; toggle++)
+            {
+                rider.ToggleMode();
+                Assert.IsTrue(rider.IsBlending);
+                float maxDist = 0f;
+                yield return Frames(0.5f, 0.6f, t =>
+                {
+                    maxDist = Mathf.Max(maxDist, Vector3.Distance(cameraGo.transform.position, bike.Transform.position));
+                    return true;
+                });
+                Assert.IsFalse(rider.IsBlending);
+                Assert.Less(maxDist, 5.5f, $"the blend travels with the bike (furthest {maxDist:0.0} m)");
+            }
+        }
+
+        [UnityTest]
+        public IEnumerator Respawn_WhileRiding_Cuts()
+        {
+            yield return Frames(0.5f, 0.3f);
+            bike.ResetTo(new Vector3(200f, 0.05f, 400f), Quaternion.Euler(0f, 90f, 0f), 5f);
+            yield return null;
+            yield return null;
+            Assert.Less(Vector3.Distance(cameraGo.transform.position, bike.Transform.position), 5f, "the camera is at the new place at once");
+            Assert.Less(cameraGo.transform.position.x, bike.Transform.position.x - 1f, "behind the bike, which now heads east");
+        }
+
+        [UnityTest]
+        public IEnumerator Pause_HoldsThePicture()
+        {
+            yield return Frames(1f, 0.8f);
+            float timeScale = Time.timeScale;
+            try
+            {
+                Time.timeScale = 0f;
+                yield return null;                                  // the frame that still carried a delta
+                var pos = cameraGo.transform.position; var rot = cameraGo.transform.rotation;
+                for (int i = 0; i < 3; i++) yield return null;
+                Assert.Less(Vector3.Distance(pos, cameraGo.transform.position), 1e-3f);
+                Assert.Less(Quaternion.Angle(rot, cameraGo.transform.rotation), 0.05f);
+            }
+            finally { Time.timeScale = timeScale; }
+        }
+
+        [UnityTest]
+        public IEnumerator ChaseCamera_StaysInFrontOfAnObstacle_AndLetsOutAgain()
+        {
+            bike.ResetTo(new Vector3(0f, 0.05f, 0f), Quaternion.identity, 0f);
+            bike.Body.collisionDetectionMode = CollisionDetectionMode.Discrete;   // kinematic bodies cannot be continuous-dynamic
+            bike.Body.isKinematic = true;                           // a parked bike: only the camera moves
+            rider.collisionEnabled = true;
+            yield return Frames(0.3f, 0f);
+            float free = Vector3.Distance(cameraGo.transform.position, bike.Transform.position);
+            var forwardBefore = cameraGo.transform.forward;
+
+            var truck = GameObject.CreatePrimitive(PrimitiveType.Cube);
+            try
+            {
+                truck.layer = Layers.Environment;
+                truck.transform.position = new Vector3(0f, 1.5f, -2.5f);
+                truck.transform.localScale = new Vector3(3f, 3f, 1f);   // its front face is 2 m behind the bike's middle
+                Physics.SyncTransforms();
+                yield return null;
+                yield return null;
+                Assert.Greater(cameraGo.transform.position.z, -2f, "on the bike's side of the obstacle");
+                Assert.Less(cameraGo.transform.position.z, 0f, "still behind the bike");
+                Assert.Less(Vector3.Angle(forwardBefore, cameraGo.transform.forward), 1f, "being pulled in does not swing the view");
+            }
+            finally { BikeTestRig.Destroy(truck); }
+            yield return Frames(1.2f, 0f);
+            Assert.AreEqual(free, Vector3.Distance(cameraGo.transform.position, bike.Transform.position), 0.05f, "back out once the way is clear");
+        }
+
+        [UnityTest]
+        public IEnumerator CrashView_BeganInACorner_LevelsOutWithoutASnap()
+        {
+            bike.ResetTo(new Vector3(0f, 0.05f, 0f), Quaternion.Euler(0f, 0f, -45f), 20f);      // leaned right
+            yield return Frames(0.12f, 0.3f);
+            float RollDeg() => Mathf.Asin(Mathf.Clamp(-cameraGo.transform.right.y, -1f, 1f)) * Mathf.Rad2Deg;
+            float before = RollDeg();
+            Assert.Greater(before, 12f, "the chase view rolls with the lean");
+            bike.SetCrashed(true);
+            yield return null;
+            Assert.IsTrue(rider.IsCrashView);
+            Assert.Greater(RollDeg(), before * 0.4f, "the horizon is not level again within one frame");
+            yield return Frames(1.5f, 0f);
+            Assert.Less(Mathf.Abs(RollDeg()), 2f, "level once the crash is being watched");
+        }
+
+        [UnityTest]
+        public IEnumerator CrashCamera_DoesNotFlyThroughAWall()
+        {
+            rider.collisionEnabled = true;
+            bike.ResetTo(new Vector3(0f, 0.05f, 0f), Quaternion.identity, 60f);     // the free flight alone would carry 10 m
+            yield return Frames(0.3f, 0.3f);
+            float wallZ = bike.Transform.position.z + 4f;
+            var wall = GameObject.CreatePrimitive(PrimitiveType.Cube);
+            try
+            {
+                wall.layer = Layers.Environment;
+                wall.transform.position = new Vector3(0f, 5f, wallZ + 0.5f);
+                wall.transform.localScale = new Vector3(60f, 10f, 1f);
+                Physics.SyncTransforms();
+                bike.SetCrashed(true);                              // the bike runs on into the wall, the camera flies after it
+                float maxZ = float.MinValue;
+                yield return Frames(2.5f, 0f, t => { maxZ = Mathf.Max(maxZ, cameraGo.transform.position.z); return true; });
+                Assert.IsTrue(rider.IsCrashView);
+                Assert.Less(maxZ, wallZ, "neither the free flight nor the orbit goes through the wall");
+            }
+            finally { BikeTestRig.Destroy(wall); }
+        }
+
+        [UnityTest]
+        public IEnumerator CrashView_OrbitsTheRider_ShakenBySeverity()
+        {
+            var crash = bike.gameObject.AddComponent<CrashSystem>();
+            yield return new WaitForFixedUpdate();
+            var ragdoll = crash.Ragdoll;
+            try
+            {
+                rider.SetMode(CameraMode.FirstPerson, instant: true);
+                yield return Frames(1f, 0.5f);
+                RunEvents.RaiseCrashed(new CrashInfo { Cause = CrashCause.Collision, Severity = 0.8f, SpeedMs = 20f });
+                yield return Frames(0.1f, 0f);
+                Assert.IsTrue(bike.IsCrashed, "the crash system follows an announced crash");
+                Assert.IsTrue(rider.IsCrashHeadCam, "first person: the helmet view tumbles with the rider for a moment");
+                Assert.AreEqual(0.8f, rider.ImpactShake.Severity01, 1e-4f);
+                Assert.AreEqual(UnityEngine.Rendering.ShadowCastingMode.ShadowsOnly, ragdoll.Head.GetComponentInChildren<Renderer>(true).shadowCastingMode);
+                yield return Frames(rider.crash.headCamS + 1.2f, 0f);
+                Assert.IsFalse(rider.IsCrashHeadCam, "then the camera detaches, so the crash is readable (design §4.3)");
+                Vector3 pelvis = ragdoll.Pelvis.transform.TransformPoint(ragdoll.Pelvis.centerOfMass);
+                Assert.Less(Vector3.Distance(rider.CrashFocus, pelvis), rider.crash.focusBikePullM + 0.1f, "the rider is the subject, however far the bike is");
+                float dist = Vector3.Distance(cameraGo.transform.position, pelvis);
+                Assert.Greater(dist, 2f);
+                Assert.Less(dist, 12f, "in shot although the rider may still be sliding");
+                Assert.AreEqual(0f, rider.ImpactShake.Envelope01, 1e-6f, "the shake is over");
+                Assert.AreNotEqual(UnityEngine.Rendering.ShadowCastingMode.ShadowsOnly, ragdoll.Head.GetComponentInChildren<Renderer>(true).shadowCastingMode, "seen from outside, the rider has a head");
+            }
+            finally { if (ragdoll != null) BikeTestRig.Destroy(ragdoll.gameObject); }
+        }
+
+        [UnityTest]
+        public IEnumerator DisableAndEnable_KeepsFollowingTheTelemetry()
+        {
+            rider.SetMode(CameraMode.FirstPerson, instant: true);
+            yield return Frames(0.3f, 0.5f);
+            Assert.IsTrue(rider.Overlay.Visible);
+            rider.enabled = false;
+            Assert.IsFalse(rider.Overlay.Visible, "no visor on a camera that is off");
+            Assert.AreEqual(0f, MotionBlurDriver.Current, 1e-6f);
+            yield return null;
+            rider.enabled = true;
+            yield return Frames(1f, 0.8f);
+            Assert.AreSame(bike, rider.Player);
+            Assert.IsTrue(rider.Overlay.Visible);
+            Assert.AreEqual(Mathf.Abs(bike.Telemetry.SpeedMs), rider.CurrentSpeedMs, 0.5f, "live values, not the ones from before");
+            input.Next = Ride(bike.Telemetry, 0.3f);
+            input.Next.CameraToggle = true;
+            yield return new WaitForFixedUpdate();
+            yield return new WaitForFixedUpdate();
+            yield return Frames(0.1f, 0.3f);
+            Assert.AreEqual(CameraMode.ThirdPerson, rider.Mode, "the toggle reaches the camera again");
+        }
+
+        [UnityTest]
+        public IEnumerator SwitchingWhileRiding_DoesNotWriteTheSaveFile()
+        {
+            var save = new CountingSave();
+            var run = new StubRun { IsRunning = true };
+            GameServices.Register<ISaveService>(save);
+            GameServices.Register<IRunClock>(run);
+            rider.persistModeToSettings = true;
+            rider.ToggleMode();
+            yield return Frames(0.2f, 0.3f);
+            Assert.AreEqual(CameraMode.FirstPerson, save.Data.settings.cameraMode, "the setting changes at once");
+            Assert.AreEqual(0, save.Saves, "no file write in the middle of the ride");
+            run.IsRunning = false;
+            yield return null;
+            yield return null;
+            Assert.AreEqual(1, save.Saves, "written once the run is over");
+        }
+
+        sealed class CountingSave : ISaveService
+        {
+            public int Saves;
+            public SaveData Data { get; } = new SaveData();
+            public void Save() { Saves++; }
+            public void Load() { }
+            public void ResetAll() { }
+        }
+
+        sealed class StubRun : IRunClock
+        {
+            public bool IsRunning { get; set; }
+            public float ElapsedS => 0f;
+            public float DistanceM => 0f;
+            public float MinimumSpeedMs => 0f;
+            public float PoliceThreat => 0f;
+            public float Difficulty01 => 0f;
+            public long RunMoney => 0;
         }
 
         [UnityTest]

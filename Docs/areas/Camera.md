@@ -10,16 +10,21 @@ All camera decisions are made in engine-independent Core classes that work in a 
 gathers the inputs, calls `Step`, converts the resulting `CameraPose` to a `Transform`, and applies the effect values.
 
 ```
-MotorcycleController.FixedUpdate → TelemetryUpdated → RiderCamera.OnTelemetry (telemetry + LastInput.CameraToggle / LookBack)
-RiderCamera.LateUpdate (order 300):
-    toggle        → SetMode (0.35 s blend from the current pose; mode persisted via GameServices.Save)
-    crash         → IPlayerMotorcycle.IsCrashed or RunEvents.Crashed → BeginCrashView (rider bodies scanned once)
-    third person  → ChaseCameraModel.Step(bike pose, velocity, lean, pitch, accel) → position / look target / roll / FOV
-                    → sphere-cast from the bike against Default|Environment|Traffic|Police pulls the camera in
-    first person  → FirstPersonCameraModel.Step(speed, lean, accel, suspension, look-back) → local offset + angle offsets
+MotorcycleController.FixedUpdate → TelemetryUpdated → RiderCamera.OnTelemetry (one-shot LastInput.CameraToggle / LookBack)
+RiderCamera.LateUpdate (order 300): reads controller.Telemetry once
+    toggle        → SetMode (0.35 s blend from the current pose relative to the bike; the setting changes at once, the
+                    save file is written when paused / run over)
+    crash         → IPlayerMotorcycle.IsCrashed → BeginCrashView (severity from RunEvents.Crashed or CrashSystem.LastCrash)
+    teleport      → the bike moved further than riding explains (ResetTo, respawn) → every model cuts to the new place
+    third person  → ChaseCameraModel.Step(bike pose, CoM height, velocity, lean, pitch, accel) → position / look target / roll / FOV
+                    → sphere-cast from the bike against Default|Environment|Traffic|Police → CameraPullIn; the view
+                    direction stays that of the free camera
+    first person  → FirstPersonCameraModel.Step(speed, lean, accel, suspension, look-back) → local offset + view rotation
                     applied on top of the bike rotation at the mounted rider's head (RiderRagdoll.Head), else
                     MotorcycleController.HeadAnchor
-    crash view    → CrashCameraModel.Step(focus) (third person) or ride the rider "Head" body (first person)
+    crash view    → first person: ride the rider's head for headCamS (0.35 s), then as third person
+                    → CrashCameraModel.Step(focus): free flight swept through the world, then the orbit with a
+                    sphere-cast from the focus → CameraPullIn; ImpactShakeModel on top
     effects       → MotionBlurIntensity (static MotionBlurDriver.Current + events), VisorDropletAmount (IWeatherState.VisorDroplets)
                     HelmetOverlay values, background colour from WeatherSystem when RenderSettings.skybox is null
 HelmetOverlay.LateUpdate (310): VisorDropletModel.Step (rain, speed, helmet aperture), visor opening and droplet
@@ -30,11 +35,15 @@ MinimapMarkers (315) / MinimapCamera (320): markers and road strip on the Minima
 
 Sign conventions: the Core uses telemetry signs (lean/roll + right, pitch + nose up, yaw + right). Unity rolls LEFT for
 a positive local-Z rotation and pitches DOWN for a positive local-X rotation, so `RiderCamera` applies
-`AngleAxis(-roll, forward)` and `Euler(-pitch, yaw, -rollRelative)`; nothing else converts.
+`AngleAxis(-roll, forward)` for the chase and shake rolls. The helmet view's rotation is composed in the Core as a
+`CamQuat` (Unity's component layout, product and handedness), already in Unity's signs, and copied 1:1.
+
+Every model holds its pose for a zero dt (paused) and cuts to its targets on the first `Step` after a `Reset`.
 
 ### ChaseCameraModel (Core)
 
-* Ideal offset: `distance = 2.6 + 0.7·s + 0.6·w + lag`, `height = 1.05 − 0.25·s + 0.25·w`, with `s = clamp01(speed/70)`
+* Ideal offset: `distance = 2.6 + 0.7·s + 0.6·w + lag`, `height = 1.05 + 0.25·w` above the bike's centre of
+  mass (`BikeSpec.cgHeightM` above the road, so about 1.67 m up: over the rider's head, with the lane visible beyond), with `s = clamp01(speed/70)`
   and `w = clamp01(pitch/45°)`; FOV smooth-steps 65° → 78° over 0–70 m/s (design §4.2).
 * Follow: 85 % of the bike velocity is carried directly (`VelocityFeedForward`), the remaining error is closed by a
   critically damped spring with `ω = 10 + 0.8·speed` rad/s, integrated with the exact closed form
@@ -42,13 +51,18 @@ a positive local-Z rotation and pitches DOWN for a positive local-X rotation, so
   `2·(1−ff)·v/ω` = 0.32 m at 80 m/s; the discrete lag is at most half a frame below that. Tests verify < 0.4 m at
   10/30/55/80 m/s and that the camera stays behind the bike (dot > 0.8, 2–7 m) while accelerating and through a curve.
 * Acceleration lag: `clamp(accel·0.06, −0.3, +0.6)` m, smoothed at 6 /s (design: up to 0.6 m of thrust lag).
-* Roll: 70 % of the lean (design §4.2), smoothed at 10 /s. Look target: 0.7 m above the bike origin, ahead along the velocity by
-  `clamp(speed·0.08, 0, 4)` m, yawed into the corner by `clamp(lean·0.15, ±6°)`; in a wheelie the look target rises by
-  `distance·tan(0.4·pitch)` (camera pitches up with 40 % of the bike pitch).
+* Roll: 70 % of the lean (design §4.2), smoothed at 10 /s. Look target: 0.45 m above the centre of mass, ahead along the
+  velocity by `clamp(speed·0.08, 0, 4)` m; in a wheelie it rises by `distance·tan(0.4·pitch)` (camera pitches up with
+  40 % of the bike pitch). The whole line of sight is then yawed about the camera into the corner by
+  `clamp(lean·0.15, ±6°)`, smoothed like the roll.
 
 ### FirstPersonCameraModel (Core)
 
-Pose relative to the bike frame: `LocalOffset = (shakeX, bob + shakeY, eye 0.05 m)`, `RollRelativeToBike = −0.6·lean`
+Pose relative to the bike frame: `LocalOffset = (shakeX, bob + shakeY, eye 0.05 m)` and `Rotation = ViewRotation(...)` =
+undo the lean → lead yaw about the level up axis → residual tilt about the line of sight → look-back turn → nod. The
+order matters: turning the head about the leaned bike's axis would point the view 11° down at the road at a 45° lean, and
+turning round before the counter-roll would tilt the rear view by 1.6 × the lean. As it is the view stays on the horizon
+in a corner and looks back with the same 0.4 × lean tilt. The parts: `RollRelativeToBike = −0.6·lean`
 (helmet roll = 100 % lean − 60 % counter-rotation = 0.4·lean, so a 55° lean shows a 22° horizon, design §4.1), nod
 `clamp(accel·0.6°, ±7°)` (braking nods forward/down), head lead `clamp(lean·0.35, ±22°)` (35 % of the lean; the cap
 only bites beyond a 62° lean) – both critically damped at 12 rad/s – bob kick `Δ(mean suspension compression)·(−0.4 m)` returned by an 18 rad/s spring and clamped to ±0.06 m,
@@ -57,17 +71,29 @@ shake amplitude `0 → 6 mm` smooth-stepped over 40–80 m/s from two incommensu
 
 ### CrashCameraModel (Core)
 
-`Begin(cameraPos, cameraVel, focus, fov)`: free flight with the world velocity (decay 4 /s) for 0.3 s, then a slow
-18°/s orbit around the smoothed focus starting from the direction the camera already sits in (no jump), radius easing
-7 → 4.5 m and FOV easing to 50° over 2.5 s, the camera carried onto the orbit by a 5 rad/s critically damped spring.
-Motion blur is forced to 0 in the crash view.
+`Begin(cameraPos, cameraVel, focus, focusVel, travel, fov, freeFlight)`: free flight with the world velocity (the bike's
+just before the crash; decay 4 /s) for 0.3 s, then a slow 18°/s orbit around the smoothed focus, radius easing 7 → 4.5 m
+and FOV easing to 50° over 2.5 s, the camera carried onto the orbit by a 5 rad/s critically damped spring. The orbit
+starts from the side the flight ended on, so the camera does not swing back over the rider; after hitting an obstacle
+(`Block`) or when it leaves the rider's head it backs off the way the rider came. A rider thrown at 40 m/s is still
+sliding when the summary appears, so the focus velocity is tracked (horizontally) and the orbit travels with it; a plain
+follow would trail 15 m behind. Motion blur is forced to 0 in the crash view.
 
-Crash focus (Runtime, independent of the Crash area's types): on the first frame `IsCrashed` is true (or
-`RunEvents.Crashed`), `FindObjectsByType<Rigidbody>` is called once; bodies on layer `Rider` are cached, the heaviest is
-the pelvis, one whose name contains "Head" is the head. Focus = midpoint(bike centre of mass, pelvis) each frame (bike
-only when no rider bodies exist). First person after a crash rides the head body (rotation smoothed at 10 /s) when it
-exists, else keeps the bike's helmet view. When `IsCrashed` goes false (`ResetTo` / run restart) the chase spring is
-snapped to the current position and springs back.
+Focus (`CameraRigMath.CrashFocus`): the rider's pelvis, drawn half way towards the bike but by at most `focusBikePullM`
+(2 m), so both are in shot while they are close and the rider stays in shot when they separate. The bodies come from the
+registered `RiderRagdoll`; without one, a one-off scan of the Rider layer at crash time (heaviest body = trunk, a name
+containing "Head" = head); without any, the camera orbits the bike. Positions are the interpolated transforms, not
+`Rigidbody.worldCenterOfMass`, which steps at 100 Hz.
+
+The view turns towards the crash and levels out at `lookDampLambda` (7 /s) from the riding pose, so there is no cut. In
+first person it rides the head body (rotation smoothed at 10 /s) for `headCamS` first and then detaches: design §4.3 has
+no exception for the helmet view, and 2.5 s inside a tumbling head is not readable. `CrashSystem.CrashCameraFocus` (the
+unbounded midpoint) is not used by the camera.
+
+Impact shake (`ImpactShakeModel`, design §8.3): offset up to 0.15 m and roll up to 3.5° at severity 1, proportional to
+the severity, fading out quadratically to exactly zero over 0.6 s.
+
+When `IsCrashed` goes false (`ResetTo` / run restart) the camera cuts to the riding view.
 
 ### Runtime components
 
@@ -79,12 +105,15 @@ snapped to the current position and springs back.
   `Read()`; without a controller it rising-edge polls `IRiderInputSource.Current`. Static surface for the UI:
   `RiderCamera.Current`, `ModeChanged`, `MotionBlurChanged`, `VisorDropletsChanged`, `CrashViewChanged`; instance:
   `Mode`, `SetMode(mode, instant)`, `ToggleMode()`, `MotionBlurIntensity`, `VisorDropletAmount`, `IsCrashView`,
-  `CrashFocus`, `LookBack01`, `Overlay`, `Camera`, `Tuck01`, `EyeOnRiderHead`.
+  `IsCrashHeadCam`, `CrashFocus`, `ImpactShake`, `LookBack01`, `Overlay`, `Camera`, `Tuck01`, `EyeOnRiderHead`,
+  `ApplyTuning()` (Inspector edits in play mode call it through `OnValidate`). Disabling the component releases the bike,
+  the visor and the blur value; enabling it resolves them again.
   *First-person eye*: while a `RiderRagdoll` is registered and mounted, the eye is the centre of its head (the head
   bone sits at the neck; the head's sphere collider gives the centre) plus `riderHeadEyeOffset`, so the view moves
   with the rider's tuck, weight shift and hang-off (design §4.1); otherwise the bike's `HeadAnchor`. While the camera
-  sits inside the head (mounted, or riding the head after a crash) the head, helmet and visor renderers are switched
-  to shadows-only so they cannot block the view, and restored in third person.
+  is within `hideRiderHeadWithinM` (0.3 m) of the head's centre the head, helmet and visor renderers are switched to
+  shadows-only so they cannot block the view; the distance rule keeps the rider's head on during the blend in from the
+  chase view and off for the first moments of the way out.
   *Audio view source*: implements the Audio area's `ICameraViewSource` and registers it in `GameServices`, so the
   wind / rain mix follows the live mode in the same frame; `Tuck01` is `CameraRigMath.RiderTuck01` (weight forward
   or the 40–55 m/s automatic tuck = 1, weight fully back = 0.5), smoothed at 6 /s.
@@ -104,8 +133,8 @@ snapped to the current position and springs back.
   view. When the scene has no `UiRoot` the overlay creates one the first time it is shown (and removes it again on
   destroy if nothing else moved in).
 * **`MotionBlurDriver`** – `static float Current` (0..1), `static bool BlurEnabled`, `static event Changed`,
-  `static Report(intensity, enabled)` called by `RiderCamera` every frame; the Scenes area copies `Current` into its
-  URP Volume motion-blur override. Fallback: a camera-space (local simulation space, child of the camera) stretched
+  `static Report(intensity, enabled)` called by `RiderCamera` every frame; the Scenes area's
+  `MotionBlurVolumeBinder` copies `Current` into a URP Volume motion-blur override. Fallback: a camera-space (local simulation space, child of the camera) stretched
   billboard particle system emitting up to 350 lines/s between 55 and 85 m/s when `GameSettingsData.motionBlur` is off
   or the tier is Low (`speedLinesAlways` adds them on every tier). Lines spawn in a 16×9×8 m box 14 m ahead and
   stream towards the lens at 70 m/s.
@@ -126,18 +155,19 @@ snapped to the current position and springs back.
 | Field | Effect | Typical |
 |---|---|---|
 | `startMode` / `loadModeFromSettings` / `persistModeToSettings` | initial mode and whether it round-trips through `GameSettingsData.cameraMode` | ThirdPerson / on / on |
+| `teleportMinM`, `teleportSpeedFactor` | a bike moving further than both `teleportMinM` and `factor × speed × dt` in a frame was reset: cut | 5 m / 3 |
 | `modeBlendS` | switch blend length | 0.35 s (0 = cut) |
 | `nearClip`, `farClip`, `allowHdr` | camera planes; keep near ≤ 0.1 so the rider's arms and tank stay visible | 0.05 / 2500 / on |
 | `createMinimapCamera` | add the opt-in top-down `MinimapCamera` (nothing displays its texture by default) | off |
-| `anchorToRiderHead`, `riderHeadEyeOffset`, `hideRiderHeadInFirstPerson` | eye on the ragdoll head; offset from the head centre; head drawn as shadows only | on / (0, 0.02, 0) / on |
+| `anchorToRiderHead`, `riderHeadEyeOffset`, `hideRiderHeadInFirstPerson`, `hideRiderHeadWithinM` | eye on the ragdoll head; offset from the head centre; head drawn as shadows only while the camera is this close | on / (0, 0.02, 0) / on / 0.3 m |
 | `autoTuckStartMs`, `autoTuckFullMs`, `tuckWhenWeightBack`, `tuckDampLambda` | rider tuck published to the wind audio | 40 / 55 / 0.5 / 6 |
-| `collisionEnabled`, `collisionRadius`, `collisionMask`, `collisionReleaseLambda` | chase sphere-cast pull-in; release smoothing | on / 0.25 m / Default+Env+Traffic+Police / 6 |
-| `chase.baseDistanceM`, `baseHeightM` | rest offset | 2.6 m / 1.05 m (design) |
-| `chase.distanceGainAtSpeedM`, `heightDropAtSpeedM`, `speedRefMs` | speed reaction (saturates at `speedRefMs`) | 0.7 / 0.25 / 70 |
+| `collisionEnabled`, `collisionRadius`, `collisionMask`, `collisionReleaseLambda`, `collisionMinDistance` | sphere-cast pull-in of the chase and crash cameras; release smoothing; closest the camera is pushed to its pivot | on / 0.25 m / Default+Env+Traffic+Police / 6 / 0.3 m |
+| `chase.baseDistanceM`, `baseHeightM` | rest offset; the height counts from the centre of mass | 2.6 m / 1.05 m (design) |
+| `chase.distanceGainAtSpeedM`, `heightDropAtSpeedM`, `speedRefMs` | speed reaction (saturates at `speedRefMs`); a height drop above about 0.1 m puts the tucked rider in front of the lane | 0.7 / 0 / 70 |
 | `chase.fovMinDeg`, `fovMaxDeg` | FOV at rest / at `speedRefMs` | 65 / 78 (design) |
 | `chase.leanFollow`, `rollDampLambda` | camera roll fraction of lean; smoothing | 0.7 (design) / 10 |
-| `chase.lookYawPerLeanDeg`, `maxLookYawDeg` | look into the corner | 0.15 / 6° |
-| `chase.lookHeightM`, `lookAheadS`, `lookAheadMaxM` | look target | 0.7 m / 0.08 s / 4 m |
+| `chase.lookYawPerLeanDeg`, `maxLookYawDeg` | yaw of the view into the corner | 0.15 / 6° |
+| `chase.lookHeightM`, `lookAheadS`, `lookAheadMaxM` | look target (height above the centre of mass; also the collision pivot) | 0.45 m / 0.08 s / 4 m |
 | `chase.omegaAtRest`, `omegaPerSpeed`, `velocityFeedForward` | follow stiffness and rigidity; lag bound = `2(1−ff)v/ω` | 10 / 0.8 / 0.85 (lower ff = floatier, more lag) |
 | `chase.lagPerAccelM`, `lagMaxAccelM`, `lagMaxBrakeM`, `lagDampLambda` | thrust lag | 0.06 / 0.6 / 0.3 / 6 |
 | `chase.wheeliePitchFollow`, `wheeliePullBackM`, `wheelieHeightRaiseM`, `wheelieRefPitchDeg` | wheelie reaction | 0.4 / 0.6 / 0.25 / 45° |
@@ -151,7 +181,9 @@ snapped to the current position and springs back.
 | `firstPerson.shakeStartMs`, `shakeFullMs`, `shakeMaxM`, `shakeHz` | high-speed shake | 40 / 80 / 6 mm / 11 Hz |
 | `crash.freeFlightS`, `freeFlightDecay` | detach phase | 0.3 s / 4 |
 | `crash.orbitRateDegS`, `orbitRadiusStartM`, `orbitRadiusEndM`, `orbitHeightM`, `zoomS`, `fovEndDeg`, `followOmega` | orbit and zoom | 18 / 7 / 4.5 / 2.2 / 2.5 / 50 / 5 |
-| `crash.focusDampLambda`, `headFollowLambda`, `headEyeOffset` | focus smoothing; first-person head cam | 8 / 10 / (0, 0.04, 0.08) |
+| `crash.focusDampLambda`, `focusBikePullM`, `lookDampLambda` | focus smoothing; how far the focus may leave the rider for the bike; turning and levelling of the view | 8 / 2 m / 7 |
+| `crash.headCamS`, `headFollowLambda`, `headEyeOffset` | first person: time on the tumbling head (0 = detach at once, 10 = stay), smoothing, eye | 0.35 s / 10 / (0, 0.04, 0.08) |
+| `crash.shakeMaxM`, `shakeMaxRollDeg`, `shakeDurationS`, `shakeHz` | impact shake at severity 1 (keep the offset below `collisionRadius`) | 0.15 m / 3.5° / 0.6 s / 9 |
 | `motionBlur.startMs`, `fullMs`, `maxIntensity`, `thirdPersonScale`, `ignoreSettings` | blur mapping | 16.7 / 83.3 / 0.6 / 0.6 / off |
 
 **HelmetOverlay**: opening `apertureHalfWidth/HalfHeight` (0.97 / 0.78 of the half view for a standard helmet),
@@ -179,23 +211,24 @@ sizeSpeedMaxMs` (110/420/80), `lookAheadFraction` (0.55), `rotateWithHeading` (o
 
 ## 3. Tests
 
-EditMode (`Tools/CoreTests/test.sh --filter FullyQualifiedName~NoHesi.Tests.Camera`, 88 tests): FOV bounds and
-monotonicity (chase 65–78, helmet 75–88), roll fractions (70 % chase, 40 % helmet / −60 % relative, the design's 55° →
-22° example), rider tuck, visor droplets (peak coverage, rain and aperture scaling, blow-off with speed, bounds,
-determinism), motion blur mapping
-(0 below 60 km/h, 0.6 at 300 km/h, first person > third, 0 when disabled or crashed, always in 0..1), shake amplitude
-monotonic and noise strictly bounded over 20 000 samples, look-back timing, headings and heading damping across the
-wrap, minimap extent; spring closed-form match and stability for dt 1 ms–5 s with ω = 400; chase follow converging
-without overshoot, lag < 0.4 m at 10–80 m/s (and consistent with the analytic bound), staying behind the bike
-(dot > 0.8, 2–7 m) while accelerating and through a 20°/s curve, acceleration lag caps, wheelie reaction, look yaw cap,
-20 000 random steps finite and bounded; helmet nod/lead/look-back/bump/shake limits and 20 000 random steps; crash free
-flight distance, orbit rate, radius/FOV easing, continuity at Begin, moving focus.
+EditMode (`Tools/CoreTests/test.sh --filter FullyQualifiedName~NoHesi.Tests.Camera`, 138 tests): FOV bounds and
+monotonicity (chase 65–78, helmet 75–88), roll fractions, rider tuck, visor droplets (peak coverage, rain and aperture
+scaling, blow-off with speed, bounds, determinism), motion blur mapping, shake amplitude and noise bounds, look-back
+timing, headings across the wrap, minimap extent, teleport rule, crash focus rule; `CamQuat` signs and product; pull-in
+(instant in, smooth out, minimum); spring closed form and stability; chase height above the centre of mass, the lane
+visible over the tucked rider, lag < 0.4 m at 10–80 m/s, staying behind the bike while accelerating and through a curve,
+the view yaw reaching 6° at every speed, wheelie reaction, cut after a reset; the composed helmet view (level line of
+sight, 35 % lead and 40 % tilt at up to 55° of lean, the same tilt looking back); zero dt holding every model's pose;
+crash free flight, orbit rate, zoom, travelling with a sliding rider, abrupt stops, backing off after an impact and out of
+the helmet; impact shake growing with severity and ending at zero; 20 000 random steps finite and bounded.
 
 PlayMode (`Assets/Tests/PlayMode/Camera`, Unity only): chase camera stays behind the accelerating bike (dot > 0.8,
-2–7 m) for 3 s; toggle switches to first person within 0.1 m of the HeadAnchor and back; with a mounted ragdoll the
-eye rides the head (within 0.12 m of its centre), the head is shadows-only and the audio view source reports first
-person; blur higher in first person and zero in the crash view; crash view orbits the focus and releases on
-`ResetTo`; visor droplets follow the weather service and the overlay's elements sit at the bottom of the HUD layer; minimap texture/culling/heading/markers; police markers from Police-layer bodies.
+2–7 m) for 3 s; toggle switches to first person within 0.1 m of the HeadAnchor and back, and never loses the bike at
+55 m/s; a respawn cuts; pausing holds the picture; an obstacle pulls the camera in without swinging the view and lets it
+out again; the crash view starts from the leaned riding pose, does not go through a wall, leaves the helmet, keeps the
+rider as its subject and is shaken by the announced severity; the head is hidden only with the camera inside it;
+disable / enable keeps following the telemetry; switching the view writes no file while a run is on; blur, visor
+droplets and overlay; minimap texture/culling/heading/markers; police markers from Police-layer bodies.
 
 ## 4. Limitations
 
@@ -204,10 +237,11 @@ person; blur higher in first person and zero in the crash view; crash view orbit
 * Droplets are drawn as flat sprites (no refraction of the scene behind them).
 * The `MinimapCamera` / `MinimapMarkers` pair is kept as an opt-in alternative minimap; nothing in the shipped scenes
   displays its texture.
-* Motion blur itself is not applied here: `MotionBlurDriver.Current` must be copied into a URP Volume by the Scenes
-  area (the URP C# API is not available to the compile check). The speed-line fallback is the only in-area visual.
-* The crash focus is derived from Rider-layer rigidbodies found at crash time; a ragdoll spawned later than the crash
-  frame (or on another layer) is not picked up until the next crash. With no rider bodies the camera orbits the bike.
+* Motion blur itself is not applied here but by the Scenes area's `MotionBlurVolumeBinder` (this assembly may not use the
+  URP C# API). The speed-line fallback is the only in-area visual.
+* A ragdoll registered later than the crash frame is not picked up until the next crash.
+* When an obstacle comes between the rider and the crash camera the camera is put in front of it at once, which reads as
+  a cut (it never passes through the truck).
 * Shader availability in builds depends on the project including URP Unlit / Particles Unlit (or the built-in
   fallbacks) in Always Included Shaders, as for every code-created material in the project.
 * The chase sphere-cast ignores the Road layer on purpose (crests would otherwise pull the camera in); a very low camera

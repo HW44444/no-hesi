@@ -19,3 +19,7 @@ The final integration pass works through this list.
 - **Police minimum speed in the wet (Police area, design decision):** the police floor rises to 200 km/h, but on a soaked road the tightest generated turn holds only about 170-180 km/h. In the rain the player can therefore be forced to choose between crashing and being too slow. Scale the minimum speed by wet grip, or confirm that the slow timer is long enough to ride one such turn.
 - **Physics test track (Scenes area):** the corner limit is now 42 degrees of lean, so `PhysicsTestBootstrap` clamps its loop to a radius of about 408 m instead of 320 m. Check the docs and scenarios still state the right radius.
 - **Rain bed volume (Audio area, `BikeAudio`):** `RainIntensity` is now apparent rain / 3, so rain is quieter at low speed than when the mix was set. Re-balance the gain curve.
+
+## From Camera
+- **Bootstrap comments (Scenes area):** `GameplayBootstrap`, `PhysicsTestBootstrap` and `Scenes.md` still say `RiderCamera` builds its own minimap camera; that is off by default.
+- **`CrashSystem.CrashCameraFocus` (Crash area):** no longer used by the camera; keep it only if something else needs the hook.

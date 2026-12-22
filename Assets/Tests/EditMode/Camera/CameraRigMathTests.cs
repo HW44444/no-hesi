@@ -227,5 +227,30 @@ namespace NoHesi.Tests.Camera
             float probe = CameraRigMath.DampHeading(170f, -170f, 8f, 0.016f);
             Assert.Greater(MathUtil.Abs(probe), 170f);
         }
+
+        // ---------------------------------------------------------------- cuts and crash focus
+
+        [Test]
+        public void Teleport_IsAResetNotRiding()
+        {
+            Assert.IsTrue(CameraRigMath.IsTeleport(300f, 60f, 0.016f, 5f, 3f), "respawn");
+            Assert.IsTrue(CameraRigMath.IsTeleport(6f, 0f, 0.016f, 5f, 3f), "standing bike moved away");
+            Assert.IsFalse(CameraRigMath.IsTeleport(83f / 60f, 83f, 1f / 60f, 5f, 3f), "300 km/h at 60 fps");
+            Assert.IsFalse(CameraRigMath.IsTeleport(83f * 0.33f, 83f, 0.33f, 5f, 3f), "300 km/h through a long hitch");
+            Assert.IsFalse(CameraRigMath.IsTeleport(0f, 0f, 0f, 5f, 3f), "paused");
+        }
+
+        [Test]
+        public void CrashFocus_StaysOnTheRider_HoweverFarTheBikeIs()
+        {
+            var rider = new CamVec3(1f, 0.3f, 50f);
+            var near = CameraRigMath.CrashFocus(rider, rider + new CamVec3(0f, 0f, -3f), 2f);
+            Assert.AreEqual(48.5f, near.Z, 1e-4f, "half way between them while both fit in the shot");
+            var far = CameraRigMath.CrashFocus(rider, rider + new CamVec3(0f, 0f, -45f), 2f);
+            Assert.AreEqual(48f, far.Z, 1e-4f, "2 m towards the bike, not on the empty road between");
+            Assert.AreEqual(rider.X, far.X, 1e-5f);
+            Assert.AreEqual(0f, CamVec3.Distance(rider, CameraRigMath.CrashFocus(rider, rider, 2f)), 1e-6f);
+            Assert.AreEqual(0f, CamVec3.Distance(rider, CameraRigMath.CrashFocus(rider, CamVec3.Zero, -1f)), 1e-6f);
+        }
     }
 }

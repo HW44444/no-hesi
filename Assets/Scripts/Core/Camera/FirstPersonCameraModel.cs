@@ -52,12 +52,13 @@ namespace NoHesi.Core
 
     /// <summary>
     /// Helmet camera pose expressed relative to the bike frame so the Runtime applies it as
-    /// headAnchor.position + bikeRotation × LocalOffset and bikeRotation × (yaw, pitch, roll offsets).
-    /// Angles use telemetry signs (pitch + up, yaw + right, roll + right).
+    /// headAnchor.position + bikeRotation × LocalOffset and bikeRotation × Rotation. The angles are the parts the
+    /// rotation is made of, in telemetry signs (pitch + up, yaw + right, roll + right).
     /// </summary>
     public struct FirstPersonPose
     {
         public CamVec3 LocalOffset;          // x right, y up, z forward (metres, in the bike frame)
+        public CamQuat Rotation;             // view rotation in the bike frame (see FirstPersonCameraModel.ViewRotation)
         public float PitchOffsetDeg;         // head nod relative to the bike
         public float YawOffsetDeg;           // head turn relative to the bike (includes look-back)
         public float RollRelativeToBikeDeg;  // extra roll relative to the bike (negative = counter-lean)
@@ -70,7 +71,8 @@ namespace NoHesi.Core
     /// First-person (helmet) camera: eye at the head anchor, helmet roll = 100 % lean − 60 % counter-lean
     /// (residual horizon tilt 40 % of the lean), nod from longitudinal acceleration, head lead into corners by
     /// 35 % of the lean, a damped bob from suspension-travel
-    /// deltas, a bounded high-speed shake and a 0.15 s look-back flip. Allocation-free.
+    /// deltas, a bounded high-speed shake and a 0.15 s look-back flip. The first Step after a Reset starts at the
+    /// targets, a zero dt (paused) holds the pose. Allocation-free.
     /// </summary>
     public sealed class FirstPersonCameraModel
     {
@@ -83,6 +85,7 @@ namespace NoHesi.Core
         bool hasPrevSusp;
         float lookBack;
         float time;
+        bool initialised;
 
         public FirstPersonCameraModel() : this(FirstPersonSettings.Default) { }
         public FirstPersonCameraModel(FirstPersonSettings settings) { s = settings; }
@@ -94,11 +97,20 @@ namespace NoHesi.Core
         public void Reset()
         {
             roll = pitch = pitchVel = yaw = yawVel = bob = bobVel = 0f;
-            hasPrevSusp = false; lookBack = 0f; time = 0f;
+            hasPrevSusp = false; lookBack = 0f; time = 0f; initialised = false;
         }
 
         public float Fov(float speedMs) => CameraRigMath.FovBySpeed(speedMs, s.FovMinDeg, s.FovMaxDeg, s.FovSpeedMaxMs);
         public float ShakeAmplitude(float speedMs) => CameraRigMath.ShakeAmplitude(speedMs, s.ShakeStartMs, s.ShakeFullMs, s.ShakeMaxM);
+
+        /// <summary>
+        /// The view rotation in the frame of a bike leaning by 'leanDeg'. The lean is undone first so the head turns into
+        /// the corner about the level up axis (turning about the leaned bike's axis would point the view at the road
+        /// inside the corner), then the residual tilt is put back about the line of sight. Looking back turns the
+        /// tilted head round, so the rear view shows the same residual tilt.
+        /// </summary>
+        public static CamQuat ViewRotation(float leanDeg, float rollRelativeToBikeDeg, float leadYawDeg, float nodDeg, float lookBack01) =>
+            CamQuat.AboutZ(leanDeg) * CamQuat.AboutY(leadYawDeg) * CamQuat.AboutZ(-(leanDeg + rollRelativeToBikeDeg)) * CamQuat.AboutY(180f * lookBack01) * CamQuat.AboutX(-nodDeg);
 
         public FirstPersonPose Step(in FirstPersonInput input)
         {
@@ -107,17 +119,17 @@ namespace NoHesi.Core
 
             // Roll: head follows the lean minus the counter-lean (relative to the bike that is −counterLean × lean).
             float rollTarget = CameraRigMath.HelmetRollRelativeToBikeDeg(input.LeanDeg, s.LeanFollow, s.CounterLean);
-            roll = dt > 0f ? MathUtil.Damp(roll, rollTarget, s.RollDampLambda, dt) : rollTarget;
+            roll = initialised ? MathUtil.Damp(roll, rollTarget, s.RollDampLambda, dt) : rollTarget;
 
             // Nod from acceleration (brake → negative accel → pitch down) and lead yaw into the corner.
             float nodTarget = MathUtil.Clamp(input.LongAccelMs2 * s.NodPerAccelDeg, -s.MaxNodDeg, s.MaxNodDeg);
             float yawTarget = MathUtil.Clamp(input.LeanDeg * s.LeadYawPerLeanDeg, -s.MaxLeadYawDeg, s.MaxLeadYawDeg);
-            if (dt > 0f)
+            if (initialised)
             {
                 CriticallyDampedSpring.Step(ref pitch, ref pitchVel, nodTarget, s.HeadOmega, dt);
                 CriticallyDampedSpring.Step(ref yaw, ref yawVel, yawTarget, s.HeadOmega, dt);
             }
-            else { pitch = nodTarget; yaw = yawTarget; }
+            else { pitch = nodTarget; yaw = yawTarget; initialised = true; }
 
             // Bump: a change of mean suspension compression kicks the bob, a stiff spring returns it.
             float susp = 0.5f * (MathUtil.Clamp01(input.SuspensionFront01) + MathUtil.Clamp01(input.SuspensionRear01));
@@ -143,6 +155,7 @@ namespace NoHesi.Core
             return new FirstPersonPose
             {
                 LocalOffset = new CamVec3(shakeX, bob + shakeY, s.EyeForwardOffsetM),
+                Rotation = ViewRotation(input.LeanDeg, roll, yaw, pitch, lookBack),
                 PitchOffsetDeg = pitch,
                 YawOffsetDeg = totalYaw,
                 RollRelativeToBikeDeg = roll,

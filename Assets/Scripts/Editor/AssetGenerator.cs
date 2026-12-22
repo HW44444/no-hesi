@@ -341,7 +341,6 @@ namespace NoHesi.EditorTools
             list.Add(new VariantTemplate { Name = "LitEmissive", UsedBy = "PrimitiveFactory.Emissive: lane markings, neon, lamps; the ocean", Material = new Material(emissive) });
             Object.DestroyImmediate(emissive);
             list.Add(new VariantTemplate { Name = "UnlitOpaque", UsedBy = "CameraMaterials.UnlitOpaque: minimap markers", Material = CameraMaterials.UnlitOpaque(TemplateColor) });
-            list.Add(new VariantTemplate { Name = "UnlitTransparent", UsedBy = "CameraMaterials.UnlitTransparent: camera overlays", Material = CameraMaterials.UnlitTransparent(TemplateColor) });
             list.Add(new VariantTemplate { Name = "ParticlesTransparent", UsedBy = "CameraMaterials.Particle: speed lines", Material = CameraMaterials.Particle(TemplateColor) });
 
             var particles = Shader.Find(UrpParticlesUnlit);

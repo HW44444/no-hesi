@@ -5,7 +5,7 @@ namespace NoHesi
 {
     /// <summary>
     /// Publishes the camera's motion-blur intensity as a static value (<see cref="Current"/>) that the
-    /// Scenes area wires to a URP Volume motion-blur override, and provides the cheap fallback: when the
+    /// Scenes area's MotionBlurVolumeBinder copies into a URP Volume motion-blur override, and provides the cheap fallback: when the
     /// settings disable motion blur (or the Low tier is active) a camera-space speed-line particle effect
     /// streams past the camera at very high speeds instead. The emitter is a child of the camera in local
     /// simulation space so the lines are always framed. Allocation-free after Awake.
@@ -53,6 +53,7 @@ namespace NoHesi
 
         RiderCamera rider;
         ParticleSystem.EmissionModule emission;
+        Material lineMaterial;
         bool emitting;
 
         void Awake()
@@ -63,7 +64,10 @@ namespace NoHesi
 
         void OnDestroy()
         {
-            if (rider != null && RiderCamera.Current == rider) Report(0f, BlurEnabled);
+            // The RiderCamera on this object is usually destroyed first and has already cleared Current.
+            var current = RiderCamera.Current;
+            if (current == null || current == rider) Report(0f, BlurEnabled);
+            if (lineMaterial != null) Destroy(lineMaterial);
         }
 
         void BuildSpeedLines()
@@ -115,7 +119,8 @@ namespace NoHesi
             r.lengthScale = 1.5f;
             r.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
             r.receiveShadows = false;
-            r.sharedMaterial = CameraMaterials.Particle(lineColor);
+            lineMaterial = CameraMaterials.Particle(lineColor);
+            r.sharedMaterial = lineMaterial;
         }
 
         void LateUpdate()

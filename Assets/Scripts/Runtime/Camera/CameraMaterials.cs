@@ -4,13 +4,13 @@ using UnityEngine.Rendering;
 namespace NoHesi
 {
     /// <summary>
-    /// Unlit material helpers for the camera-side visuals (helmet overlay quads, minimap markers,
-    /// speed-line particles). Shaders are found by name with URP first and built-in fallbacks, like
-    /// PrimitiveFactory; the tint helper copes with the different colour property names.
+    /// Unlit material helpers for the camera-side visuals (minimap markers, speed-line particles; the helmet
+    /// overlay is UI Toolkit and needs none). Shaders are found by name with URP first and built-in fallbacks,
+    /// like PrimitiveFactory; the tint helper copes with the different colour property names.
     /// </summary>
     public static class CameraMaterials
     {
-        static Shader unlitTransparentShader, unlitOpaqueShader, particleShader;
+        static Shader unlitOpaqueShader, particleShader;
 
         static Shader FindFirst(params string[] names)
         {
@@ -20,17 +20,6 @@ namespace NoHesi
                 if (s != null) return s;
             }
             return null;
-        }
-
-        /// <summary>Alpha-blended unlit shader (URP Unlit configured transparent, else Sprites/Default, else Unlit/Transparent).</summary>
-        public static Shader UnlitTransparentShader
-        {
-            get
-            {
-                if (unlitTransparentShader == null)
-                    unlitTransparentShader = FindFirst("Universal Render Pipeline/Unlit", "Sprites/Default", "Unlit/Transparent", "Legacy Shaders/Transparent/Diffuse", "Standard");
-                return unlitTransparentShader;
-            }
         }
 
         public static Shader UnlitOpaqueShader
@@ -51,16 +40,6 @@ namespace NoHesi
                     particleShader = FindFirst("Universal Render Pipeline/Particles/Unlit", "Legacy Shaders/Particles/Additive", "Particles/Standard Unlit", "Sprites/Default");
                 return particleShader;
             }
-        }
-
-        /// <summary>Creates a transparent, non-shadowing unlit material tinted with 'color' (alpha respected).</summary>
-        public static Material UnlitTransparent(Color color, Texture texture = null, string name = "CameraUnlitTransparent")
-        {
-            var m = new Material(UnlitTransparentShader) { name = name };
-            ConfigureTransparent(m);
-            if (texture != null) m.mainTexture = texture;
-            SetTint(m, color);
-            return m;
         }
 
         /// <summary>Creates an opaque unlit material (minimap markers).</summary>
@@ -100,9 +79,6 @@ namespace NoHesi
             m.SetShaderPassEnabled("ShadowCaster", false);
             m.SetShaderPassEnabled("DepthOnly", false);
         }
-
-        /// <summary>Returns true when the material has a colour property this helper can drive (otherwise use vertex colours).</summary>
-        public static bool HasTint(Material m) => m != null && (m.HasProperty("_BaseColor") || m.HasProperty("_Color") || m.HasProperty("_TintColor"));
 
         public static void SetTint(Material m, Color c)
         {

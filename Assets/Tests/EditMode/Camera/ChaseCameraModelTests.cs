@@ -7,10 +7,12 @@ namespace NoHesi.Tests.Camera
     public class ChaseCameraModelTests
     {
         const float Dt = 1f / 60f;
+        const float Cg = 0.62f;       // centre of mass above the road
 
         static ChaseCameraInput Input(float z, float speed, float lean = 0f, float pitch = 0f, float accel = 0f, float dt = Dt, float vx = 0f) => new ChaseCameraInput
         {
             BikePosition = new CamVec3(0f, 0f, z),
+            CgHeightM = Cg,
             BikeForward = CamVec3.Forward,
             Velocity = new CamVec3(vx, 0f, speed),
             SpeedMs = speed,
@@ -28,17 +30,20 @@ namespace NoHesi.Tests.Camera
             var m = new ChaseCameraModel();
             var pose = m.Step(Input(0f, 0f));
             Assert.AreEqual(-2.6f, pose.Position.Z, 1e-4f, "2.6 m behind at rest");
-            Assert.AreEqual(1.05f, pose.Position.Y, 1e-4f, "1.05 m up at rest");
+            Assert.AreEqual(Cg + 1.05f, pose.Position.Y, 1e-4f, "1.05 m above the centre of mass at rest (design §4.2)");
             Assert.AreEqual(0f, pose.Position.X, 1e-6f);
             Assert.AreEqual(65f, pose.FovDeg, 1e-4f);
             Assert.AreEqual(0f, pose.RollDeg, 1e-6f);
-            Assert.Greater(pose.LookTarget.Y, 0f, "looks at a point above the bike origin");
+            Assert.AreEqual(Cg + 0.45f, pose.LookTarget.Y, 1e-4f, "looks at a point above the centre of mass");
         }
 
         [Test]
-        public void DistanceGrowsAndHeightLowersWithSpeed()
+        public void DistanceGrowsWithSpeed_HeightLowersOnlyWhenTunedTo()
         {
-            var m = new ChaseCameraModel();
+            var s = ChaseCameraSettings.Default;
+            Assert.AreEqual(1.05f, new ChaseCameraModel(s).DesiredHeight(70f, 0f), 1e-6f, "design §4.2: 1.05 m above the centre of mass at any speed");
+            s.HeightDropAtSpeedM = 0.2f;
+            var m = new ChaseCameraModel(s);
             float prevD = m.DesiredDistance(0f, 0f, 0f), prevH = m.DesiredHeight(0f, 0f);
             for (float v = 5f; v <= 100f; v += 5f)
             {
@@ -48,8 +53,20 @@ namespace NoHesi.Tests.Camera
                 prevD = d; prevH = h;
             }
             Assert.AreEqual(2.6f + 0.7f, m.DesiredDistance(70f, 0f, 0f), 1e-4f, "saturates at the reference speed");
-            Assert.AreEqual(1.05f - 0.25f, m.DesiredHeight(70f, 0f), 1e-4f);
+            Assert.AreEqual(1.05f - 0.2f, m.DesiredHeight(70f, 0f), 1e-4f);
             Assert.AreEqual(m.DesiredDistance(70f, 0f, 0f), m.DesiredDistance(200f, 0f, 0f), 1e-6f);
+        }
+
+        [TestCase(55f)] [TestCase(80f)]
+        public void SeesTheRoadOverTheTuckedRider(float speed)
+        {
+            // The line of sight over the helmet of the tucked rider (top at about 1.5 m, 0.2 m ahead of mid-wheelbase; the
+            // rider pose model tucks fully from 55 m/s) has to reach the lane near enough to read the traffic in it.
+            var pose = new ChaseCameraModel().Step(Input(0f, speed));
+            const float helmetTop = 1.5f, helmetZ = 0.2f;
+            Assert.Greater(pose.Position.Y, helmetTop + 0.1f);
+            float slope = (pose.Position.Y - helmetTop) / (helmetZ - pose.Position.Z);
+            Assert.Less(pose.Position.Y / slope, 40f, "metres of lane hidden behind the rider");
         }
 
         [Test]
@@ -103,21 +120,31 @@ namespace NoHesi.Tests.Camera
             Assert.Less(p.RollDeg, 14f, "first frame is only part of the way");
         }
 
+        [TestCase(0f)] [TestCase(15f)] [TestCase(30f)] [TestCase(70f)]
+        public void ViewYaw_IntoTheCorner_ReachesTheDesigns6Degrees(float speed)
+        {
+            // Design §4.2: the camera itself yaws by up to 6°, at any speed (not just the look-ahead point).
+            float YawAt(float lean)
+            {
+                var m = new ChaseCameraModel();
+                CameraPose p = default;
+                for (int i = 0; i < 120; i++) p = m.Step(Input(0f, speed, lean));
+                var dir = p.LookTarget - p.Position;
+                return CameraRigMath.HeadingDeg(dir.X, dir.Z);
+            }
+            Assert.AreEqual(0f, YawAt(0f), 1e-3f);
+            Assert.AreEqual(6f, YawAt(50f), 0.01f, "right lean turns the view right, 50 × 0.15 capped at 6°");
+            Assert.AreEqual(-3f, YawAt(-20f), 0.01f, "20 × 0.15 to the left");
+        }
+
         [Test]
-        public void LookYaw_IntoTheCorner_CappedAt6Degrees()
+        public void ViewYaw_IsSmoothed()
         {
             var m = new ChaseCameraModel();
-            CameraPose right = default;
-            for (int i = 0; i < 10; i++) right = m.Step(Input(0f, 30f, lean: 50f));
-            // right lean → look target shifts to +X (right); 50 × 0.15 = 7.5 capped to 6°
-            Assert.Greater(right.LookTarget.X, 0f);
-            float ahead = 30f * 0.08f;
-            float expectedX = ahead * MathUtil.Sin(6f * MathUtil.Deg2Rad);
-            Assert.AreEqual(expectedX, right.LookTarget.X, 1e-3f);
-            var m2 = new ChaseCameraModel();
-            CameraPose left = default;
-            for (int i = 0; i < 10; i++) left = m2.Step(Input(0f, 30f, lean: -20f));
-            Assert.Less(left.LookTarget.X, 0f);
+            m.Step(Input(0f, 30f));
+            m.Step(Input(0f, 30f, lean: 40f));
+            Assert.Greater(m.LookYawDeg, 0f);
+            Assert.Less(m.LookYawDeg, 2f, "first frame is only part of the way");
         }
 
         // ---------------------------------------------------------------- follow
@@ -126,8 +153,7 @@ namespace NoHesi.Tests.Camera
         public void Follow_FromRest_ConvergesWithoutOvershoot()
         {
             var m = new ChaseCameraModel();
-            m.Step(Input(0f, 0f));
-            m.SnapTo(new CamVec3(0f, 1.05f, -12f));     // start 9.4 m further back
+            m.Step(Input(-9.4f, 0f));                   // start 9.4 m further back
             float prevErr = float.MaxValue;
             CameraPose p = default;
             for (int i = 0; i < 400; i++)
@@ -236,15 +262,31 @@ namespace NoHesi.Tests.Camera
         }
 
         [Test]
-        public void ZeroDt_DoesNotBreak_AndDegenerateForwardKeepsHeading()
+        public void ZeroDt_HoldsThePose()
+        {
+            // Pausing (dt 0) in the middle of a lagging, leaning, accelerating ride must not move the picture.
+            var m = new ChaseCameraModel();
+            float z = 0f;
+            CameraPose before = default;
+            for (int i = 0; i < 30; i++) { z += 60f * Dt; before = m.Step(Input(z, 60f, lean: i * 1.5f, accel: 8f)); }
+            Assert.Greater(CamVec3.Distance(before.Position, m.IdealPosition(Input(z, 60f, lean: 43.5f, accel: 8f), m.AccelLagM)), 0.05f, "the camera lags, so a snap would show");
+            for (int i = 0; i < 3; i++)
+            {
+                var held = m.Step(Input(z, 60f, lean: 43.5f, accel: 8f, dt: 0f));
+                Assert.AreEqual(0f, CamVec3.Distance(before.Position, held.Position), 1e-6f);
+                Assert.AreEqual(0f, CamVec3.Distance(before.LookTarget, held.LookTarget), 1e-5f);
+                Assert.AreEqual(before.RollDeg, held.RollDeg, 1e-6f);
+            }
+        }
+
+        [Test]
+        public void DegenerateForward_KeepsHeading()
         {
             var m = new ChaseCameraModel();
             m.Step(Input(0f, 10f));
-            var p = m.Step(Input(0f, 10f, dt: 0f));
-            Assert.IsTrue(p.Position.IsFinite());
             var inp = Input(0f, 10f);
             inp.BikeForward = CamVec3.Up;        // bike pointing straight up (loop-out)
-            p = m.Step(inp);
+            var p = m.Step(inp);
             Assert.IsTrue(p.Position.IsFinite());
             Assert.AreEqual(1f, m.Heading.Z, 1e-6f, "keeps the last valid heading");
         }
@@ -258,6 +300,16 @@ namespace NoHesi.Tests.Camera
             Assert.IsFalse(m.Initialised);
             var p = m.Step(Input(100f, 0f));
             Assert.AreEqual(97.4f, p.Position.Z, 1e-3f);
+        }
+
+        [Test]
+        public void Reset_CutsToTheLeanedPose()
+        {
+            var m = new ChaseCameraModel();
+            m.Step(Input(0f, 30f));
+            m.Reset();
+            var p = m.Step(Input(500f, 30f, lean: 40f));
+            Assert.AreEqual(28f, p.RollDeg, 1e-3f, "a cut does not roll in from level");
         }
     }
 }

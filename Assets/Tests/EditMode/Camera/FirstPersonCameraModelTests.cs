@@ -171,6 +171,73 @@ namespace NoHesi.Tests.Camera
             }
         }
 
+        // ---------------------------------------------------------------- composed view
+
+        /// <summary>World rotation of the view on a level bike heading north that leans by 'lean' (telemetry sign).</summary>
+        static CamQuat World(FirstPersonPose p, float lean) => CamQuat.AboutZ(-lean) * p.Rotation;
+        static float ViewPitchDeg(CamQuat q) => MathUtil.Asin((q * CamVec3.Forward).Y) * MathUtil.Rad2Deg;
+        /// <summary>Tilt of the horizon as telemetry measures lean (+ right).</summary>
+        static float TiltDeg(CamQuat q) => MathUtil.Atan2(-(q * CamVec3.Right).Y, (q * CamVec3.Up).Y) * MathUtil.Rad2Deg;
+
+        static FirstPersonPose Settled(float lean, bool lookBack = false, float accel = 0f)
+        {
+            var m = new FirstPersonCameraModel();
+            FirstPersonPose p = default;
+            for (int i = 0; i < 300; i++) p = m.Step(Input(30f, lean, accel, lookBack: lookBack));
+            return p;
+        }
+
+        [TestCase(0f)] [TestCase(20f)] [TestCase(-30f)] [TestCase(45f)] [TestCase(55f)] [TestCase(-55f)]
+        public void View_TurnsIntoTheCornerWithoutDiving_AndTiltsBy40Percent(float lean)
+        {
+            var q = World(Settled(lean), lean);
+            var fwd = q * CamVec3.Forward;
+            Assert.AreEqual(0f, ViewPitchDeg(q), 0.05f, "looks down the road, not at the asphalt inside the corner");
+            Assert.AreEqual(lean * 0.35f, CameraRigMath.HeadingDeg(fwd.X, fwd.Z), 0.05f, "head lead about the vertical");
+            Assert.AreEqual(lean * 0.4f, TiltDeg(q), 0.05f, "residual horizon tilt");
+        }
+
+        [TestCase(0f)] [TestCase(20f)] [TestCase(45f)] [TestCase(-55f)]
+        public void LookBack_WhileLeaned_KeepsTheHorizonAsLevelAsLookingAhead(float lean)
+        {
+            var ahead = World(Settled(lean), lean);
+            var back = World(Settled(lean, lookBack: true), lean);
+            Assert.AreEqual(-1f, CamVec3.Dot(ahead * CamVec3.Forward, back * CamVec3.Forward), 1e-3f, "exactly the other way");
+            Assert.AreEqual(0f, ViewPitchDeg(back), 0.05f);
+            Assert.AreEqual(MathUtil.Abs(lean) * 0.4f, MathUtil.Abs(TiltDeg(back)), 0.05f, "residual tilt, not 1.6 × the lean");
+        }
+
+        [Test]
+        public void Braking_PointsTheViewDown_AlsoWhileLeaned()
+        {
+            Assert.AreEqual(-4.8f, ViewPitchDeg(World(Settled(0f, accel: -8f), 0f)), 0.05f);
+            Assert.Less(ViewPitchDeg(World(Settled(45f, accel: -8f), 45f)), -4f);
+        }
+
+        [Test]
+        public void ZeroDt_HoldsThePose()
+        {
+            var m = new FirstPersonCameraModel();
+            m.Step(Input(80f));
+            FirstPersonPose before = default;
+            for (int i = 0; i < 6; i++) before = m.Step(Input(80f, lean: 40f, accel: -8f, sf: 0.3f + i * 0.05f));
+            var held = m.Step(Input(80f, lean: 40f, accel: -8f, sf: 0.55f, dt: 0f));
+            Assert.Less(before.YawOffsetDeg, 13f, "still on its way, so a snap would show");
+            Assert.AreEqual(before.YawOffsetDeg, held.YawOffsetDeg, 1e-6f);
+            Assert.AreEqual(before.PitchOffsetDeg, held.PitchOffsetDeg, 1e-6f);
+            Assert.AreEqual(before.RollRelativeToBikeDeg, held.RollRelativeToBikeDeg, 1e-6f);
+            Assert.AreEqual(0f, CamVec3.Distance(before.LocalOffset, held.LocalOffset), 1e-6f);
+        }
+
+        [Test]
+        public void FirstStepAfterReset_StartsAtTheTargets()
+        {
+            var m = new FirstPersonCameraModel();
+            var p = m.Step(Input(30f, lean: 40f));
+            Assert.AreEqual(16f, p.HelmetRollDeg, 1e-3f, "switching to the helmet in a corner does not roll the view in from the bike's lean");
+            Assert.AreEqual(14f, p.YawOffsetDeg, 1e-3f);
+        }
+
         [Test]
         public void Reset_ClearsState()
         {

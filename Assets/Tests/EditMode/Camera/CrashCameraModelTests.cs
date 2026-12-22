@@ -11,7 +11,7 @@ namespace NoHesi.Tests.Camera
         {
             focus = new CamVec3(100f, 0.3f, 500f);
             var m = new CrashCameraModel();
-            m.Begin(focus + new CamVec3(0f, 1f, -3f), new CamVec3(0f, 0f, 40f), focus, 70f);
+            m.Begin(focus + new CamVec3(0f, 1f, -3f), new CamVec3(0f, 0f, 40f), focus, CamVec3.Zero, new CamVec3(0f, 0f, 40f), 70f);
             return m;
         }
 
@@ -77,7 +77,7 @@ namespace NoHesi.Tests.Camera
         {
             var focus = new CamVec3(0f, 0f, 0f);
             var m = new CrashCameraModel();
-            m.Begin(new CamVec3(0f, 1f, -5f), CamVec3.Zero, focus, 65f);
+            m.Begin(new CamVec3(0f, 1f, -5f), CamVec3.Zero, focus, CamVec3.Zero, CamVec3.Zero, 65f);
             Assert.AreEqual(-90f, m.OrbitAngleDeg, 1e-3f, "camera behind (−Z) → angle −90°");
             var pt = m.OrbitPoint(m.OrbitAngleDeg, 0f);
             Assert.AreEqual(0f, pt.X, 1e-4f);
@@ -100,6 +100,114 @@ namespace NoHesi.Tests.Camera
                 if (i > 400) Assert.Less(CamVec3.Distance(p.Position, focus), 12f);
             }
             Assert.Less(CamVec3.Distance(m.Focus, focus), 0.5f, "smoothed focus keeps up");
+        }
+
+        [TestCase(20f)] [TestCase(40f)]
+        public void Orbit_TravelsWithARiderSlidingAtSpeed(float v)
+        {
+            // A rider thrown at 40 m/s is still sliding when the summary comes up: the camera has to keep them in shot.
+            var focus = new CamVec3(0f, 0.3f, 0f);
+            var vel = new CamVec3(0f, 0f, v);
+            var m = new CrashCameraModel();
+            m.Begin(new CamVec3(0f, 1.6f, -3f), vel, focus, vel, vel, 70f);
+            for (int i = 0; i < 150; i++)
+            {
+                vel.Z = MathUtil.Max(0f, vel.Z - 6f * Dt);
+                focus += vel * Dt;
+                var p = m.Step(focus, Dt);
+                Assert.Less(CamVec3.Distance(m.Focus, focus), 0.5f, $"the smoothed focus stays on the rider at step {i}");
+                Assert.Less(CamVec3.Distance(p.Position, focus), 12f, $"and so does the camera at step {i}");
+            }
+            Assert.Less(CamVec3.Distance(m.Position, focus), 7f, "settled on the orbit while the rider still moves");
+        }
+
+        [Test]
+        public void Focus_RecoversFromAnAbruptStop()
+        {
+            var focus = new CamVec3(0f, 0.3f, 0f);
+            var m = new CrashCameraModel();
+            m.Begin(new CamVec3(0f, 1.6f, -3f), new CamVec3(0f, 0f, 40f), focus, new CamVec3(0f, 0f, 40f), new CamVec3(0f, 0f, 40f), 70f);
+            for (int i = 0; i < 90; i++) { m.Step(focus, Dt); Assert.Less(CamVec3.Distance(m.Focus, focus), 2.5f); }
+            Assert.Less(CamVec3.Distance(m.Focus, focus), 0.05f);
+        }
+
+        [Test]
+        public void Orbit_StartsWhereTheFlightEnded_NeverBackThroughTheRider()
+        {
+            // The rider stopped dead against the truck; the camera flew past.
+            var m = Begun(out var focus);
+            CameraPose p = default;
+            while (m.InFreeFlight) p = m.Step(focus, Dt);
+            Assert.Greater(p.Position.Z, focus.Z + 2f, "flew past the focus");
+            for (int i = 0; i < 200; i++)
+            {
+                p = m.Step(focus, Dt);
+                var rel = p.Position - focus; rel.Y = 0f;
+                Assert.Greater(rel.Magnitude, 2f, "does not swing back over the rider");
+            }
+        }
+
+        [Test]
+        public void Block_StopsTheFlight()
+        {
+            var m = Begun(out var focus);
+            m.Step(focus, Dt);
+            var wall = m.Position;
+            m.Block(wall);
+            for (int i = 0; i < 12; i++) Assert.AreEqual(0f, CamVec3.Distance(wall, m.Step(focus, Dt).Position), 1e-5f, "stays at the wall until the orbit starts");
+            Assert.IsTrue(m.InFreeFlight);
+        }
+
+        [Test]
+        public void AfterAnImpact_BacksOffTheWayTheRiderCame()
+        {
+            // The rider stopped 1.5 m before the wall the camera then ran into, and bounces back: orbiting from the camera's
+            // side of the rider, or "behind" the bounce, would press the camera into the wall.
+            var focus = new CamVec3(0f, 0.3f, 0f);
+            var bounce = new CamVec3(0f, 0f, -3f);
+            var north = new CamVec3(0f, 0f, 40f);
+            var m = new CrashCameraModel();
+            m.Begin(new CamVec3(0f, 1.6f, -3f), north, focus, bounce, north, 70f);
+            while (m.InFreeFlight)
+            {
+                m.Step(focus, Dt);
+                if (m.Position.Z > 1.25f) m.Block(new CamVec3(0f, 1.6f, 1.25f));
+            }
+            CameraPose p = default;
+            for (int i = 0; i < 60; i++) p = m.Step(focus, Dt);
+            Assert.Less(p.Position.Z, -4f);
+
+            // The same out of the helmet.
+            m.Begin(focus + new CamVec3(0f, 0.4f, 0.2f), bounce, focus, bounce, north, 85f, freeFlight: false);
+            for (int i = 0; i < 60; i++) p = m.Step(focus, Dt);
+            Assert.Less(p.Position.Z, -4f);
+        }
+
+        [Test]
+        public void WithoutFreeFlight_LeavesTheRidersHeadBackwards()
+        {
+            // Out of the helmet: the camera is on top of the focus, the rider slides north.
+            var focus = new CamVec3(0f, 0.5f, 0f);
+            var vel = new CamVec3(0f, 0f, 15f);
+            var m = new CrashCameraModel();
+            m.Begin(focus + new CamVec3(0.1f, 0.5f, 0.2f), vel, focus, vel, vel, 85f, freeFlight: false);
+            Assert.IsFalse(m.InFreeFlight);
+            Assert.AreEqual(-90f, m.OrbitAngleDeg, 1e-3f, "orbits from behind the sliding rider");
+            CameraPose p = default;
+            for (int i = 0; i < 45; i++) { focus += vel * Dt; p = m.Step(focus, Dt); }
+            Assert.Less(p.Position.Z, focus.Z - 4f, "backed off behind the rider");
+            Assert.Less(p.FovDeg, 85f, "zooming in from the helmet's FOV");
+        }
+
+        [Test]
+        public void ZeroDt_HoldsThePose()
+        {
+            var m = Begun(out var focus);
+            for (int i = 0; i < 40; i++) m.Step(focus, Dt);
+            var p0 = m.Step(focus, Dt);
+            var p1 = m.Step(focus + new CamVec3(1f, 0f, 0f), 0f);
+            Assert.AreEqual(0f, CamVec3.Distance(p0.Position, p1.Position), 1e-6f);
+            Assert.AreEqual(0f, CamVec3.Distance(p0.LookTarget, p1.LookTarget), 1e-6f);
         }
 
         [Test]

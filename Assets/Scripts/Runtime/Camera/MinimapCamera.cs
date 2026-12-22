@@ -6,8 +6,9 @@ namespace NoHesi
     /// <summary>
     /// Second camera: orthographic, renders only the Minimap layer into a 256² RenderTexture created in
     /// code, looks straight down at the player from above and rotates with the bike heading so forward is
-    /// always up on the map. The map extent grows with speed and is biased ahead of the player. The UI area
-    /// reads <see cref="Texture"/>. Creates the <see cref="MinimapMarkers"/> helper (player, traffic, police
+    /// always up on the map. The map extent grows with speed and is biased ahead of the player. Opt-in
+    /// (RiderCamera.createMinimapCamera): the shipped HUD draws its own minimap from the road centreline and nothing
+    /// displays <see cref="Texture"/>. Creates the <see cref="MinimapMarkers"/> helper (player, traffic, police
     /// markers and the road strip on the Minimap layer). Honours GameSettingsData.showMinimap.
     /// </summary>
     [DefaultExecutionOrder(320)]
@@ -42,7 +43,7 @@ namespace NoHesi
         public bool HasPlayer { get; private set; }
 
         Transform cachedTransform;
-        bool headingInitialised;
+        bool initialised;
 
         void Awake()
         {
@@ -103,12 +104,13 @@ namespace NoHesi
             PlayerPosition = t.position;
             var fwd = t.forward;
             float targetHeading = rotateWithHeading ? CameraRigMath.HeadingDeg(fwd.x, fwd.z) : 0f;
-            if (!headingInitialised || dt <= 0f) { HeadingDeg = targetHeading; headingInitialised = true; }
+            if (!initialised) HeadingDeg = targetHeading;
             else HeadingDeg = CameraRigMath.DampHeading(HeadingDeg, targetHeading, headingDampLambda, dt);
 
             float speed = player.Velocity.magnitude;
             float targetSize = CameraRigMath.MinimapOrthoSize(speed, sizeMinM, sizeMaxM, sizeSpeedMaxMs);
-            OrthoSize = dt > 0f ? MathUtil.Damp(OrthoSize, targetSize, sizeDampLambda, dt) : targetSize;
+            OrthoSize = initialised ? MathUtil.Damp(OrthoSize, targetSize, sizeDampLambda, dt) : targetSize;
+            initialised = true;                 // from here on a zero dt (paused) holds the map
             Camera.orthographicSize = OrthoSize;
 
             var headingDir = Quaternion.Euler(0f, HeadingDeg, 0f) * Vector3.forward;

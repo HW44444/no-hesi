@@ -103,6 +103,29 @@ namespace NoHesi.Core
             return MathUtil.MoveTowards(current, held ? 1f : 0f, rate);
         }
 
+        // ------------------------------------------------------------------ cuts and crash focus
+
+        /// <summary>
+        /// True when the bike moved further in one frame than riding can explain: a ResetTo / respawn. The camera then
+        /// cuts to the new place instead of flying there. 'minM' covers slow bikes and frame jitter, 'speedFactor' is
+        /// the margin over speed × dt.
+        /// </summary>
+        public static bool IsTeleport(float movedM, float speedMs, float dt, float minM, float speedFactor) =>
+            movedM > MathUtil.Max(minM, speedFactor * MathUtil.Abs(speedMs) * MathUtil.Max(0f, dt));
+
+        /// <summary>
+        /// What the crash camera looks at (design §4.3: it orbits the ragdoll): the rider, drawn half way towards the
+        /// bike but by no more than 'maxPullM', so the bike is in shot while it is near and the rider stays in shot
+        /// when the two end up tens of metres apart.
+        /// </summary>
+        public static CamVec3 CrashFocus(CamVec3 rider, CamVec3 bike, float maxPullM)
+        {
+            var pull = (bike - rider) * 0.5f;
+            float m = pull.Magnitude;
+            maxPullM = MathUtil.Max(0f, maxPullM);
+            return m > maxPullM ? rider + pull * (maxPullM / m) : rider + pull;
+        }
+
         // ------------------------------------------------------------------ headings / minimap
 
         /// <summary>Compass heading in degrees (Unity yaw: 0 = +Z, 90 = +X) of a horizontal direction; 0 for a degenerate vector.</summary>
