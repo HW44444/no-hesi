@@ -77,8 +77,10 @@ namespace NoHesi.Core.Traffic
         public const int MaxLanes = 12;
         /// <summary>A body that reaches less than this into a lane does not occupy it (m).</summary>
         const float OccupancyToleranceM = 0.1f;
-        /// <summary>Free length a lane-splitting motorcycle wants on the line in front of and behind it (m).</summary>
+        /// <summary>Free length a lane-splitting motorcycle wants on the line in front of and behind it, at equal speeds (m).</summary>
         const float LineRoomM = 3f;
+        /// <summary>Comfortable braking assumed for a road user that does not report its own (m/s²).</summary>
+        const float DefaultBrakeMs2 = 2.5f;
 
         LaneEntry[] entries;
         int count;
@@ -213,7 +215,7 @@ namespace NoHesi.Core.Traffic
                 ref var o = ref entries[idx];
                 if (rear - o.Distance - maxHalfLength >= g.GapBehind) break;
                 float gap = rear - o.Front;
-                if (gap < g.GapBehind) { g.GapBehind = gap; g.BehindSpeed = o.Speed; g.BehindBrakeMs2 = o.BrakeMs2; }
+                if (gap < g.GapBehind) { g.GapBehind = gap; g.BehindSpeed = o.Speed; g.BehindBrakeMs2 = o.BrakeMs2; g.BehindIsVehicle = o.Id >= 0; }
                 if (gap <= 0f && o.Id >= 0) g.VehicleAlongside = true;
             }
             return g;
@@ -277,23 +279,36 @@ namespace NoHesi.Core.Traffic
 
         static bool Conflicts(in LaneEntry o, float left, float right, float clearance) => o.SweptLeft - right < clearance && left - o.SweptRight < clearance;
 
-        /// <summary>True when a body reaches the lane line at this lateral position right beside us, so that we cannot ride there.</summary>
+        /// <summary>
+        /// True when we cannot ride on the lane line at this lateral position: a body reaches it, or another motorcycle in
+        /// one of the two lanes beside it might take it at the same moment. The room needed grows with the closing speed,
+        /// so nobody pulls out in front of a faster rider or right behind a slower one.
+        /// </summary>
         bool LineBlocked(int entryIndex, float line)
         {
             ref var self = ref entries[entryIndex];
             float reach = self.HalfWidth + SideClearanceM;
-            for (int l = MathUtil.Clamp(LaneOf(line - reach), 0, laneCount); l <= LaneOf(line + reach) && l < laneCount; l++)
+            int lineLane = (int)MathUtil.Round(line / laneWidth);   // the line lies between lanes lineLane - 1 and lineLane
+            int first = Math.Min(LaneOf(line - reach), lineLane - 1), last = Math.Max(LaneOf(line + reach), lineLane);
+            for (int l = MathUtil.Clamp(first, 0, laneCount); l <= last && l < laneCount; l++)
             {
                 var list = lanes[l];
                 for (int i = 0; i < list.Count; i++)
                 {
                     if (list[i] == entryIndex) continue;
                     ref var o = ref entries[list[i]];
-                    if (o.Rear - self.Front < LineRoomM && self.Rear - o.Front < LineRoomM && Conflicts(in o, line - self.HalfWidth, line + self.HalfWidth, SideClearanceM)) return true;
+                    bool rival = o.CanSplitLanes && (o.Lane == lineLane - 1 || o.Lane == lineLane);
+                    if (!rival && !Conflicts(in o, line - self.HalfWidth, line + self.HalfWidth, SideClearanceM)) continue;
+                    if (o.Rear - self.Front < LineRoomM + ClosingRoom(self.Speed - o.Speed, self.BrakeMs2)
+                        && self.Rear - o.Front < LineRoomM + ClosingRoom(o.Speed - self.Speed, o.BrakeMs2)) return true;
                 }
             }
             return false;
         }
+
+        /// <summary>Distance the faster one needs to shed the speed difference with comfortable braking (0 when it is not closing).</summary>
+        static float ClosingRoom(float closingMs, float brakeMs2)
+            => closingMs <= 0f ? 0f : closingMs * closingMs / (2f * (brakeMs2 > 0f ? brakeMs2 : DefaultBrakeMs2));
 
         /// <summary>Nearest merger ahead (centre to centre) that signals into our lane but has not started to move.</summary>
         LeaderInfo ClaimAhead(int entryIndex)

@@ -167,41 +167,45 @@ namespace NoHesi.Tests.Traffic
             // The runtime's spawn loop over the real policy, three lanes.
             const int lanes = 3;
             const float dt = 0.02f;
-            var sim = new TrafficSimHarness { LanesBefore = lanes, LanesAfter = lanes, Difficulty = difficulty };
-            var player = new TrafficSimHarness.Obstacle { Speed = playerSpeed, LateralLanes = 0.5f };
-            sim.Obstacles.Add(player);
-            var rng = new TrafficRng(31);
+            // Four independent scenes: the density of a single one scatters by several percent from seed to seed.
             float nearestLate = float.PositiveInfinity;
             double densitySum = 0; int samples = 0;
-            for (int step = 0; step < 9000; step++)
+            foreach (int seed in new[] { 31, 32, 33, 34 })
             {
-                sim.Vehicles.RemoveAll(v => policy.ShouldDespawn(v.Distance - player.Distance));
-                sim.Step(dt);
-                int ahead = 0, behind = 0, inWindow = 0;
-                foreach (var v in sim.Vehicles)
+                var sim = new TrafficSimHarness { LanesBefore = lanes, LanesAfter = lanes, Difficulty = difficulty };
+                var player = new TrafficSimHarness.Obstacle { Speed = playerSpeed, LateralLanes = 0.5f };
+                sim.Obstacles.Add(player);
+                var rng = new TrafficRng(seed);
+                for (int step = 0; step < 4000; step++)
                 {
-                    float o = v.Distance - player.Distance;
-                    if (o < 0f) behind++; else if (policy.CountsAhead(o, v.Speed, playerSpeed)) ahead++;
-                    if (o >= 0f && o <= 420f) inWindow++;
+                    sim.Vehicles.RemoveAll(v => policy.ShouldDespawn(v.Distance - player.Distance));
+                    sim.Step(dt);
+                    int ahead = 0, behind = 0, inWindow = 0;
+                    foreach (var v in sim.Vehicles)
+                    {
+                        float o = v.Distance - player.Distance;
+                        if (o < 0f) behind++; else if (policy.CountsAhead(o, v.Speed, playerSpeed)) ahead++;
+                        if (o >= 0f && o <= 420f) inWindow++;
+                    }
+                    bool first = step == 0;
+                    for (int n = 0; n < (first ? 400 : 12) && (ahead < policy.TargetAhead(difficulty, lanes) || behind < policy.TargetBehind(difficulty, lanes)); n++)
+                    {
+                        bool wantBehind = behind < policy.TargetBehind(difficulty, lanes), wantAhead = ahead < policy.TargetAhead(difficulty, lanes);
+                        bool back = wantBehind && (!wantAhead || rng.NextFloat() < policy.Settings.SpawnBehindShare);
+                        if (!back && !wantAhead) continue;
+                        float offset = policy.SampleSpawnOffset(ref rng, back, first);
+                        var a = VehicleCatalog.Pick(ref rng, difficulty, lanes);
+                        float cruise = policy.SampleCruiseSpeed(a, difficulty, ref rng);
+                        if (back && cruise < playerSpeed * 1.05f) continue;
+                        int lane = VehicleCatalog.PickSpawnLane(a, lanes, ref rng);
+                        var gaps = GapsIn(sim, lane, player.Distance + offset, a.LengthM, player);
+                        if (!policy.TryFitSpeed(in gaps, a, cruise, out float speed)) continue;
+                        sim.Add(a.Id, player.Distance + offset, lane, speed, (int)rng.NextUInt(), cruise);
+                        if (back) behind++; else ahead++;
+                        if (!first && !back) nearestLate = MathUtil.Min(nearestLate, offset);
+                    }
+                    if (step > 1500) { densitySum += inWindow / (0.42 * lanes); samples++; }
                 }
-                bool first = step == 0;
-                for (int n = 0; n < (first ? 400 : 12) && (ahead < policy.TargetAhead(difficulty, lanes) || behind < policy.TargetBehind(difficulty, lanes)); n++)
-                {
-                    bool wantBehind = behind < policy.TargetBehind(difficulty, lanes), wantAhead = ahead < policy.TargetAhead(difficulty, lanes);
-                    bool back = wantBehind && (!wantAhead || rng.NextFloat() < policy.Settings.SpawnBehindShare);
-                    if (!back && !wantAhead) continue;
-                    float offset = policy.SampleSpawnOffset(ref rng, back, first);
-                    var a = VehicleCatalog.Pick(ref rng, difficulty, lanes);
-                    float cruise = policy.SampleCruiseSpeed(a, difficulty, ref rng);
-                    if (back && cruise < playerSpeed * 1.05f) continue;
-                    int lane = VehicleCatalog.PickSpawnLane(a, lanes, ref rng);
-                    var gaps = GapsIn(sim, lane, player.Distance + offset, a.LengthM, player);
-                    if (!policy.TryFitSpeed(in gaps, a, cruise, out float speed)) continue;
-                    sim.Add(a.Id, player.Distance + offset, lane, speed, (int)rng.NextUInt(), cruise);
-                    if (back) behind++; else ahead++;
-                    if (!first && !back) nearestLate = MathUtil.Min(nearestLate, offset);
-                }
-                if (step > 1500) { densitySum += inWindow / (0.42 * lanes); samples++; }
             }
             Assert.GreaterOrEqual(nearestLate, 420f, "nothing appears in view after the first fill");
             float target = policy.DensityPerKmPerLane(difficulty);

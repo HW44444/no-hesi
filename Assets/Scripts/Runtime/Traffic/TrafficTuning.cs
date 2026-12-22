@@ -26,6 +26,9 @@ namespace NoHesi.Traffic
         [Tooltip("Merge gap acceptance shrinks to this factor right at the taper.")] public float mergeMinGapFactor = D.MergeMinGapFactor;
         [Tooltip("Desired speed falls to this fraction while a merger waits for a gap at the taper.")] public float mergeSlowdownFactor = D.MergeSlowdownFactor;
         [Tooltip("Within this distance of the taper start the merge is forced (m), unless another vehicle is right beside: then the merger brakes and drops in behind it.")] public float mergeForceDistanceM = D.MergeForceDistanceM;
+        [Tooltip("A merger nobody lets in brakes so that it can stop this far past the start of the taper (m), and never runs off the end of its lane.")] public float mergeStopMarginM = D.MergeStopMarginM;
+        [Tooltip("How late that merger brakes: 0 = as soon as comfortable braking is needed, 1 = only at emergency braking. Late enough lets the zip merge work first.")] [Range(0f, 1f)] public float mergeStopUrgency = D.MergeStopUrgency;
+        [Tooltip("A vehicle whose lane has ended drops back before easing over while another one is beside it, when it is further out than this (m).")] public float laneEndYieldOffsetM = D.LaneEndYieldOffsetM;
         [Tooltip("A lane drop whose taper start is further behind than this has been passed and is ignored (m).")] public float laneDropPassedM = D.LaneDropPassedM;
         [Tooltip("Hazard lights below this speed (m/s): a waiting merger, or a car held up by a stopped obstacle.")] public float hazardSpeedMs = D.HazardSpeedMs;
         [Tooltip("Desired-speed factor when a neighbour signals into the lane just ahead (design: ease off 10 %).")] public float courtesyFactor = D.CourtesyFactor;
@@ -64,7 +67,7 @@ namespace NoHesi.Traffic
             GapAheadHeadwayS = gapAheadHeadwayS, GapBehindHeadwayS = gapBehindHeadwayS, OvertakeEvalIntervalS = overtakeEvalIntervalS,
             OvertakeSpeedDeficitMs = overtakeSpeedDeficitMs, OvertakeHeadwayFactor = overtakeHeadwayFactor, FarLeaderGapM = farLeaderGapM,
             ReturnToPreferredChance = returnToPreferredChance, HeadwayScaleAtMax = headwayScaleAtMax, WillingnessGainAtMax = willingnessGainAtMax,
-            MergeMinGapFactor = mergeMinGapFactor, MergeSlowdownFactor = mergeSlowdownFactor, MergeForceDistanceM = mergeForceDistanceM,
+            MergeMinGapFactor = mergeMinGapFactor, MergeSlowdownFactor = mergeSlowdownFactor, MergeForceDistanceM = mergeForceDistanceM, MergeStopMarginM = mergeStopMarginM, MergeStopUrgency = mergeStopUrgency, LaneEndYieldOffsetM = laneEndYieldOffsetM,
             LaneDropPassedM = laneDropPassedM, HazardSpeedMs = hazardSpeedMs,
             CourtesyFactor = courtesyFactor, MistakeRateAtMin = mistakeRateAtMin, MistakeRateAtMax = mistakeRateAtMax, MistakeCooldownS = mistakeCooldownS,
             BrakeCheckS = brakeCheckS, BrakeCheckDecelMs2 = brakeCheckDecelMs2, DriftRampS = driftRampS, DriftHoldS = driftHoldS,
