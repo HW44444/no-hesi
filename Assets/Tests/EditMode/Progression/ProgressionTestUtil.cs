@@ -56,6 +56,56 @@ namespace NoHesi.Tests.Progression
             return 5f;
         }
 
+        /// <summary>
+        /// Front-wheel stop with the full lever: wheel inertia, tyre friction curve, load transfer and the ABS sampled at the 100 Hz
+        /// physics step with the wheel in 12 sub-steps, as the WheelCollider runs it. Returns the distance (m) down to 3 m/s.
+        /// </summary>
+        public static float FrontWheelStop(BikeSpec spec, float fromKmh, float wetness, out float longestLockS, float surfaceGrip = 1f, bool warmTyres = true)
+        {
+            const float dt = 0.01f;
+            const int sub = 12;
+            var tyre = new TireModel(spec);
+            if (warmTyres) tyre.SetWarmup01(1f);
+            var weight = new WeightTransferModel(spec);
+            var abs = new AbsModel();
+            float r = spec.wheelRadiusM, m = spec.TotalMassKg;
+            float inertia = 0.5f * spec.frontWheelMassKg * r * r;
+            float v = Units.KmhToMs(fromKmh), w = v / r, x = 0f, accel = 0f, lockS = 0f;
+            int n = 0;
+            longestLockS = 0f;
+            while (v > 3f && n < 5000)
+            {
+                float fraction = abs.Step((v - w * r) / v, v, true, spec.absStrength, dt);
+                float load = weight.Compute(new WeightTransferModel.Input { LongitudinalAccel = accel, SpeedMs = v }).FrontLoadN;
+                var grip = tyre.Evaluate(load, tyre.FrontReferenceLoadN, 0f, wetness, surfaceGrip, spec.frontTireStiffness, 0f, 0f);
+                float sum = 0f;
+                for (int k = 0; k < sub; k++)
+                {
+                    float h = dt / sub;
+                    float force = grip.Forward.Evaluate((v - w * r) / v) * load;
+                    w = MathUtil.Clamp(w + (force * r - spec.frontBrakeTorqueNm * fraction) / inertia * h, 0f, v / r);
+                    v -= force / m * h;
+                    x += v * h;
+                    sum += force;
+                }
+                accel = -(sum / sub) / m;
+                lockS = (v - w * r) / v > 0.5f ? lockS + dt : 0f;
+                longestLockS = MathUtil.Max(longestLockS, lockS);
+                n++;
+            }
+            return x;
+        }
+
+        /// <summary>Highest speed (km/h) held under full throttle, ridden for three minutes from the lower of 60 m/s and 80 % of the listed top speed.</summary>
+        public static float TopSpeedKmh(BikeSpec spec, out int gear)
+        {
+            var sim = new LongitudinalSimulator(spec);
+            sim.Reset(MathUtil.Min(60f, 0.8f * Units.KmhToMs(spec.topSpeedKmh)));
+            while (sim.Time < 180f) sim.Step(1f, 0f, 0f);
+            gear = sim.Gear;
+            return Units.MsToKmh(sim.Speed);
+        }
+
         /// <summary>A save with every field set to a non-default value.</summary>
         public static SaveData FullyPopulatedSave()
         {

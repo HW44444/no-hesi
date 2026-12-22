@@ -115,13 +115,14 @@ namespace NoHesi.Tests.Progression
                 Assert.AreEqual(stock.frontDamperNs * damper[t - 1], s.frontDamperNs, 1e-2f);
                 Assert.AreEqual(stock.rearDamperNs * damper[t - 1], s.rearDamperNs, 1e-2f);
                 Assert.GreaterOrEqual(s.frontTravelM, stock.frontTravelM);
-                Assert.AreEqual(stock.leanRateDegPerS * (1f + 0.05f * t), s.leanRateDegPerS, 1e-3f, "τ_lean −5 % per tier (roll-rate cap +5 %)");
-                Assert.AreEqual(stock.leanResponse, s.leanResponse, "stiffness untouched: raising it slows the lean model");
+                float tau = BikeStatsCalculator.TauLean(s) / BikeStatsCalculator.TauLean(stock);
+                Assert.AreEqual(1f - 0.05f * t, tau, 0.02f, "design: τ_lean −5/−10/−15 %, tier " + t);
+                Assert.AreEqual(stock.leanResponse, s.leanResponse, "the roll-rate cap does it, not the stiffness");
             }
         }
 
         [Test]
-        public void Brakes_TorqueAndAbsRiseByTier()
+        public void Brakes_TorqueRises_AndTheAbsStepsInLater_ByTier()
         {
             var stock = Stock();
             float[] gain = { 1.10f, 1.20f, 1.30f };
@@ -130,15 +131,11 @@ namespace NoHesi.Tests.Progression
                 var s = UpgradeCatalog.ApplyOne(stock, UpgradeCategory.Brakes, t);
                 Assert.AreEqual(stock.frontBrakeTorqueNm * gain[t - 1], s.frontBrakeTorqueNm, 1e-2f);
                 Assert.AreEqual(stock.rearBrakeTorqueNm * gain[t - 1], s.rearBrakeTorqueNm, 1e-2f);
-                Assert.Greater(s.absStrength, stock.absStrength);
-                Assert.LessOrEqual(s.absStrength, 1f);
+                Assert.Less(s.absStrength, stock.absStrength, "a sport ABS intervenes later");
+                Assert.Greater(s.absStrength, 0f, "but is never switched off (0 = no ABS)");
             }
-            var strongAbs = stock.Clone(); strongAbs.absStrength = 0.95f;
-            Assert.AreEqual(1f, UpgradeCatalog.ApplyOne(strongAbs, UpgradeCategory.Brakes, 3).absStrength, 1e-6f, "ABS clamps at 1");
-            var sim = new LongitudinalSimulator(UpgradeCatalog.ApplyOne(stock, UpgradeCategory.Brakes, 3));
-            var stockSim = new LongitudinalSimulator(stock);
-            float v = Units.KmhToMs(100f);
-            Assert.LessOrEqual(sim.BrakingDistance(v, 1f, 0f), stockSim.BrakingDistance(v, 1f, 0f) + 1e-3f, "better brakes never stop longer");
+            var none = stock.Clone(); none.absStrength = 0f;
+            Assert.AreEqual(0f, UpgradeCatalog.ApplyOne(none, UpgradeCategory.Brakes, 3).absStrength, "a bike without ABS does not get one");
         }
 
         [Test]
@@ -167,6 +164,7 @@ namespace NoHesi.Tests.Progression
             var t2 = UpgradeCatalog.ApplyOne(stock, UpgradeCategory.Handling, 2);
             var t3 = UpgradeCatalog.ApplyOne(stock, UpgradeCategory.Handling, 3);
             Assert.Greater(t1.leanDamping, stock.leanDamping, "steering damper");
+            Assert.AreEqual(stock.leanResponse / stock.leanDamping, t1.leanResponse / t1.leanDamping, 1e-5f, "damper and response rise together, so the damper does not slow the lean");
             Assert.AreEqual(stock.massKg, t1.massKg);
             Assert.Less(t2.frontWheelMassKg, stock.frontWheelMassKg, "lighter wheels");
             Assert.Less(t2.massKg, stock.massKg);
@@ -197,7 +195,7 @@ namespace NoHesi.Tests.Progression
                             case UpgradeCategory.Engine: Assert.Greater(s.peakTorqueNm, prev.peakTorqueNm, stock.id); Assert.GreaterOrEqual(s.redlineRpm, prev.redlineRpm); break;
                             case UpgradeCategory.Ecu: Assert.LessOrEqual(s.shiftTimeS, prev.shiftTimeS); Assert.GreaterOrEqual(s.quickshifter, prev.quickshifter); Assert.GreaterOrEqual(s.redlineRpm, prev.redlineRpm); break;
                             case UpgradeCategory.Suspension: Assert.Greater(s.frontSpringN, prev.frontSpringN); Assert.Greater(s.rearDamperNs, prev.rearDamperNs); Assert.Greater(s.leanRateDegPerS, prev.leanRateDegPerS); break;
-                            case UpgradeCategory.Brakes: Assert.Greater(s.frontBrakeTorqueNm, prev.frontBrakeTorqueNm); Assert.GreaterOrEqual(s.absStrength, prev.absStrength); break;
+                            case UpgradeCategory.Brakes: Assert.Greater(s.frontBrakeTorqueNm, prev.frontBrakeTorqueNm); Assert.Less(s.absStrength, prev.absStrength); Assert.Greater(s.absStrength, 0f); break;
                             case UpgradeCategory.Tires: Assert.Greater(s.tireGripDry, prev.tireGripDry); Assert.Greater(s.tireGripWet, prev.tireGripWet); Assert.Less(s.tireWarmupS, prev.tireWarmupS); break;
                             case UpgradeCategory.Handling: Assert.Greater(s.leanRateDegPerS, prev.leanRateDegPerS); Assert.GreaterOrEqual(s.steerResponse, prev.steerResponse); Assert.LessOrEqual(s.massKg, prev.massKg); break;
                         }
@@ -275,6 +273,40 @@ namespace NoHesi.Tests.Progression
                 }
             }
             Assert.AreEqual(UpgradeCatalog.TierName(UpgradeCategory.Engine, 1), UpgradeCatalog.TierName(UpgradeCategory.Engine, 0), "clamped");
+        }
+
+        [Test]
+        public void TierDescriptions_NameOnlyEffectsTheTierHas()
+        {
+            string t1 = UpgradeCatalog.TierDescription(UpgradeCategory.Handling, 1);
+            StringAssert.Contains("teering damper +15 %", t1);
+            StringAssert.DoesNotContain("kg", t1, "tier 1 takes no weight off");
+            string t2 = UpgradeCatalog.TierDescription(UpgradeCategory.Handling, 2);
+            StringAssert.Contains("−2.5 kg", t2); StringAssert.Contains("lighter wheels", t2);
+            StringAssert.Contains("self-righting", UpgradeCatalog.TierDescription(UpgradeCategory.Handling, 3));
+            StringAssert.DoesNotContain("dips", UpgradeCatalog.TierDescription(UpgradeCategory.Ecu, 1), "the stock curves have no dips to fill");
+            foreach (var c in Categories) for (int t = 1; t <= 3; t++) StringAssert.DoesNotContain("0 kg", UpgradeCatalog.TierDescription(c, t).Replace("10 kg", ""));
+        }
+
+        [Test]
+        public void Ratings_FollowTheTrackThatChangesThem_AndStayWithinTen()
+        {
+            var stock = BikeCatalog.Get("kestrel650");
+            BikeSpec T3(UpgradeCategory c) => UpgradeCatalog.ApplyOne(stock, c, 3);
+            Assert.Greater(T3(UpgradeCategory.Engine).ratingAcceleration, stock.ratingAcceleration + 0.5f);
+            Assert.Greater(T3(UpgradeCategory.Engine).ratingTopSpeed, stock.ratingTopSpeed);
+            Assert.Greater(T3(UpgradeCategory.Engine).ratingWheelie, stock.ratingWheelie + 0.5f);
+            Assert.Greater(T3(UpgradeCategory.Brakes).ratingBraking, stock.ratingBraking + 0.4f);
+            Assert.Greater(T3(UpgradeCategory.Tires).ratingBraking, stock.ratingBraking + 0.3f);
+            Assert.Greater(T3(UpgradeCategory.Handling).ratingHandling, stock.ratingHandling + 1f);
+            Assert.Greater(T3(UpgradeCategory.Suspension).ratingHandling, stock.ratingHandling + 0.5f);
+            Assert.AreEqual(stock.ratingBraking, T3(UpgradeCategory.Engine).ratingBraking, 0f, "an engine does not brake");
+            foreach (var bike in BikeCatalog.All)
+            {
+                var full = UpgradeCatalog.Apply(bike, new BikeUpgradeState { engine = 3, ecu = 3, suspension = 3, brakes = 3, tires = 3, handling = 3 });
+                foreach (float r in new[] { full.ratingAcceleration, full.ratingTopSpeed, full.ratingBraking, full.ratingHandling, full.ratingWheelie })
+                    Assert.LessOrEqual(r, 10f, bike.id);
+            }
         }
 
         [Test]

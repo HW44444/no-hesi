@@ -101,34 +101,57 @@ namespace NoHesi.Tests.Progression
             Assert.AreEqual(0f, e1.RearSlip, 0f);
         }
 
-        [Test]
-        public void LaunchControl_TierThree_HoldsTheLaunchRpmAndLaunchesHarder()
+        /// <summary>Full-throttle time to a speed from a standstill; staged = clutch in and throttle pinned for two seconds first, then the clutch is let go.</summary>
+        static float Launch(BikeSpec spec, float toKmh, bool staged)
         {
-            var stock = Stock();
-            var t3 = UpgradeCatalog.ApplyOne(stock, UpgradeCategory.Ecu, 3);
-            Assert.AreEqual(0f, stock.launchControlRpm);
-            Assert.AreEqual(t3.redlineRpm * 0.6f, t3.launchControlRpm, 1f);
-            Assert.Greater(t3.limiterSoftBandScale, stock.limiterSoftBandScale, "rev limiter softer");
+            var sim = new LongitudinalSimulator(spec);
+            sim.Reset(0f);
+            if (staged) for (int i = 0; i < 400; i++) sim.Engine.Step(1f, 1f, false, false, 0f, true, 0.005f);
+            while (sim.Speed < Units.KmhToMs(toKmh) && sim.Time < 30f) sim.Step(1f, 0f, 0f);
+            return sim.Time;
+        }
 
-            // Pinned throttle, rear wheel held at a crawl: the clutch slips the whole time.
-            EngineModel Hold(BikeSpec spec, float throttle)
+        [Test]
+        public void LaunchControl_TierThree_HoldsTheLaunchRpmWhileTheRiderWaits()
+        {
+            foreach (var id in BikeCatalog.Ids)
             {
-                var e = new EngineModel(spec) { Automatic = false };
-                for (int i = 0; i < 300; i++) e.Step(throttle, 0f, false, false, 1f, true, Dt);
-                return e;
-            }
-            var with = Hold(t3, 1f);
-            var without = Hold(stock, 1f);
-            Assert.IsTrue(with.LaunchControlActive);
-            Assert.IsFalse(without.LaunchControlActive);
-            Assert.IsFalse(with.ClutchLocked);
-            Assert.LessOrEqual(with.Rpm, t3.launchControlRpm + 1f, "revs never pass the launch rpm");
-            Assert.Greater(with.Rpm, without.Rpm + 1500f, "the engine launches from much higher in the rev range");
-            Assert.Greater(with.DriveTorqueNm, without.DriveTorqueNm * 1.05f, "and puts more torque on the rear wheel");
+                var stock = BikeCatalog.Get(id);
+                var t3 = UpgradeCatalog.ApplyOne(stock, UpgradeCategory.Ecu, 3);
+                Assert.AreEqual(0f, stock.launchControlRpm, id);
+                Assert.That(t3.launchControlRpm / t3.redlineRpm, Is.InRange(0.379f, 0.551f), id);
+                Assert.Greater(t3.limiterSoftBandScale, stock.limiterSoftBandScale, id + ": rev limiter softer");
 
-            var eased = Hold(t3, 0.5f);
+                // Clutch in, throttle pinned: the revs settle at the launch rpm instead of screaming on the limiter.
+                EngineModel Wait(BikeSpec spec)
+                {
+                    var e = new EngineModel(spec) { Automatic = false };
+                    for (int i = 0; i < 300; i++) e.Step(1f, 1f, false, false, 0f, true, Dt);
+                    return e;
+                }
+                var with = Wait(t3);
+                var without = Wait(stock);
+                Assert.IsTrue(with.LaunchControlActive, id);
+                Assert.IsFalse(without.LaunchControlActive, id);
+                Assert.LessOrEqual(with.Rpm, t3.launchControlRpm + 1f, id + ": never past the launch rpm");
+                Assert.Greater(with.Rpm, t3.launchControlRpm - 700f, id + ": waiting just below it");
+                Assert.Greater(without.Rpm, stock.redlineRpm * 0.95f, id + ": without it the engine hits the limiter");
+
+                Assert.Less(Launch(t3, 60f, true), Launch(t3, 60f, false) - 0.1f, id + ": and letting go from there beats opening the throttle from idle");
+            }
+            // The clutch bites higher on the bikes whose launch is short of torque; on the others the front wheel is the limit.
+            float Fraction(string id) { var s = UpgradeCatalog.ApplyOne(BikeCatalog.Get(id), UpgradeCategory.Ecu, 3); return s.launchControlRpm / s.redlineRpm; }
+            Assert.AreEqual(0.55f, Fraction("vespo400"), 1e-3f);
+            Assert.AreEqual(0.38f, Fraction("raiton1000r"), 1e-3f);
+            var eased = new EngineModel(UpgradeCatalog.ApplyOne(Stock(), UpgradeCategory.Ecu, 3)) { Automatic = false };
+            for (int i = 0; i < 300; i++) eased.Step(0.5f, 1f, false, false, 0f, true, Dt);
             Assert.IsFalse(eased.LaunchControlActive, "part throttle pulls away normally");
-            Assert.Less(eased.Rpm, with.Rpm - 1500f);
+        }
+
+        [Test]
+        public void LaunchControl_ArmsOnlyAtLowSpeed_AndHandsOverWithoutOverrevving()
+        {
+            var t3 = UpgradeCatalog.ApplyOne(Stock(), UpgradeCategory.Ecu, 3);
 
             // Arms only at low speed: a roll-on in first gear above the launch speed is unaffected.
             var rolling = new EngineModel(t3) { Automatic = false };
@@ -154,6 +177,12 @@ namespace NoHesi.Tests.Progression
             float band = EngineModel.Settings.Default.LimiterSoftBandRpm;
             float stockStart = stock.redlineRpm - band;
             float t3Start = t3.redlineRpm - band * t3.limiterSoftBandScale;
+            foreach (var id in BikeCatalog.Ids)
+            {
+                var s = UpgradeCatalog.ApplyOne(BikeCatalog.Get(id), UpgradeCategory.Ecu, 3);
+                Assert.GreaterOrEqual(s.redlineRpm - band * s.limiterSoftBandScale, s.redlineRpm * EngineModel.Settings.Default.UpshiftRpmFraction - 1f, id + ": the cut never starts below the automatic upshift");
+                Assert.Greater(s.limiterSoftBandScale, 1.2f, id + ": and the limiter is still softer");
+            }
             Assert.GreaterOrEqual(t3Start, stockStart - 1f, "the wider band starts no lower than the stock limiter");
             Assert.Greater(t3.redlineRpm, stock.redlineRpm);
         }

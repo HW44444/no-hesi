@@ -9,7 +9,9 @@ namespace NoHesi.Progression
     /// (Assets &gt; Create &gt; No Hesi &gt; Catalog). The active catalog is whichever the bootstrap assigns to
     /// <see cref="Active"/>, otherwise the one found at <c>Resources/NoHesiCatalog</c>, otherwise none, in
     /// which case <see cref="CurrentBikeProvider"/> falls back to the Core defaults. Lookups are by id,
-    /// case-insensitive, and never return the asset's own spec instance.
+    /// case-insensitive, and never return the asset's own spec instance. The asset can change every number of the six
+    /// roster bikes, their prices included, but not extend the roster: saves, shop and upgrades only know the ids of the
+    /// Core catalog, so a bike with any other id is ignored.
     /// </summary>
     [CreateAssetMenu(menuName = "No Hesi/Catalog", fileName = "NoHesiCatalog")]
     public sealed class CatalogAsset : ScriptableObject
@@ -17,7 +19,7 @@ namespace NoHesi.Progression
         /// <summary>Resources path the runtime probes for a catalog when none was assigned.</summary>
         public const string ResourceName = "NoHesiCatalog";
 
-        [Tooltip("Bike assets in shop order. Ids must be unique; a bike missing here falls back to the Core catalog.")]
+        [Tooltip("Bike assets in shop order. Ids must be those of the Core catalog, each once; a bike missing here falls back to the Core catalog, one with an unknown id is ignored.")]
         public List<BikeSpecAsset> bikes = new List<BikeSpecAsset>();
 
         static CatalogAsset active;

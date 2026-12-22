@@ -69,7 +69,7 @@ namespace NoHesi.Core
         /// <summary>Share of the peak grip an ABS stop uses at vanishing intervention, and how much of it full intervention costs: a stronger
         /// system releases the brake at less slip, further from the tyre's peak. Fitted to the wheel-level simulation of AbsModel
         /// and TireModel; UpgradeEffectTests checks the fit.</summary>
-        public const float AbsUtilisationAtZero = 0.865f, AbsUtilisationLoss = 0.275f;
+        public const float AbsUtilisationAtZero = 0.79f, AbsUtilisationLoss = 0.15f;
 
         static readonly string[] statNames = { "Power", "Torque", "Weight", "Acceleration", "Top speed", "Braking", "Handling", "Lean response", "Wheelie" };
 

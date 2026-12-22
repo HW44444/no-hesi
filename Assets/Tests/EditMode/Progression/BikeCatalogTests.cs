@@ -118,12 +118,12 @@ namespace NoHesi.Tests.Progression
         }
 
         [Test]
-        public void TopSpeedEstimate_DragLimited_WithinEightPercentOfListed()
+        public void TopSpeedEstimate_DragLimited_WithinTwoPercentOfListed()
         {
             foreach (var s in BikeCatalog.All)
             {
                 float est = Units.MsToKmh(BikeCatalog.EstimateTopSpeedMs(s));
-                Assert.AreEqual(s.topSpeedKmh, est, s.topSpeedKmh * 0.08f, s.id + " drag-limited top speed " + est + " km/h vs listed " + s.topSpeedKmh);
+                Assert.AreEqual(s.topSpeedKmh, est, s.topSpeedKmh * 0.02f, s.id + " drag-limited top speed " + est + " km/h vs listed " + s.topSpeedKmh);
             }
         }
 
@@ -233,15 +233,75 @@ namespace NoHesi.Tests.Progression
         }
 
         [Test]
-        public void LongitudinalModel_AgreesWithTheCatalogTopSpeeds()
+        public void LongitudinalModel_ReachesTheListedTopSpeed_InTopGear_WithTheAutomaticGearbox()
         {
-            // The Physics area's 1-D simulator (engine + grip + drag) should reach the same drag-limited top speed.
+            // The 1-D simulator (engine, gearbox, grip, drag of a rider who tucks by himself) must really get there: the run
+            // director takes the bike's minimum-speed cap from the listed figure.
             foreach (var s in BikeCatalog.All)
             {
-                var sim = new LongitudinalSimulator(s);
-                float top = Units.MsToKmh(sim.TopSpeed());
-                Assert.AreEqual(s.topSpeedKmh, top, s.topSpeedKmh * 0.08f, s.id + " simulated top speed " + top);
+                float top = SaveSerializerTestUtil.TopSpeedKmh(s, out int gear);
+                Assert.AreEqual(s.topSpeedKmh, top, s.topSpeedKmh * 0.015f, s.id + " simulated top speed " + top + " in gear " + gear);
+                Assert.AreEqual(s.GearCount, gear, s.id + ": the automatic box finds top gear");
             }
+        }
+
+        [TestCase("vespo400", 1, -1f)]          // "needs first gear and your weight back to lift the front"
+        [TestCase("kestrel650", 1, -1f)]        // "enough torque to lift in first with your weight back"
+        [TestCase("strada900", 1, 0f)]          // "power-wheelies in first"
+        [TestCase("raiton1000r", 1, 0f)]        // "wheelie in first and second, third with your weight back"
+        [TestCase("raiton1000r", 2, 0f)]
+        [TestCase("raiton1000r", 3, -1f)]
+        [TestCase("corsav4s", 3, -1f)]          // "the lift comes in third with your weight back"
+        [TestCase("hyperion1400r", 2, 0f)]      // "lifts in second with a neutral rider"
+        public void FrontWheel_LiftsInTheGearsTheDescriptionNames(string id, int gear, float riderWeight)
+        {
+            float ratio = BikeStatsCalculator.PeakLiftRatio(BikeCatalog.Get(id), gear, riderWeight);
+            Assert.Greater(ratio, 1.02f, id + " gear " + gear + " rider " + riderWeight + ": thrust over lift threshold");
+        }
+
+        [Test]
+        public void FrontWheel_StaysDownWhereTheDescriptionSaysItNeedsHelp()
+        {
+            float Ratio(string id, int gear, float w) => BikeStatsCalculator.PeakLiftRatio(BikeCatalog.Get(id), gear, w);
+            Assert.Less(Ratio("vespo400", 1, 0f), 1f, "the starter bike does not power-wheelie with a neutral rider");
+            Assert.Less(Ratio("vespo400", 2, -1f), 1f, "nor in second");
+            Assert.Less(Ratio("kestrel650", 1, 0f), 1f);
+            Assert.Less(Ratio("raiton1000r", 3, 0f), 1f, "third needs the weight back");
+            Assert.AreEqual(0f, BikeStatsCalculator.PeakLiftRatio(null, 1, 0f));
+            Assert.AreEqual(0f, BikeStatsCalculator.PeakLiftRatio(BikeCatalog.Get("vespo400"), 0, 0f), "neutral");
+        }
+
+        [Test]
+        public void StarterBike_PinnedInFirstWithTheWeightBack_ActuallyRises()
+        {
+            // The wheelie model's own pitch equation, driven by the real engine torque, second by second from 35 km/h.
+            float PeakPitch(float riderWeight)
+            {
+                var spec = BikeCatalog.Get(BikeCatalog.StarterBikeId);
+                var balance = new BalancePointModel(spec);
+                float v = Units.KmhToMs(35f), pitch = 0f, rate = 0f, peak = 0f;
+                for (int i = 0; i < 150; i++)
+                {
+                    float force = spec.EngineTorque(spec.GroundSpeedToRpm(v, 1), 1f) * spec.OverallRatio(1) * spec.drivelineEfficiency / spec.wheelRadiusM;
+                    if (spec.GroundSpeedToRpm(v, 1) > spec.redlineRpm * 0.95f) force = 0f;
+                    balance.Step(ref pitch, ref rate, force, 0f, v, riderWeight, 0.01f);
+                    if (pitch <= 0f) { pitch = 0f; rate = MathUtil.Max(0f, rate); }
+                    v += (force - balance.DragForceN(v, riderWeight)) / spec.TotalMassKg * 0.01f;
+                    peak = MathUtil.Max(peak, pitch);
+                }
+                return peak;
+            }
+            Assert.Greater(PeakPitch(-1f), 5f, "weight back: the front comes up");
+            Assert.AreEqual(0f, PeakPitch(0f), 1e-4f, "neutral: it stays down");
+        }
+
+        [Test]
+        public void CanonicalId_IsTheCatalogSpelling()
+        {
+            Assert.AreEqual("kestrel650", BikeCatalog.CanonicalId("KESTREL650"));
+            Assert.AreEqual("kestrel650", BikeCatalog.CanonicalId("kestrel650"));
+            Assert.IsNull(BikeCatalog.CanonicalId("nope"));
+            Assert.IsNull(BikeCatalog.CanonicalId(null));
         }
 
         [Test]

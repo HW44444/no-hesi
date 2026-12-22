@@ -64,8 +64,9 @@ namespace NoHesi.Core
             public float[] BrakeTorqueGain = { 0.10f, 0.20f, 0.30f };
             /// <summary>Fraction by which the ABS intervention (absStrength) is reduced. The factory systems release the brake at 12–16 % slip,
             /// short of the tyre's grip peak at 20 %; a sport calibration steps in later, so the wheel works closer to the peak and the
-            /// stop gets shorter. Never reaches 0 (0 = no ABS) and never past the peak (AbsModel.WeakReleaseSlip).</summary>
-            public float[] BrakeAbsInterventionCut = { 0.35f, 0.62f, 0.88f };
+            /// stop gets shorter. Never 0 (0 = no ABS). Beyond about 0.75 the release becomes so slow that the first grab of the
+            /// stronger brakes locks the front for a third of a second on wet paint.</summary>
+            public float[] BrakeAbsInterventionCut = { 0.25f, 0.45f, 0.70f };
 
             // Tyres (1.25 → 1.29 / 1.33 / 1.38 dry, 0.62 → 0.66 / 0.69 / 0.72 wet floor)
             public float[] TireDryGripGain = { 0.032f, 0.064f, 0.104f };

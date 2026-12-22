@@ -22,3 +22,10 @@ The final integration pass works through this list.
 ## From Camera
 - **Bootstrap comments (Scenes area):** `GameplayBootstrap`, `PhysicsTestBootstrap` and `Scenes.md` still say `RiderCamera` builds its own minimap camera; that is off by default.
 - **`CrashSystem.CrashCameraFocus` (Crash area):** no longer used by the camera; keep it only if something else needs the hook.
+
+## From Progression
+- **Settings "Saved" label (UI area):** `SettingsController.FlushSave` writes "Saved" even when the write failed; check `SaveSystem.LastError`.
+- **Load notices (UI area):** the main menu titles all three load notices "SAVE FILE RESET", which is wrong for a restored backup and for a file that could not be opened.
+- **Launch control (Physics area, `EngineModel`):** on the litre bikes it only helps a rider who waits with the clutch in, not a launch from idle. Raise the clutch bite only once the launch rpm is reached, and never let the upshift point fall inside the soft limiter band.
+- **Two copies of the wheelie pay formula (Wheelie area):** `WheelieScorer` and `Economy.Reward` are kept equal by a test; let the scorer call the economy so tuned economy values apply to the live estimate too.
+- **`Docs/design.md`:** `UpgradeResolver` and `SaveMigrator` do not exist under those names, the sample save shows version 1, and section 12.4 asks for an ABS slip target (12 to 9 %) that would lengthen stops on this tyre curve.

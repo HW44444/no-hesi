@@ -147,13 +147,18 @@ namespace NoHesi.Core
         // ------------------------------------------------------------------ read
 
         /// <summary>Parses and maps the text. Returns null (never throws) when the text is not a JSON object. Runs migrations.</summary>
-        public static SaveData Deserialize(string text)
+        public static SaveData Deserialize(string text) => Deserialize(text, out _);
+
+        /// <summary>As <see cref="Deserialize(string)"/>, also reporting the format version the text was written with (0 when it has none).</summary>
+        public static SaveData Deserialize(string text, out int fileVersion)
         {
+            fileVersion = 0;
             if (string.IsNullOrEmpty(text)) return null;
             if (!JsonParser.TryParse(text, out var root) || root == null || !root.IsObject) return null;
             try
             {
                 var data = FromJson(root);
+                fileVersion = data.version;
                 SaveMigrations.Upgrade(data);
                 return data;
             }

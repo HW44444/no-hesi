@@ -3,8 +3,10 @@ namespace NoHesi.Core
     /// <summary>
     /// Version migration for loaded saves. Each step upgrades exactly one version; <see cref="Upgrade"/>
     /// runs them in order until <see cref="SaveData.CurrentVersion"/> is reached and finally repairs the
-    /// document with <see cref="Economy.EnsureValid"/>. A file from a newer build is left alone apart
-    /// from the repair pass (its version is kept so the newer build can still read it back).
+    /// document with <see cref="Economy.EnsureValid"/>. A file from a newer build has already lost
+    /// everything this build does not know by the time it gets here, so it is marked with this build's version: the
+    /// newer build then migrates it properly instead of trusting it as complete (<see cref="SaveFileStore"/> keeps
+    /// the original file aside).
     /// </summary>
     public static class SaveMigrations
     {
@@ -27,6 +29,7 @@ namespace NoHesi.Core
                 }
                 steps++;
             }
+            data.version = SaveData.CurrentVersion;
             Economy.EnsureValid(data);
             return steps;
         }

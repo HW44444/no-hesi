@@ -10,16 +10,13 @@ namespace NoHesi.Progression
     /// builds a bike gets the saved assists without any wiring. The settings are pushed when a bike first appears
     /// and again whenever one of them changes (Settings menu, also mid-run from the pause menu); between changes
     /// the controller's Inspector values are left alone so they can still be tweaked while debugging.
-    /// It also feeds the rear wheel's forward slip to the engine model each physics step, which the ECU traction
-    /// control (tier 3) acts on.
     /// </summary>
     [DefaultExecutionOrder(-110)]
     [DisallowMultipleComponent]
     public sealed class RiderAssistApplier : MonoBehaviour
     {
         [Tooltip("Push the saved assist settings (automatic gearbox, ABS, stability assist, traction control) into the player's bike.")] public bool applyAssists = true;
-        [Tooltip("Feed the rear wheel's forward slip to the engine model so the ECU traction control can act (bikes without TC ignore it).")] public bool feedTractionControl = true;
-        [Tooltip("Seconds between checks for a changed setting or a new bike (unscaled; the slip feed runs every physics step regardless).")] public float checkIntervalS = 0.1f;
+        [Tooltip("Seconds between checks for a changed setting or a new bike (unscaled).")] public float checkIntervalS = 0.1f;
 
         MotorcycleController bike;
         BikeSpec bikeSpec;
@@ -36,16 +33,6 @@ namespace NoHesi.Progression
             if (timer > 0f) return;
             timer = Mathf.Max(0f, checkIntervalS);
             Apply(false);
-        }
-
-        void FixedUpdate()
-        {
-            if (!feedTractionControl || bike == null) return;
-            var engine = bike.Engine;
-            var rear = bike.RearWheel;
-            if (engine == null || rear == null) return;
-            // While the wheels are still being spun up after a reset their slip is an artefact, not wheelspin.
-            engine.RearSlip = bike.SpinUpStepsLeft <= 0 && rear.GetGroundHit(out var hit) ? hit.forwardSlip : 0f;
         }
 
         /// <summary>Applies the saved assists now. With force the values are written even when nothing changed.</summary>

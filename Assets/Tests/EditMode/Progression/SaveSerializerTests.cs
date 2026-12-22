@@ -176,9 +176,62 @@ namespace NoHesi.Tests.Progression
             Assert.IsFalse(v1.lastRun.HasRun);
             var future = new SaveData { version = SaveData.CurrentVersion + 3 };
             Assert.AreEqual(0, SaveMigrations.Upgrade(future));
-            Assert.AreEqual(SaveData.CurrentVersion + 3, future.version, "a newer file keeps its version");
+            Assert.AreEqual(SaveData.CurrentVersion, future.version, "what this build writes is this build's format, so the newer build migrates it again");
             Assert.IsTrue(future.OwnsBike(BikeCatalog.StarterBikeId), "but is still repaired");
             Assert.AreEqual(0, SaveMigrations.Upgrade(null));
+        }
+
+        [Test]
+        public void Deserialize_ReportsTheVersionOfTheText()
+        {
+            Assert.IsNotNull(SaveSerializer.Deserialize("{\"version\": 7, \"money\": 5, \"nitro\": true}", out int version));
+            Assert.AreEqual(7, version);
+            Assert.IsNotNull(SaveSerializer.Deserialize("{\"money\": 5}", out version));
+            Assert.AreEqual(0, version, "no version member");
+            Assert.IsNull(SaveSerializer.Deserialize("{", out version));
+            Assert.AreEqual(0, version);
+        }
+
+        [Test]
+        public void Deserialize_DamagedNumbers_AreRepaired()
+        {
+            string json = "{\"version\": 2, \"money\": 1e30, \"settings\": {\"steerSensitivity\": \"NaN\", \"masterVolume\": \"NaN\", \"engineVolume\": \"Infinity\", \"uiVolume\": -3},"
+                + " \"stats\": {\"runs\": -5, \"bestDistanceM\": 1e39, \"topSpeedMs\": -80, \"bestWheelieS\": \"NaN\", \"totalEarned\": -1, \"bestMoney\": 1e25}, \"lastRun\": {\"distanceM\": \"NaN\", \"money\": -7}}";
+            var d = SaveSerializer.Deserialize(json);
+            var fresh = new GameSettingsData();
+            Assert.AreEqual(fresh.steerSensitivity, d.settings.steerSensitivity, 0f, "NaN reads as the default");
+            Assert.AreEqual(fresh.masterVolume, d.settings.masterVolume, 0f);
+            Assert.AreEqual(fresh.engineVolume, d.settings.engineVolume, 0f);
+            Assert.AreEqual(0f, d.settings.uiVolume, 0f);
+            Assert.AreEqual(Economy.MaxMoney, d.money, "an absurd wallet is capped, not emptied");
+            Assert.AreEqual(0, d.stats.runs);
+            Assert.AreEqual(0f, d.stats.bestDistanceM, 0f, "a best that can be beaten");
+            Assert.AreEqual(0f, d.stats.topSpeedMs, 0f);
+            Assert.AreEqual(0f, d.stats.bestWheelieS, 0f);
+            Assert.AreEqual(0, d.stats.totalEarned);
+            Assert.AreEqual(Economy.MaxMoney, d.stats.bestMoney);
+            Assert.AreEqual(0f, d.lastRun.distanceM, 0f);
+            Assert.AreEqual(0, d.lastRun.money);
+            Economy.Default.ApplyRunToSave(d, new RunSummary { moneyTotal = 1000, distanceM = 500f });
+            Assert.AreEqual(Economy.MaxMoney, d.money, "crediting a full wallet does not overflow");
+            Assert.AreEqual(500f, d.stats.bestDistanceM, 0f);
+        }
+
+        [Test]
+        public void Deserialize_IdsInAnotherSpelling_AndDuplicates_AreMerged()
+        {
+            string json = "{\"version\": 2, \"selectedBikeId\": \"KESTREL650\", \"ownedBikeIds\": [\"KESTREL650\", \"kestrel650\", \"kestrel650\"],"
+                + " \"upgrades\": [{\"bikeId\": \"KESTREL650\", \"engine\": 2, \"ecu\": 9}, {\"bikeId\": \"kestrel650\", \"engine\": 1, \"brakes\": 3}, {\"bikeId\": \"vespo400\", \"tires\": 1}],"
+                + " \"ownedGearIds\": [\"helmet.neon\", \"helmet.neon\"]}";
+            var d = SaveSerializer.Deserialize(json);
+            CollectionAssert.AreEqual(new[] { "vespo400", "kestrel650" }, d.ownedBikeIds);
+            Assert.AreEqual("kestrel650", d.selectedBikeId);
+            Assert.AreEqual(2, d.upgrades.Count);
+            var u = d.GetUpgrades("kestrel650");
+            Assert.AreEqual(2, u.engine, "the higher level of each track counts"); Assert.AreEqual(3, u.ecu, "clamped"); Assert.AreEqual(3, u.brakes);
+            Assert.AreEqual(1, d.GetUpgrades("vespo400").tires);
+            Assert.AreEqual(1, d.ownedGearIds.FindAll(id => id == "helmet.neon").Count);
+            Assert.AreEqual(BikeCatalog.Get("kestrel650").peakTorqueNm * 1.12f, Economy.ResolveSelectedSpec(d).peakTorqueNm, 1e-3f, "and the upgrades reach the bike");
         }
 
         [Test]

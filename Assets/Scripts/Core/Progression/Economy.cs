@@ -288,25 +288,27 @@ namespace NoHesi.Core
         {
             if (save == null || summary == null) return;
             var st = save.stats ?? (save.stats = new PlayerStats());
-            save.money += Math.Max(0, summary.moneyTotal);
+            long money = Math.Max(0, summary.moneyTotal);
+            float distance = NonNegative(summary.distanceM), wheelieM = NonNegative(summary.longestWheelieM), wheelieS = NonNegative(summary.longestWheelieS), top = NonNegative(summary.topSpeedMs);
+            save.money = ClampMoney(save.money + money);
             st.runs++;
-            st.totalDistanceM += MathUtil.Max(0f, summary.distanceM);
-            summary.IsNewBestDistance = summary.distanceM > st.bestDistanceM;
-            if (summary.IsNewBestDistance) st.bestDistanceM = summary.distanceM;
-            if (summary.longestWheelieM > st.bestWheelieM) st.bestWheelieM = summary.longestWheelieM;
-            if (summary.longestWheelieS > st.bestWheelieS) st.bestWheelieS = summary.longestWheelieS;
-            if (summary.topSpeedMs > st.topSpeedMs) st.topSpeedMs = summary.topSpeedMs;
+            st.totalDistanceM += distance;
+            summary.IsNewBestDistance = distance > st.bestDistanceM;
+            if (summary.IsNewBestDistance) st.bestDistanceM = distance;
+            if (wheelieM > st.bestWheelieM) st.bestWheelieM = wheelieM;
+            if (wheelieS > st.bestWheelieS) st.bestWheelieS = wheelieS;
+            if (top > st.topSpeedMs) st.topSpeedMs = top;
             st.totalNearMisses += Math.Max(0, summary.nearMisses);
             st.totalLaneSplits += Math.Max(0, summary.laneSplits);
             st.totalLoopOuts += Math.Max(0, summary.loopOuts);
             if (summary.endReason == RunEndReason.Crashed) st.totalCrashes++;
-            st.totalEarned += Math.Max(0, summary.moneyTotal);
-            if (summary.moneyTotal > st.bestMoney) st.bestMoney = summary.moneyTotal;
+            st.totalEarned = ClampMoney(st.totalEarned + money);
+            if (money > st.bestMoney) st.bestMoney = money;
             if (summary.bestCombo > st.bestNearMissCombo) st.bestNearMissCombo = summary.bestCombo;
             var last = save.lastRun ?? (save.lastRun = new LastRunData());
             last.seed = summary.seed;
-            last.distanceM = MathUtil.Max(0f, summary.distanceM);
-            last.money = Math.Max(0, summary.moneyTotal);
+            last.distanceM = distance;
+            last.money = money;
             last.cause = LastRunData.CauseOf(summary.endReason);
         }
 
@@ -584,6 +586,7 @@ namespace NoHesi.Core
             float drag = GetDragMultiplier(d);
             spec.dragCdA *= drag;
             spec.dragCdAUpright *= drag;
+            spec.topSpeedKmh /= MathUtil.Pow(drag, 1f / 3f);      // drag-limited: the listed top speed (and the minimum-speed cap taken from it) follows
             return spec;
         }
 

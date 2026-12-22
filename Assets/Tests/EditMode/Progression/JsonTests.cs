@@ -198,5 +198,20 @@ namespace NoHesi.Tests.Progression
                     return obj;
             }
         }
+
+        [Test]
+        public void NumericAccessors_NeverReturnNaNInfinityOrAWrappedLong()
+        {
+            Assert.AreEqual(0.5f, JsonNode.Of("NaN").AsFloat(0.5f));
+            Assert.AreEqual(0.5f, JsonNode.Of("Infinity").AsFloat(0.5f));
+            Assert.AreEqual(0.5f, JsonParser.Parse("1e39").AsFloat(0.5f), "beyond the float range");
+            Assert.AreEqual(0.5f, JsonParser.Parse("-1e39").AsFloat(0.5f));
+            Assert.AreEqual(long.MaxValue, JsonParser.Parse("1e30").AsLong());
+            Assert.AreEqual(long.MinValue, JsonParser.Parse("-1e30").AsLong());
+            Assert.AreEqual(long.MaxValue, JsonParser.Parse("99999999999999999999").AsLong());
+            Assert.AreEqual(int.MaxValue, JsonParser.Parse("1e30").AsInt());
+            Assert.AreEqual(1500, JsonParser.Parse("1.5e3").AsLong());
+            Assert.AreEqual(7, JsonNode.Of(double.NaN).AsLong(7));
+        }
     }
 }

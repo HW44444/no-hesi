@@ -12,6 +12,7 @@ namespace NoHesi.Tests.Progression
             // design §12.3: 0–100 km/h and braking 100–0 per bike, in roster order.
             float[] zeroTo100 = { 5.8f, 4.3f, 3.4f, 3.0f, 2.9f, 3.1f };
             float[] braking = { 42f, 40f, 39f, 38f, 36f, 41f };
+            float[] tauLean = { 0.26f, 0.30f, 0.32f, 0.34f, 0.33f, 0.42f };
             var ids = BikeCatalog.Ids;
             for (int i = 0; i < ids.Count; i++)
             {
@@ -23,17 +24,27 @@ namespace NoHesi.Tests.Progression
                 Assert.AreEqual(spec.topSpeedKmh, s.TopSpeedKmh, 0f);
                 Assert.AreEqual(zeroTo100[i], s.ZeroTo100S, 0.6f, ids[i] + " 0–100");
                 Assert.AreEqual(braking[i], s.Braking100To0M, 3f, ids[i] + " braking");
-                Assert.Greater(s.TauLeanS, 0.15f, ids[i]); Assert.Less(s.TauLeanS, 0.6f, ids[i]);
+                Assert.AreEqual(tauLean[i], s.TauLeanS, 0.042f, ids[i] + " τ_lean");
                 foreach (BikeStat stat in System.Enum.GetValues(typeof(BikeStat)))
                 {
                     float bar = s.Bar(stat);
                     Assert.GreaterOrEqual(bar, 0f, ids[i] + " " + stat); Assert.LessOrEqual(bar, 1f, ids[i] + " " + stat);
                     Assert.IsFalse(string.IsNullOrEmpty(BikeStatsCalculator.Name(stat)));
                 }
-                Assert.Greater(s.Bar(BikeStat.LeanResponse), 0.2f, "the bar scale shows the roster's lean response");
+                Assert.Greater(s.Bar(BikeStat.LeanResponse), 0.15f, "the bar scale shows the roster's lean response");
+                Assert.Less(s.Bar(BikeStat.LeanResponse), 0.85f, "with room for the upgrades");
             }
             Assert.AreEqual(9, System.Enum.GetValues(typeof(BikeStat)).Length, "nine stat bars (design §13.2)");
             Assert.AreEqual(9, BikeStatsCalculator.StatCount);
+        }
+
+        [Test]
+        public void TauLean_RisesFromTheLightTwinToTheHyperbike()
+        {
+            float Tau(string id) => BikeStatsCalculator.TauLean(BikeCatalog.Get(id));
+            float vespo = Tau("vespo400"), kestrel = Tau("kestrel650"), strada = Tau("strada900"), raiton = Tau("raiton1000r"), corsa = Tau("corsav4s"), hyperion = Tau("hyperion1400r");
+            Assert.Less(vespo, kestrel); Assert.Less(kestrel, strada); Assert.Less(strada, corsa); Assert.Less(corsa, raiton); Assert.Less(raiton, hyperion);
+            Assert.Greater(hyperion, vespo * 1.4f, "the hyperbike is clearly slower to flick, not a few percent");
         }
 
         [Test]
@@ -79,9 +90,18 @@ namespace NoHesi.Tests.Progression
             Assert.Greater(engine.TopSpeedKmh, s0.TopSpeedKmh);
             var tyres = BikeStatsCalculator.Compute(UpgradeCatalog.ApplyOne(stock, UpgradeCategory.Tires, 3));
             Assert.Less(tyres.Braking100To0M, s0.Braking100To0M - 0.5f, "more grip stops shorter");
+            var brakes = BikeStatsCalculator.Compute(UpgradeCatalog.ApplyOne(stock, UpgradeCategory.Brakes, 3));
+            Assert.Less(brakes.Braking100To0M, s0.Braking100To0M - 2f, "the race brakes stop shorter");
+            Assert.Greater(brakes.Bar(BikeStat.Braking), s0.Bar(BikeStat.Braking) + 0.08f, "and the garage bar shows it");
+            var ecu = BikeStatsCalculator.Compute(UpgradeCatalog.ApplyOne(stock, UpgradeCategory.Ecu, 2));
+            Assert.Less(ecu.ZeroTo100S, s0.ZeroTo100S - 0.1f, "no shift cut on the way to 100");
+            Assert.Greater(engine.Bar(BikeStat.Wheelie), s0.Bar(BikeStat.Wheelie), "more thrust lifts more easily");
+            var suspension = BikeStatsCalculator.Compute(UpgradeCatalog.ApplyOne(stock, UpgradeCategory.Suspension, 3));
+            Assert.Less(suspension.TauLeanS, s0.TauLeanS * 0.9f, "race suspension leans quicker");
             var handling = BikeStatsCalculator.Compute(UpgradeCatalog.ApplyOne(stock, UpgradeCategory.Handling, 3));
             Assert.Less(handling.TauLeanS, s0.TauLeanS, "race geometry leans quicker");
             Assert.Less(handling.MassKg, s0.MassKg);
+            Assert.Greater(handling.Bar(BikeStat.Handling), s0.Bar(BikeStat.Handling) + 0.05f, "the Handling bar moves with the Handling track");
         }
 
         [Test]

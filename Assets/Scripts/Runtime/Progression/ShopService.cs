@@ -80,7 +80,7 @@ namespace NoHesi.Progression
         public string InspectedBikeId
         {
             get => string.IsNullOrEmpty(inspectedBikeId) ? Data.selectedBikeId : inspectedBikeId;
-            set { inspectedBikeId = value; Refresh(); }
+            set { inspectedBikeId = BikeCatalog.CanonicalId(value); Refresh(); }
         }
 
         // ------------------------------------------------------------------ rows
@@ -105,10 +105,10 @@ namespace NoHesi.Progression
                     Name = stock.displayName,
                     Class = stock.manufacturerStyle,
                     Description = stock.description,
-                    Price = stock.price,
+                    Price = PriceOf(stock),
                     Owned = d.OwnsBike(id),
                     Selected = d.selectedBikeId == id,
-                    Affordable = economy.CanAfford(d, stock.price),
+                    Affordable = economy.CanAfford(d, PriceOf(stock)),
                     Spec = UpgradeCatalog.Apply(stock, state),
                     UpgradeLevelsTotal = state == null ? 0 : state.engine + state.ecu + state.suspension + state.brakes + state.tires + state.handling,
                 };
@@ -118,13 +118,13 @@ namespace NoHesi.Progression
             Upgrades.Clear();
             string bike = InspectedBikeId;
             var up = d.GetUpgrades(bike);
-            long bikePrice = BikeCatalog.PriceOf(bike);
+            long bikePrice = PriceOf(CurrentBikeProvider.GetStockSpec(bike));
             for (int c = 0; c < UpgradeCatalog.CategoryCount; c++)
             {
                 var cat = (UpgradeCategory)c;
                 int level = up.GetLevel(cat);
                 bool maxed = level >= UpgradeCatalog.MaxLevel;
-                long price = maxed ? 0 : UpgradeCatalog.Price(bikePrice, cat, level + 1);
+                long price = economy.NextUpgradePrice(d, bike, cat, bikePrice);
                 Upgrades.Add(new UpgradeRow
                 {
                     Category = cat,
@@ -186,12 +186,22 @@ namespace NoHesi.Progression
 
         // ------------------------------------------------------------------ actions
 
-        public PurchaseResult BuyBike(string bikeId) => Complete(economy.BuyBike(Data, bikeId), "Bought " + NameOf(bikeId), bikeId);
+        /// <summary>The price a bike is shown and sold at: the asset catalog's when one is in use, else the Core catalog's.</summary>
+        static long PriceOf(BikeSpec stock) => Math.Max(0L, stock.price);
+
+        /// <summary>Buys and selects a bike; the upgrade rows follow it.</summary>
+        public PurchaseResult BuyBike(string bikeId)
+        {
+            if (!BikeCatalog.Contains(bikeId)) return Complete(PurchaseResult.InvalidId, "", bikeId);
+            var r = economy.BuyBike(Data, bikeId, PriceOf(CurrentBikeProvider.GetStockSpec(bikeId)));
+            if (r == PurchaseResult.Success) inspectedBikeId = Data.selectedBikeId;
+            return Complete(r, "Bought " + NameOf(bikeId), bikeId);
+        }
 
         public PurchaseResult SelectBike(string bikeId)
         {
             var r = economy.SelectBike(Data, bikeId);
-            if (r == PurchaseResult.Success) inspectedBikeId = bikeId;
+            if (r == PurchaseResult.Success) inspectedBikeId = Data.selectedBikeId;
             return Complete(r, "Selected " + NameOf(bikeId), bikeId);
         }
 
@@ -200,7 +210,9 @@ namespace NoHesi.Progression
 
         public PurchaseResult BuyUpgrade(string bikeId, UpgradeCategory category)
         {
-            var r = economy.BuyUpgrade(Data, bikeId, category);
+            if (!BikeCatalog.Contains(bikeId)) return Complete(PurchaseResult.InvalidId, "", bikeId);
+            bikeId = BikeCatalog.CanonicalId(bikeId);
+            var r = economy.BuyUpgrade(Data, bikeId, category, PriceOf(CurrentBikeProvider.GetStockSpec(bikeId)));
             string what = UpgradeCatalog.Name(category);
             if (r == PurchaseResult.Success) what = UpgradeCatalog.TierName(category, Data.GetUpgrades(bikeId).GetLevel(category));
             return Complete(r, "Fitted " + what, what);
@@ -224,6 +236,7 @@ namespace NoHesi.Progression
             if (r == PurchaseResult.Success)
             {
                 save.Save();
+                if (save is SaveSystem file && file.LastError.Length > 0) message += " (could not be saved to disk)";
                 Refresh();
                 Changed?.Invoke();
             }
@@ -233,8 +246,7 @@ namespace NoHesi.Progression
 
         static string NameOf(string bikeId)
         {
-            var s = BikeCatalog.Get(bikeId);
-            return s != null ? s.displayName : bikeId;
+            return BikeCatalog.Contains(bikeId) ? CurrentBikeProvider.GetStockSpec(bikeId).displayName : bikeId;
         }
 
         /// <summary>Player-facing text for a result.</summary>

@@ -2,6 +2,7 @@ using System.Collections;
 using System.IO;
 using NoHesi;
 using NoHesi.Core;
+using NoHesi.Police;
 using NoHesi.Progression;
 using NUnit.Framework;
 using UnityEngine;
@@ -11,8 +12,9 @@ namespace NoHesi.Tests.PlayMode.Progression
 {
     /// <summary>
     /// Design scenario 16 for the Progression area (save/load): a SaveSystem pointed at a temp file
-    /// saves, is destroyed, a fresh one loads the file and the documents compare equal; corrupt files
-    /// are backed up and replaced; a RunEnded event credits the run and writes the file.
+    /// saves, is destroyed, a fresh one loads the file and the documents compare equal; a damaged file is replaced by the
+    /// backup or a new game and announced; a failed write is announced; a RunEnded event, or quitting during a run,
+    /// credits the run and writes the file. The file handling itself is tested in EditMode (SaveFileStoreTests).
     /// Everything is built in code and removed in teardown.
     /// </summary>
     public class SaveSystemPlayModeTests
@@ -32,6 +34,7 @@ namespace NoHesi.Tests.PlayMode.Progression
         {
             if (current != null) Object.DestroyImmediate(current);
             current = null;
+            CatalogAsset.Active = null;
             GameServices.Unregister<ISaveService>();
             RunEvents.ClearAll();
             DeleteFiles();
@@ -39,14 +42,14 @@ namespace NoHesi.Tests.PlayMode.Progression
 
         void DeleteFiles()
         {
-            foreach (var p in new[] { path, path + ".bak", path + ".tmp" })
+            foreach (var p in new[] { path, path + ".bak", path + ".tmp", path + ".corrupt" })
             {
                 try { if (File.Exists(p)) File.Delete(p); } catch (IOException) { }
             }
         }
 
         /// <summary>Creates a SaveSystem on an inactive object so the path is set before Awake runs.</summary>
-        SaveSystem Create(bool loadOnAwake)
+        SaveSystem Create(bool loadOnAwake, System.Action<SaveSystem> configure = null)
         {
             var go = new GameObject("SaveSystem (test)");
             go.SetActive(false);
@@ -54,7 +57,8 @@ namespace NoHesi.Tests.PlayMode.Progression
             s.SavePath = path;
             s.loadOnAwake = loadOnAwake;
             s.persistAcrossScenes = false;
-            s.notifyOnRecovery = false;
+            s.fileAttempts = 1;
+            configure?.Invoke(s);
             go.SetActive(true);
             current = go;
             return s;
@@ -127,19 +131,112 @@ namespace NoHesi.Tests.PlayMode.Progression
         }
 
         [UnityTest]
-        public IEnumerator CorruptFile_IsBackedUpAndReplacedByAFreshSave()
+        public IEnumerator CorruptFile_WithoutABackup_StartsANewGame_KeepsTheFile_AndTellsThePlayerOnce()
         {
-            File.WriteAllText(path, "{\"version\": 1, \"money\": 999999, \"ownedBikeIds\": [\"hyperion1400r\"");   // truncated
+            string damaged = "{\"version\": 1, \"money\": 999999, \"ownedBikeIds\": [\"hyperion1400r\"";   // truncated
+            File.WriteAllText(path, damaged);
             var s = Create(true);
             yield return null;
+            Assert.AreEqual(SaveLoadOutcome.ResetAfterCorruption, s.LastLoadOutcome);
             Assert.IsTrue(s.LastLoadRecoveredFromCorruption);
             Assert.AreEqual(0, s.Data.money);
             Assert.AreEqual(BikeCatalog.StarterBikeId, s.Data.selectedBikeId);
-            Assert.IsTrue(File.Exists(path + ".bak"), "corrupt file kept as .bak");
-            Assert.IsFalse(File.Exists(path), "corrupt file moved away");
+            Assert.AreEqual(damaged, File.ReadAllText(s.CorruptPath), "the damaged file is kept");
+            Assert.IsFalse(File.Exists(path), "and moved out of the way");
+            Assert.IsTrue(s.RecoveryNoticePending);
+            Assert.IsTrue(s.ConsumeRecoveryNotice(out string message));
+            Assert.AreEqual(s.recoveryMessage, message);
+            Assert.IsFalse(s.ConsumeRecoveryNotice(out _), "only once");
             s.Save();
             Assert.IsTrue(File.Exists(path));
             Assert.IsNotNull(SaveSerializer.Deserialize(File.ReadAllText(path)));
+        }
+
+        [UnityTest]
+        public IEnumerator CorruptFile_WithABackup_RestoresThePreviousSave()
+        {
+            var a = Create(true);
+            yield return null;
+            a.Data.money = 1000; a.Save();
+            a.Data.money = 2000; a.Save();
+            yield return DestroyCurrent();
+            File.WriteAllText(path, "");                      // a power cut left an empty file
+            var b = Create(true);
+            yield return null;
+            Assert.AreEqual(SaveLoadOutcome.RecoveredFromBackup, b.LastLoadOutcome);
+            Assert.AreEqual(1000, b.Data.money, "one save earlier, not a new game");
+            Assert.IsTrue(b.ConsumeRecoveryNotice(out string message));
+            Assert.AreEqual(b.backupMessage, message);
+        }
+
+        [UnityTest]
+        public IEnumerator FailedWrite_IsAnnounced_AndSavedIsNotRaised()
+        {
+            var s = Create(true);
+            yield return null;
+            int saved = 0, failed = 0; string toast = "";
+            s.Saved += _ => saved++;
+            s.SaveFailed += _ => failed++;
+            RunEvents.Notification += m => toast = m;
+            Directory.CreateDirectory(s.TempPath);            // the temp file cannot be created
+            try
+            {
+                s.Save(); s.Save();
+                Assert.AreEqual(0, saved); Assert.AreEqual(2, failed);
+                Assert.IsNotEmpty(s.LastError);
+                Assert.AreEqual(s.saveFailedMessage, toast);
+                toast = "";
+                s.Save();
+                Assert.AreEqual("", toast, "announced once, not on every attempt");
+            }
+            finally { Directory.Delete(s.TempPath); }
+            s.Save();
+            Assert.AreEqual(1, saved); Assert.AreEqual("", s.LastError);
+        }
+
+        [UnityTest]
+        public IEnumerator QuittingDuringARun_CreditsAndSavesIt()
+        {
+            var s = Create(true);
+            yield return null;
+            var go = new GameObject("RunDirector (test)");
+            try
+            {
+                var run = go.AddComponent<RunDirector>();
+                run.autoStart = false; run.handlePause = false; run.handleRestart = false;
+                run.StartRun();
+                for (int i = 0; i < 5; i++) yield return new WaitForFixedUpdate();
+                Assert.IsTrue(run.IsRunning);
+                Assert.Greater(run.ElapsedS, 0f);
+                RunEvents.RaiseWheelieEnded(new WheelieResult { DistanceM = 100f, DurationS = 4f, MaxAngleDeg = 40f, LandingQuality = 1f, Reward = 321 });
+                current.SendMessage("OnApplicationQuit");
+                Assert.IsTrue(run.IsEnded);
+                Assert.AreEqual(1, s.Data.stats.runs);
+                Assert.AreEqual("quit", s.Data.lastRun.cause);
+                Assert.AreEqual(run.Summary.moneyTotal, s.Data.money);
+                Assert.GreaterOrEqual(s.Data.money, 321 / 2, "the wheelie was paid (halved in chill mode)");
+                Assert.AreEqual(s.Data.money, SaveSerializer.Deserialize(File.ReadAllText(path)).money, "and written");
+                current.SendMessage("OnApplicationQuit");
+                Assert.AreEqual(1, s.Data.stats.runs, "a finished run is not credited twice");
+            }
+            finally { Object.DestroyImmediate(go); }
+        }
+
+        [UnityTest]
+        public IEnumerator EconomyTuning_PricesTheTrafficEvents_AndIsWithdrawnWithTheSaveSystem()
+        {
+            var nearMiss = new NearMissInfo { GapM = 0.6f, ClosingSpeedMs = 5f };
+            var s = Create(true, x => x.economyTuning.nearMissBase = 60f);
+            yield return null;
+            Assert.AreSame(s.Economy, Economy.Default);
+            NoHesi.Traffic.TrafficRewards.ResetCombo();
+            var priced = nearMiss;
+            Assert.AreEqual(60, NoHesi.Traffic.TrafficRewards.NearMissReward(ref priced, 0f, false));
+            s.economyTuning.nearMissBase = 80f;
+            s.ApplyEconomyTuning();
+            Assert.AreEqual(80, Economy.Default.Reward(nearMiss));
+            yield return DestroyCurrent();
+            Assert.AreEqual(25, Economy.Default.Reward(nearMiss), "the design defaults are back");
         }
 
         [UnityTest]
@@ -185,12 +282,39 @@ namespace NoHesi.Tests.PlayMode.Progression
             Assert.IsTrue(row.Affordable); Assert.IsFalse(row.Owned);
             Assert.AreEqual(PurchaseResult.Success, shop.BuyBike("kestrel650"));
             Assert.AreEqual(500, shop.Money);
-            Assert.AreEqual("kestrel650", shop.InspectedBikeId);
+            Assert.AreEqual("kestrel650", shop.InspectedBikeId, "the upgrade tab follows the new bike");
             Assert.AreEqual(PurchaseResult.InsufficientFunds, shop.BuyUpgrade(UpgradeCategory.Engine));
             Assert.IsTrue(File.Exists(path), "a successful purchase saved");
             var onDisk = SaveSerializer.Deserialize(File.ReadAllText(path));
             Assert.IsTrue(onDisk.OwnsBike("kestrel650"));
             Assert.AreEqual("kestrel650", CurrentBikeProvider.GetSelectedSpec().id);
+            s.Data.money = 760;
+            Assert.AreEqual(PurchaseResult.Success, shop.BuyUpgrade(UpgradeCategory.Engine));
+            Assert.AreEqual(1, s.Data.GetUpgrades("kestrel650").engine);
+            Assert.AreEqual(0, s.Data.GetUpgrades(BikeCatalog.StarterBikeId).engine, "nothing went to the old bike");
+            Assert.AreEqual(PurchaseResult.InvalidId, shop.BuyBike("nope"));
+            Assert.AreEqual(PurchaseResult.InvalidId, shop.BuyUpgrade("nope", UpgradeCategory.Engine));
+        }
+
+        [UnityTest]
+        public IEnumerator ShopService_WithACatalogAsset_ChargesThePriceItShows()
+        {
+            var s = Create(true);
+            yield return null;
+            var asset = CatalogAsset.CreateFromCore();
+            asset.FindAsset("kestrel650").spec.price = 5000;
+            CatalogAsset.Active = asset;
+            s.Data.money = 6000;
+            var shop = new ShopService();
+            Assert.IsTrue(shop.TryGetBikeRow("kestrel650", out var row));
+            Assert.AreEqual(5000, row.Price); Assert.IsTrue(row.Affordable);
+            Assert.AreEqual(PurchaseResult.Success, shop.BuyBike("kestrel650"));
+            Assert.AreEqual(1000, shop.Money);
+            Assert.AreEqual(UpgradeCatalog.Price(5000, UpgradeCategory.Tires, 1), shop.GetUpgradeRow(UpgradeCategory.Tires).NextPrice);
+            Assert.AreEqual(PurchaseResult.Success, shop.BuyUpgrade(UpgradeCategory.Tires));
+            Assert.AreEqual(1000 - UpgradeCatalog.Price(5000, UpgradeCategory.Tires, 1), shop.Money);
+            for (int i = 0; i < asset.bikes.Count; i++) Object.DestroyImmediate(asset.bikes[i]);
+            Object.DestroyImmediate(asset);
         }
     }
 }

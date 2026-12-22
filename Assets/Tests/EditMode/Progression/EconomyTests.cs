@@ -494,6 +494,8 @@ namespace NoHesi.Tests.Progression
             Assert.Less(Economy.GetVisorAperture(d), 1f);
             var spec = Economy.ResolveSelectedSpec(d);
             Assert.Less(spec.dragCdA, BikeCatalog.Get(d.selectedBikeId).dragCdA, "race gear lowers CdA");
+            float raceTop = SaveSerializerTestUtil.TopSpeedKmh(spec, out _), stockTop = SaveSerializerTestUtil.TopSpeedKmh(BikeCatalog.Get(d.selectedBikeId), out _);
+            Assert.AreEqual(raceTop / stockTop, spec.topSpeedKmh / BikeCatalog.Get(d.selectedBikeId).topSpeedKmh, 0.005f, "and the listed top speed rises as much as the bike really gains");
             d.ownedGearIds.Add("helmet.retro"); d.ownedGearIds.Add("boots.hitops"); d.ownedGearIds.Add("jacket.denim");
             E.EquipGear(d, "helmet.retro"); E.EquipGear(d, "boots.hitops"); E.EquipGear(d, "jacket.denim");
             Assert.Less(Economy.GetProtection(d), stock);
@@ -501,6 +503,76 @@ namespace NoHesi.Tests.Progression
             // Weighted exactly: helmet 0.4·0.45 + jacket 0.25·0.30 + pants 0.15·0.90 + gloves 0.1·0.70 + boots 0.1·0.20
             Assert.AreEqual(0.4f * 0.45f + 0.25f * 0.30f + 0.15f * 0.90f + 0.1f * 0.70f + 0.1f * 0.20f, Economy.GetProtection(d), 1e-5f);
             Assert.AreEqual(0f, Economy.GetProtection(null)); Assert.AreEqual(1f, Economy.GetDragMultiplier(null));
+        }
+
+        [Test]
+        public void Shop_AcceptsAnySpellingOfAnId_AndStoresTheCatalogs()
+        {
+            var d = Economy.NewGame();
+            d.money = 9500 + 760;
+            Assert.AreEqual(PurchaseResult.Success, E.BuyBike(d, "KESTREL650"));
+            Assert.IsTrue(d.OwnsBike("kestrel650"));
+            Assert.AreEqual("kestrel650", d.selectedBikeId);
+            Assert.AreEqual(PurchaseResult.AlreadyOwned, E.BuyBike(d, "kestrel650"), "not sold twice");
+            Assert.AreEqual(PurchaseResult.Success, E.BuyUpgrade(d, "Kestrel650", UpgradeCategory.Engine));
+            Assert.AreEqual(1, d.GetUpgrades("kestrel650").engine);
+            Assert.AreEqual(1430, E.NextUpgradePrice(d, "KESTREL650", UpgradeCategory.Engine));
+            Assert.AreEqual(PurchaseResult.Success, E.SelectBike(d, "VESPO400"));
+            Assert.AreEqual("vespo400", d.selectedBikeId);
+            Assert.AreEqual(1, d.upgrades.Count, "one row per bike, whatever the spelling");
+        }
+
+        [Test]
+        public void Shop_ChargesThePriceItIsGiven()
+        {
+            // The shop shows an asset catalog's price; it must also be the one that is paid.
+            var d = Economy.NewGame();
+            d.money = 6000;
+            Assert.AreEqual(PurchaseResult.InsufficientFunds, E.BuyBike(d, "kestrel650"));
+            Assert.AreEqual(PurchaseResult.InsufficientFunds, E.BuyBike(d, "kestrel650", 6001));
+            Assert.AreEqual(PurchaseResult.Success, E.BuyBike(d, "kestrel650", 5000));
+            Assert.AreEqual(1000, d.money);
+            Assert.AreEqual(UpgradeCatalog.Price(10000, UpgradeCategory.Brakes, 1), E.NextUpgradePrice(d, "kestrel650", UpgradeCategory.Brakes, 10000));
+            Assert.AreEqual(PurchaseResult.Success, E.BuyUpgrade(d, "kestrel650", UpgradeCategory.Brakes, 10000));
+            Assert.AreEqual(200, d.money, "8 % of 10 000");
+            Assert.AreEqual(PurchaseResult.InsufficientFunds, E.BuyBike(d, "strada900", -5), "a negative price buys nothing");
+            Assert.AreEqual(200, d.money);
+        }
+
+        [Test]
+        public void ApplyRunToSave_IgnoresDamagedNumbers()
+        {
+            var save = Economy.NewGame();
+            save.stats.totalDistanceM = 1000f;
+            E.ApplyRunToSave(save, new RunSummary { distanceM = float.NaN, topSpeedMs = float.PositiveInfinity, longestWheelieM = float.NaN, moneyTotal = -5 });
+            Assert.AreEqual(1000f, save.stats.totalDistanceM, 0f);
+            Assert.AreEqual(0f, save.stats.topSpeedMs, 0f);
+            Assert.AreEqual(0, save.money);
+            Assert.AreEqual(1, save.stats.runs);
+        }
+
+        [Test]
+        public void Default_CanBeReplaced_AndEveryComboChainFollowsIt()
+        {
+            var early = new ComboTracker();        // e.g. the traffic detectors' chain, created long before the save system
+            var original = Economy.Default;
+            try
+            {
+                Economy.Default = new Economy(new EconomySettings { NearMissBase = 50f, ComboWindowS = 5f, ComboStepGain = 0.5f, ComboMaxMultiplier = 1.8f });
+                Assert.AreEqual(50, Economy.Default.Reward(new NearMissInfo { GapM = 0.6f, ClosingSpeedMs = 5f }));
+                early.Register(0f);
+                Assert.AreEqual(1.5f, early.Register(4f), 1e-5f, "inside the longer window, with the larger step");
+                Assert.AreEqual(1.8f, early.Register(8f), 1e-5f, "capped");
+                Assert.AreEqual(5f, early.Remaining(8f), 1e-5f);
+                early.WindowS = 1f;
+                Assert.AreEqual(1f, early.Register(10f), 1e-5f, "a value set on the tracker itself wins");
+            }
+            finally { Economy.Default = original; }
+            Assert.AreSame(original, Economy.Default);
+            Economy.Default = null;
+            Assert.IsNotNull(Economy.Default);
+            Assert.AreEqual(25f, Economy.Default.Settings.NearMissBase, "null = the design defaults");
+            Economy.Default = original;
         }
 
         [Test]
