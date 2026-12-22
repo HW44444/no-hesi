@@ -286,7 +286,7 @@ Reported gaps that the code still has (the per-area "Limitations" lists above st
 - Police / Traffic / Environment: `DifficultyApplier` pushes nothing into other areas. The ramp reaches traffic, road and weather only through `IRunClock.Difficulty01`, and civilian traffic does not yield to pursuit cars.
 - Physics / UI: Expert steering (`lean.expertInvertSteer`) and the rumble intensity have no `GameSettingsData` field or settings row, and no input backend sends `RumbleDriver`'s motor values to a pad.
 - UI / Progression: Minimal HUD is an Inspector / runtime toggle, not a saved setting. The Ultra preset shares the High quality level.
-- UI: minimap lane drops are orange markers at the taper start, not drawn tapers.
+- UI: minimap lane drops are orange markers at the taper start, not drawn tapers; reward popups fly in from a fixed offset, not from the event's screen position.
 - Progression / Scenes: no `CatalogAsset`, bike assets or `InputBindings` asset is committed; **No Hesi > Generate Catalog Assets** creates them and the runtime uses the identical in-code data until then.
 - Tools: `compile.sh Crash` on its own fails because the area references `MotorcycleController` and `WheelieSystem`; build it with `compile.sh Physics Wheelie Crash` or the full build.
 - All areas: nothing has run inside Unity. PlayMode tests, scene YAML, URP assets and Editor menu items are compile-checked or hand-written only.
