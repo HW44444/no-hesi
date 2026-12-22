@@ -13,15 +13,14 @@ namespace NoHesi.Core.Traffic
         public float DensityAtMin = 6f, DensityAtMax = 16f;
         /// <summary>Cruise speed σ as a fraction of the archetype mean at difficulty 0 and 1 (linear).</summary>
         public float SpeedVariationAtMin = 0.06f, SpeedVariationAtMax = 0.18f;
-        /// <summary>Driver mistakes per vehicle per minute at difficulty 0 and 1 (ease-in).</summary>
-        public float MistakeRateAtMin = 0.05f, MistakeRateAtMax = 0.5f;
-        /// <summary>Headway scale (aggressiveness) at difficulty 0 and 1 (linear).</summary>
-        public float HeadwayScaleAtMin = 1f, HeadwayScaleAtMax = 0.6f;
-        /// <summary>Spawn window ahead of the player: vehicles appear between these distances.</summary>
-        public float SpawnAheadMinM = 90f, SpawnAheadMaxM = 420f;
-        /// <summary>Spawn window behind the player (faster vehicles approaching from behind).</summary>
-        public float SpawnBehindMinM = 50f, SpawnBehindMaxM = 140f;
-        /// <summary>Share of spawns placed behind the player.</summary>
+        /// <summary>
+        /// The first fill (run start, teleport) populates the road ahead from SpawnAheadMinM. After that nothing ever
+        /// appears closer than SpawnAheadMaxM: replacements enter between it and SpawnEdgeMarginM before the despawn limit.
+        /// </summary>
+        public float SpawnAheadMinM = 90f, SpawnAheadMaxM = 420f, SpawnEdgeMarginM = 20f;
+        /// <summary>Spawn window behind the player (faster vehicles catching up).</summary>
+        public float SpawnBehindMinM = 140f, SpawnBehindMaxM = 230f;
+        /// <summary>Share of the spawn attempts placed behind the player while both sides are below their targets.</summary>
         public float SpawnBehindShare = 0.2f;
         /// <summary>Vehicles further behind / ahead than this are returned to the pool.</summary>
         public float DespawnBehindM = 250f, DespawnAheadM = 600f;
@@ -29,6 +28,10 @@ namespace NoHesi.Core.Traffic
         public float MinSpawnHeadwayS = 1.0f;
         /// <summary>Absolute minimum bumper-to-bumper gap for a spawn.</summary>
         public float MinSpawnGapM = 10f;
+        /// <summary>A new vehicle that has no room to brake to its leader's speed starts at most this much faster than the leader.</summary>
+        public float SpawnSpeedMarginMs = 2f;
+        /// <summary>…but not below this fraction of its cruise speed: then the place is no good.</summary>
+        public float MinSpawnSpeedFraction = 0.6f;
         /// <summary>No spawns within this distance of the player (either direction).</summary>
         public float PlayerExclusionM = 45f;
         /// <summary>Fraction of the target population spawned in the oncoming carriageway.</summary>
@@ -42,6 +45,9 @@ namespace NoHesi.Core.Traffic
     /// <summary>Pure functions over <see cref="SpawnPolicySettings"/>.</summary>
     public sealed class SpawnPolicy
     {
+        /// <summary>Braking assumed for a road user behind a spawn that does not state its own (m/s²).</summary>
+        const float DefaultBrakeMs2 = 2f;
+
         readonly SpawnPolicySettings s;
 
         public SpawnPolicy(SpawnPolicySettings settings) { s = settings ?? new SpawnPolicySettings(); }
@@ -52,27 +58,34 @@ namespace NoHesi.Core.Traffic
 
         public float SpeedVariation(float difficulty01) => MathUtil.Lerp(s.SpeedVariationAtMin, s.SpeedVariationAtMax, MathUtil.Clamp01(difficulty01));
 
-        /// <summary>Ease-in (quadratic) ramp of the mistake rate, per vehicle per minute.</summary>
-        public float MistakeRatePerMinute(float difficulty01)
-        {
-            float d = MathUtil.Clamp01(difficulty01);
-            return MathUtil.Lerp(s.MistakeRateAtMin, s.MistakeRateAtMax, d * d);
-        }
+        /// <summary>Furthest distance ahead at which a vehicle may appear.</summary>
+        public float SpawnEdgeM => MathUtil.Max(s.SpawnAheadMaxM, s.DespawnAheadM - s.SpawnEdgeMarginM);
 
-        public float HeadwayScale(float difficulty01) => MathUtil.Lerp(s.HeadwayScaleAtMin, s.HeadwayScaleAtMax, MathUtil.Clamp01(difficulty01));
+        /// <summary>
+        /// Length of road ahead that the vehicles ahead of the player amount to at the target density. The road is full up
+        /// to SpawnAheadMaxM and thins out linearly over the band in which replacements enter, which counts for half.
+        /// </summary>
+        public float AheadWindowM => 0.5f * (s.SpawnAheadMaxM + SpawnEdgeM);
 
-        /// <summary>Length of the populated window (spawn-behind to spawn-ahead) in metres.</summary>
-        public float WindowLengthM => s.SpawnAheadMaxM + s.SpawnBehindMaxM;
+        /// <summary>Vehicles wanted ahead of the player on a road with this many lanes on average (over the ahead window).</summary>
+        public int TargetAhead(float difficulty01, float meanLanes) => Count(difficulty01, meanLanes, AheadWindowM);
 
-        /// <summary>Vehicles wanted in the player's direction for the window at this difficulty and lane count.</summary>
-        public int TargetCount(float difficulty01, int laneCount)
-        {
-            float perKm = DensityPerKmPerLane(difficulty01) * MathUtil.Clamp(laneCount, 1, 4);
-            return (int)MathUtil.Round(perKm * WindowLengthM * 0.001f);
-        }
+        /// <summary>
+        /// Whether a vehicle ahead counts toward <see cref="TargetAhead"/>. One in the entry band that is faster than the
+        /// player leaves again without ever coming into view, so it must not take the place of one that will.
+        /// </summary>
+        public bool CountsAhead(float offsetFromPlayerM, float speedMs, float playerSpeedMs)
+            => offsetFromPlayerM >= 0f && (offsetFromPlayerM <= s.SpawnAheadMaxM || speedMs < playerSpeedMs);
 
-        /// <summary>Oncoming vehicles wanted (share of the same-direction target).</summary>
-        public int OncomingTargetCount(float difficulty01, int laneCount) => (int)MathUtil.Round(TargetCount(difficulty01, laneCount) * s.OncomingShare);
+        /// <summary>Vehicles wanted behind the player. Overtaken vehicles usually fill it; spawns only make up for them when the player is slow.</summary>
+        public int TargetBehind(float difficulty01, float meanLanes) => Count(difficulty01, meanLanes, s.SpawnBehindMaxM);
+
+        /// <summary>Oncoming vehicles wanted (share of the vehicles wanted around the player).</summary>
+        public int OncomingTargetCount(float difficulty01, float meanLanes)
+            => (int)MathUtil.Round((TargetAhead(difficulty01, meanLanes) + TargetBehind(difficulty01, meanLanes)) * s.OncomingShare);
+
+        int Count(float difficulty01, float meanLanes, float windowM)
+            => (int)MathUtil.Round(DensityPerKmPerLane(difficulty01) * MathUtil.Clamp(meanLanes, 1f, 4f) * windowM * 0.001f);
 
         /// <summary>Per-vehicle cruise speed: archetype mean × (1 + σ·N(0,1)) clamped to the archetype range.</summary>
         public float SampleCruiseSpeed(VehicleArchetype a, float difficulty01, ref TrafficRng rng)
@@ -83,14 +96,41 @@ namespace NoHesi.Core.Traffic
             return MathUtil.Clamp(v, a.CruiseSpeedMinMs * 0.9f, a.CruiseSpeedMaxMs * 1.1f);
         }
 
-        /// <summary>Bumper-to-bumper gap a spawn needs to both neighbours at a given speed.</summary>
-        public float RequiredSpawnGap(float speedMs) => MathUtil.Max(s.MinSpawnGapM, s.MinSpawnHeadwayS * speedMs);
-
-        /// <summary>Picks a spawn distance relative to the player: ahead most of the time, behind sometimes.</summary>
-        public float SampleSpawnOffset(ref TrafficRng rng, bool allowBehind)
+        /// <summary>
+        /// Bumper-to-bumper gap a vehicle needs to a vehicle in front of it that has just appeared: a time headway plus the
+        /// distance it takes to lose the speed difference at its comfortable deceleration.
+        /// </summary>
+        public float RequiredSpawnGap(float rearSpeedMs, float frontSpeedMs, float rearBrakeMs2)
         {
-            if (allowBehind && rng.NextFloat() < s.SpawnBehindShare) return -rng.Range(s.SpawnBehindMinM, s.SpawnBehindMaxM);
-            return rng.Range(s.SpawnAheadMinM, s.SpawnAheadMaxM);
+            float closing = MathUtil.Max(0f, rearSpeedMs - frontSpeedMs);
+            float braking = closing * closing / (2f * (rearBrakeMs2 > 0.1f ? rearBrakeMs2 : DefaultBrakeMs2));
+            return MathUtil.Max(s.MinSpawnGapM, s.MinSpawnHeadwayS * rearSpeedMs + braking);
+        }
+
+        /// <summary>
+        /// Whether a vehicle fits between its neighbours, and how fast it starts: at its cruise speed when there is room to
+        /// brake for the leader, else at about the leader's speed. Nobody behind may need more than comfortable braking for it.
+        /// </summary>
+        public bool TryFitSpeed(in LaneGaps gaps, VehicleArchetype a, float cruiseMs, out float speedMs)
+        {
+            speedMs = cruiseMs;
+            if (!gaps.Exists) return false;
+            if (gaps.GapAhead < RequiredSpawnGap(speedMs, gaps.AheadSpeed, a.ComfortBrakeMs2))
+            {
+                speedMs = MathUtil.Min(cruiseMs, gaps.AheadSpeed + s.SpawnSpeedMarginMs);
+                if (speedMs < cruiseMs * s.MinSpawnSpeedFraction || gaps.GapAhead < RequiredSpawnGap(speedMs, gaps.AheadSpeed, a.ComfortBrakeMs2)) return false;
+            }
+            return float.IsInfinity(gaps.GapBehind) || gaps.GapBehind >= RequiredSpawnGap(gaps.BehindSpeed, speedMs, gaps.BehindBrakeMs2);
+        }
+
+        /// <summary>
+        /// Spawn distance relative to the player. Only the first fill may use the road in view; every later vehicle enters
+        /// at the far edge, or behind the player outside mirror range.
+        /// </summary>
+        public float SampleSpawnOffset(ref TrafficRng rng, bool behind, bool firstFill)
+        {
+            if (behind) return -rng.Range(firstFill ? MathUtil.Min(s.PlayerExclusionM, s.SpawnBehindMinM) : s.SpawnBehindMinM, s.SpawnBehindMaxM);
+            return rng.Range(firstFill ? s.SpawnAheadMinM : s.SpawnAheadMaxM, SpawnEdgeM);
         }
 
         /// <summary>True when a same-direction vehicle at this offset from the player should be released.</summary>

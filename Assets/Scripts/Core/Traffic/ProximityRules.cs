@@ -6,7 +6,7 @@ namespace NoHesi.Core.Traffic
     [Serializable]
     public sealed class ProximitySettings
     {
-        /// <summary>Half width of the player's bike used for the box tests.</summary>
+        /// <summary>Width of the player's bike used for the box tests.</summary>
         public float BikeWidthM = 0.7f;
         /// <summary>A pass counts as a near miss when the smallest lateral gap was below this.</summary>
         public float NearMissMaxGapM = 0.9f;
@@ -33,6 +33,8 @@ namespace NoHesi.Core.Traffic
         public float LaneSplitMinSpeedAdvantageMs = 8.33f;
         /// <summary>Seconds before the same pair can pay again.</summary>
         public float LaneSplitCooldownS = 5f;
+        /// <summary>The two vehicles must overlap lengthwise by at least this much to form a gap to split (design §9.5).</summary>
+        public float LaneSplitMinOverlapM = 1f;
         /// <summary>Design §9.5 money: 10 + 15 · (1 − clearance / 1.4), clearance = vehicle gap − bike width.</summary>
         public float LaneSplitBaseReward = 10f, LaneSplitTightBonus = 15f, LaneSplitMaxClearanceM = 1.4f, LaneSplitBikeWidthM = 0.8f;
     }
@@ -56,16 +58,29 @@ namespace NoHesi.Core.Traffic
             => MathUtil.Lerp(1f, s.NearMissProximityMax, MathUtil.InverseLerp(s.NearMissProximityOuterM, s.NearMissProximityInnerM, gapM));
 
         /// <summary>Design §9.6 formula (used when the Progression economy is absent and by the tests).</summary>
-        public static long NearMissReward(float gapM, float closingMs, ProximitySettings s)
+        public static long NearMissReward(float gapM, float closingMs, ProximitySettings s) => (long)Math.Round(NearMissScore(gapM, closingMs, s));
+
+        /// <summary>The reward before rounding: ranks the instants of one pass.</summary>
+        public static float NearMissScore(float gapM, float closingMs, ProximitySettings s)
         {
             float relKmh = Units.MsToKmh(MathUtil.Abs(closingMs));
             float speedTerm = 1f + MathUtil.Max(0f, relKmh - s.NearMissSpeedStartKmh) * s.NearMissSpeedPerKmh;
-            return (long)Math.Round(s.NearMissBaseReward * speedTerm * NearMissProximityFactor(gapM, s));
+            return s.NearMissBaseReward * speedTerm * NearMissProximityFactor(gapM, s);
         }
 
         public static bool IsLaneSplit(float gapLeftM, float gapRightM, float travelledM, float bikeSpeedMs, float slowerVehicleSpeedMs, ProximitySettings s)
             => gapLeftM < s.LaneSplitMaxGapM && gapRightM < s.LaneSplitMaxGapM && travelledM >= s.LaneSplitMinTravelM
                && bikeSpeedMs - slowerVehicleSpeedMs >= s.LaneSplitMinSpeedAdvantageMs;
+
+        /// <summary>Length over which two vehicles are beside each other: their front and rear positions along the road (negative = staggered).</summary>
+        public static float LongitudinalOverlap(float frontA, float rearA, float frontB, float rearB) => MathUtil.Min(frontA, frontB) - MathUtil.Max(rearA, rearB);
+
+        /// <summary>
+        /// Lateral gap between the bike and a vehicle's side when the bike leans: the smaller of the gap at the tyres and
+        /// the one at the handlebar / rider height. Both laterals are measured from the vehicle's centreline.
+        /// </summary>
+        public static float SideGap(float lateralAtTyresM, float lateralAtBarsM, float vehicleHalfWidthM, float bikeHalfWidthM)
+            => MathUtil.Min(MathUtil.Abs(lateralAtTyresM), MathUtil.Abs(lateralAtBarsM)) - vehicleHalfWidthM - bikeHalfWidthM;
 
         /// <summary>Clearance for scoring: gap between the two vehicles minus the bike width, clamped.</summary>
         public static float LaneSplitClearance(float vehicleGapM, ProximitySettings s)
@@ -81,8 +96,8 @@ namespace NoHesi.Core.Traffic
 
     /// <summary>
     /// Tracks encounters between the bike and vehicles (one slot per vehicle id, fixed capacity, no
-    /// allocation). An encounter opens while the bike is alongside a vehicle, records the smallest
-    /// lateral gap, the highest closing speed and any contact, and is credited once when it ends.
+    /// allocation). An encounter opens while the bike is alongside a vehicle, records its best instant (the
+    /// lateral gap and closing speed that occurred together and pay most) and any contact, and is credited once when it ends.
     /// </summary>
     public sealed class NearMissTracker
     {
@@ -90,7 +105,7 @@ namespace NoHesi.Core.Traffic
         {
             public int Id;
             public bool Active;
-            public float MinGap, MaxClosing, LastUpdate;
+            public float Gap, Closing, Score, LastUpdate;
             public bool Contact;
         }
 
@@ -133,26 +148,20 @@ namespace NoHesi.Core.Traffic
                 {
                     slot = FindFree(nowS);
                     if (slot < 0) return false;
-                    slots[slot] = new Slot { Id = vehicleId, Active = true, MinGap = lateralGapM, MaxClosing = MathUtil.Abs(closingSpeedMs), Contact = contact, LastUpdate = nowS };
-                    return false;
+                    slots[slot] = new Slot { Id = vehicleId, Active = true, Gap = float.PositiveInfinity };
                 }
                 ref var e = ref slots[slot];
-                if (lateralGapM < e.MinGap) e.MinGap = lateralGapM;
+                // Gap and speed count together: closing fast a lane away and touching mirrors at matched speed are not a near miss.
                 float c = MathUtil.Abs(closingSpeedMs);
-                if (c > e.MaxClosing) e.MaxClosing = c;
+                float score = ProximityRules.IsNearMiss(lateralGapM, c, false, s) ? ProximityRules.NearMissScore(lateralGapM, c, s) : 0f;
+                if (score > e.Score || (score == e.Score && lateralGapM < e.Gap)) { e.Score = score; e.Gap = lateralGapM; e.Closing = c; }
                 if (contact) e.Contact = true;
                 e.LastUpdate = nowS;
                 return false;
             }
             if (slot < 0) return false;
+            if (contact) slots[slot].Contact = true;
             return Close(slot, nowS, out info);
-        }
-
-        /// <summary>Marks a contact for an active encounter (collision callback), without changing gaps.</summary>
-        public void MarkContact(int vehicleId)
-        {
-            int slot = Find(vehicleId);
-            if (slot >= 0) slots[slot].Contact = true;
         }
 
         /// <summary>Drops encounters that stopped receiving updates (vehicle despawned); never credits them.</summary>
@@ -167,9 +176,9 @@ namespace NoHesi.Core.Traffic
             ref var e = ref slots[slot];
             e.Active = false;
             info = default;
-            if (!ProximityRules.IsNearMiss(e.MinGap, e.MaxClosing, e.Contact, s)) return false;
+            if (!ProximityRules.IsNearMiss(e.Gap, e.Closing, e.Contact, s)) return false;
             if (OnCooldown(e.Id, nowS)) return false;
-            info = new NearMissInfo { GapM = e.MinGap, ClosingSpeedMs = e.MaxClosing, Reward = ProximityRules.NearMissReward(e.MinGap, e.MaxClosing, s) };
+            info = new NearMissInfo { GapM = e.Gap, ClosingSpeedMs = e.Closing, Reward = ProximityRules.NearMissReward(e.Gap, e.Closing, s) };
             StartCooldown(e.Id, nowS);
             return true;
         }

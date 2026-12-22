@@ -32,7 +32,6 @@ namespace NoHesi.Tests.Traffic
                 Assert.That(a.MassKg, Is.InRange(150f, 20000f), a.Name);
                 Assert.Less(a.CruiseSpeedMinMs, a.CruiseSpeedMeanMs, a.Name);
                 Assert.Less(a.CruiseSpeedMeanMs, a.CruiseSpeedMaxMs, a.Name);
-                Assert.Greater(a.CruiseSpeedSpreadMs, 0f, a.Name);
                 Assert.Greater(a.MaxAccelMs2, 0f, a.Name);
                 Assert.Greater(a.ComfortBrakeMs2, 0f, a.Name);
                 Assert.Greater(a.EmergencyBrakeMs2, a.ComfortBrakeMs2, a.Name);
@@ -90,6 +89,8 @@ namespace NoHesi.Tests.Traffic
             float t1 = VehicleCatalog.SpawnWeight(VehicleArchetypeId.BoxTruck, 1f, 3);
             Assert.AreEqual(2f, t1 / t0, 1e-4f, "trucks ×2 at max difficulty");
             Assert.AreEqual(0f, VehicleCatalog.SpawnWeight(VehicleArchetypeId.SemiTruck, 0.5f, 1), "no semis on single-lane roads");
+            Assert.AreEqual(0f, VehicleCatalog.SpawnWeight(VehicleArchetypeId.SemiTruck, 0.5f, 2, isStreet: true), "design §9.1: city streets exclude semis");
+            Assert.Greater(VehicleCatalog.SpawnWeight(VehicleArchetypeId.BoxTruck, 0.5f, 2, isStreet: true), 0f, "box trucks deliver in town");
             float prev = 0f;
             for (float d = 0f; d <= 1f; d += 0.1f)
             {
@@ -111,6 +112,7 @@ namespace NoHesi.Tests.Traffic
                 Assert.AreEqual(expected, counts[i], expected * 0.2f + 25f, ((VehicleArchetypeId)i).ToString());
             }
             for (int i = 0; i < 5000; i++) Assert.AreNotEqual(VehicleArchetypeId.SemiTruck, VehicleCatalog.Pick(ref rng, 1f, 1).Id);
+            for (int i = 0; i < 5000; i++) Assert.AreNotEqual(VehicleArchetypeId.SemiTruck, VehicleCatalog.Pick(ref rng, 1f, 2, isStreet: true).Id);
         }
 
         [Test]

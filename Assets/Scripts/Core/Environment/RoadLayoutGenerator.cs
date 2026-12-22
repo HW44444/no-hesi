@@ -16,12 +16,18 @@ namespace NoHesi.Core
         public float LowLaneProbabilityAtMax = 0.55f;
         /// <summary>Speed used for the lean-angle curvature cap.</summary>
         public float DesignSpeedMs = 60f;
-        /// <summary>Lean angle the bike must never need at the design speed.</summary>
-        public float MaxLeanDeg = 50f;
+        /// <summary>
+        /// Lean angle the bike must never need at the design speed. Below what the warm tyres of every bike hold on a dry
+        /// road (TireModel.HoldableLeanDeg at the controller's 90 % utilisation: 45° for the entry bike), so the lean the
+        /// grip limiter allows is always enough for the tightest turn at the highest police minimum. Not true in the wet.
+        /// </summary>
+        public float MaxLeanDeg = 42f;
         /// <summary>Fraction of the safe curvature cap used at difficulty 0 (curves get tighter with difficulty).</summary>
         public float CurvatureFractionAtMin = 0.35f;
         public float CurvatureFractionAtMax = 1.0f;
         public float MaxCurveTurnDeg = 110f;
+        /// <summary>The road's net heading stays within ± this of its start (a turn that would pass it goes the other way), so it never circles back over itself. At least 60.</summary>
+        public float MaxNetHeadingDeg = 100f;
         public float StraightMinM = 200f, StraightMaxM = 500f;
         public float CurveMinM = 250f, CurveMaxM = 600f;
         public float SCurveMinM = 400f, SCurveMaxM = 700f;
@@ -94,6 +100,7 @@ namespace NoHesi.Core
         float dropDebt;
         int targetLanes;
         int leftInset;   // closed lanes between the median and the inner edge (grows with Left drops)
+        float netHeadingRad;     // heading of the road's end relative to its start
         float groundElevation;   // net height of the road above the start level after the last segment
         float streetDebt;        // accumulated demand for a street district (one is wanted at ≥ 1)
         int districtRemaining;   // street segments still to emit in the current district
@@ -123,6 +130,7 @@ namespace NoHesi.Core
             targetLanes = Settings.StartLanes;
             leftInset = 0;
             groundElevation = 0f;
+            netHeadingRad = 0f;
             streetDebt = MathUtil.Clamp01(Settings.StreetDebtAtStart);
             districtRemaining = 0;
             districtKind = RoadSegmentKind.CityStreet;
@@ -130,6 +138,20 @@ namespace NoHesi.Core
 
         /// <summary>Net ground elevation at the end of the plan (hills add, dips subtract).</summary>
         public float GroundElevationAtEnd => groundElevation;
+
+        /// <summary>Heading of the road at the end of the plan relative to its start, degrees (+ = right).</summary>
+        public float NetHeadingDeg => netHeadingRad * MathUtil.Rad2Deg;
+
+        /// <summary>Heading change of a segment in radians: single turns ease in and out, so the mean curvature is 0.75 of the peak; an S-curve cancels out.</summary>
+        public static float HeadingChangeRad(RoadSegmentPlan p) => p.IsSingleTurn ? p.Curvature * 0.75f * p.LengthM : 0f;
+
+        /// <summary>Turns the other way when the turn would take the net heading past MaxNetHeadingDeg.</summary>
+        float SteerWithinHeading(float curvature, float lengthM)
+        {
+            float limit = MathUtil.Max(60f, Settings.MaxNetHeadingDeg) * MathUtil.Deg2Rad;
+            float after = netHeadingRad + curvature * 0.75f * lengthM;
+            return MathUtil.Abs(after) > limit && after * curvature > 0f ? -curvature : curvature;
+        }
 
         /// <summary>Net elevation change of a hill, dip or ramp: length × tan(peak grade) × 0.5 (mean of the smooth bump).</summary>
         public static float ElevationChange(RoadSegmentPlan p)
@@ -186,6 +208,7 @@ namespace NoHesi.Core
             plans.Add(p);
             cumulativeLength += p.LengthM;
             groundElevation += ElevationChange(p);
+            netHeadingRad += HeadingChangeRad(p);
             if (p.Kind == RoadSegmentKind.LaneDrop)
             {
                 lastLaneDropEnd = cumulativeLength;
@@ -259,10 +282,15 @@ namespace NoHesi.Core
                 targetLanes = Chance(lowP) ? (Chance(0.35f) ? 1 : 2) : (Chance(0.5f) ? 3 : 4);
             }
 
+            bool gainAllowed = lanes < 4 && !prev.IsLaneChange;
             bool dropAllowed = lanes > 1 && !prev.IsLaneChange && (cumulativeLength - lastLaneDropEnd) >= s.MinLaneDropSpacingM;
             if (wantStreet)
             {
-                if (lanes <= streetLanes)
+                // A street has no median barrier to fence off a closed lane next to the median, so that lane is reopened
+                // first and the way down to the street's width closes lanes on the outside only.
+                if (leftInset > 0 && gainAllowed)
+                    return RoadSegmentPlan.LaneGain(Range(s.LaneGainMinM, s.LaneGainMaxM), lanes, LaneSide.Left, s.StraightSpeedHintMs * 0.9f);
+                if (lanes <= streetLanes && leftInset == 0)
                 {
                     streetDebt -= 1f;
                     int minSeg = Math.Max(1, s.StreetDistrictMinSegments), maxSeg = Math.Max(minSeg, s.StreetDistrictMaxSegments);
@@ -270,21 +298,19 @@ namespace NoHesi.Core
                     districtKind = RoadArchetype.FitsLanes(RoadSegmentKind.Boulevard, lanes) && Chance(s.BoulevardChance) ? RoadSegmentKind.Boulevard : RoadSegmentKind.CityStreet;
                     return GenerateRamp(lanes, false);
                 }
-                if (dropAllowed)
+                if (dropAllowed && lanes > streetLanes)
                 {
                     dropDebt -= 1f;   // the reduction that leads to the district counts against the ordinary drop budget
-                    var side = Chance(0.5f) ? LaneSide.Left : LaneSide.Right;
-                    return RoadSegmentPlan.LaneDrop(Range(s.LaneDropMinM, s.LaneDropMaxM), lanes, side, s.StraightSpeedHintMs * 0.85f);
+                    return RoadSegmentPlan.LaneDrop(Range(s.LaneDropMinM, s.LaneDropMaxM), lanes, LaneSide.Right, s.StraightSpeedHintMs * 0.85f);
                 }
             }
-            if (dropAllowed && Chance(MathUtil.Clamp01(dropDebt)))
+            if (!wantStreet && dropAllowed && Chance(MathUtil.Clamp01(dropDebt)))
             {
                 dropDebt -= 1f;   // may go negative: the next drop has to be earned again
                 var side = Chance(0.5f) ? LaneSide.Left : LaneSide.Right;
                 return RoadSegmentPlan.LaneDrop(Range(s.LaneDropMinM, s.LaneDropMaxM), lanes, side, s.StraightSpeedHintMs * 0.85f);
             }
 
-            bool gainAllowed = lanes < 4 && !prev.IsLaneChange;
             if (gainAllowed && lanes < targetLanes && Chance(lanes == 1 ? 0.6f : 0.35f))
             {
                 var side = leftInset > 0 && Chance(0.8f) ? LaneSide.Left : LaneSide.Right;
@@ -320,7 +346,7 @@ namespace NoHesi.Core
                     // Clothoid easing means the mean curvature is 0.75 of the peak; cap the total turn angle.
                     float maxLen = (s.MaxCurveTurnDeg * MathUtil.Deg2Rad) / MathUtil.Max(1e-5f, curvMag * 0.75f);
                     if (len > maxLen) len = maxLen;
-                    float signed = kind == RoadSegmentKind.CurveRight ? curvMag : -curvMag;
+                    float signed = SteerWithinHeading(kind == RoadSegmentKind.CurveRight ? curvMag : -curvMag, len);
                     return RoadSegmentPlan.Curve(len, signed, lanes, CurveSpeedHint(curvMag));
                 }
                 case RoadSegmentKind.SCurve:
@@ -381,7 +407,7 @@ namespace NoHesi.Core
                 {
                     float maxLen = (s.MaxStreetTurnDeg * MathUtil.Deg2Rad) / (mag * 0.75f);
                     if (len > maxLen) len = maxLen;
-                    curvature = Chance(0.5f) ? mag : -mag;
+                    curvature = SteerWithinHeading(Chance(0.5f) ? mag : -mag, len);
                 }
             }
             float hint = boulevard ? s.BoulevardSpeedHintMs : s.CityStreetSpeedHintMs;
@@ -398,7 +424,7 @@ namespace NoHesi.Core
             var s = Settings;
             float len = Range(s.RampMinM, s.RampMaxM);
             float cap = CurvatureCap(RoadSegmentKind.Ramp);
-            float curvature = (Chance(0.5f) ? 1f : -1f) * cap * Range(0.85f, 1f);
+            float curvature = SteerWithinHeading((Chance(0.5f) ? 1f : -1f) * cap * Range(0.85f, 1f), len);
             float grade = Range(s.RampGradeMinDeg, s.RampGradeMaxDeg);
             var ramp = RoadSegmentPlan.Ramp(len, curvature, exit ? grade : -grade, lanes, s.RampSpeedHintMs);
             if (!ElevationFits(ElevationChange(ramp)))

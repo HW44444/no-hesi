@@ -20,7 +20,8 @@ namespace NoHesi.Core.Traffic
 
     /// <summary>
     /// One traffic vehicle class. Pure data from design.md §9.1 converted to SI: metres, kg, m/s, m/s².
-    /// Cruise speed is drawn per vehicle from a normal distribution (mean, spread) clamped to [min, max].
+    /// Cruise speed is drawn per vehicle around the mean (SpawnPolicy.SampleCruiseSpeed: σ is a fraction of the mean that
+    /// grows with difficulty) and clamped near [min, max].
     /// </summary>
     [Serializable]
     public sealed class VehicleArchetype
@@ -31,8 +32,6 @@ namespace NoHesi.Core.Traffic
         public float LengthM, WidthM, HeightM;
         public float MassKg;
         public float CruiseSpeedMeanMs;
-        /// <summary>One standard deviation of the per-vehicle cruise speed at difficulty 0 (scaled up by SpawnPolicy).</summary>
-        public float CruiseSpeedSpreadMs;
         public float CruiseSpeedMinMs, CruiseSpeedMaxMs;
         public float MaxAccelMs2;
         public float ComfortBrakeMs2;
@@ -95,7 +94,7 @@ namespace NoHesi.Core.Traffic
             {
                 Id = id, Name = name, Class = cls, LengthM = l, WidthM = w, HeightM = h, MassKg = mass,
                 CruiseSpeedMinMs = minMs, CruiseSpeedMaxMs = maxMs,
-                CruiseSpeedMeanMs = 0.5f * (minMs + maxMs), CruiseSpeedSpreadMs = 0.25f * (maxMs - minMs),
+                CruiseSpeedMeanMs = 0.5f * (minMs + maxMs),
                 MaxAccelMs2 = accel, ComfortBrakeMs2 = brakeComf, EmergencyBrakeMs2 = brakeEmerg,
                 LaneChangeWillingness = willingness, LaneChangeDurationS = changeDuration, PreferredLane = pref,
                 MinLanesForVoluntaryChange = minLanes, FollowHeadwayS = headway, MistakeProbabilityScale = mistakeScale,
@@ -119,35 +118,36 @@ namespace NoHesi.Core.Traffic
 
         /// <summary>
         /// Effective spawn weight at a difficulty and road width: sports cars and motorcycles ×1→×3,
-        /// trucks ×1→×2 (design §11); semis never spawn on single-lane roads; trucks are rarer on narrow roads.
+        /// trucks ×1→×2 (design §11); semis never spawn on single-lane roads or on city streets and boulevards (design §9.1);
+        /// trucks are rarer on narrow roads.
         /// </summary>
-        public static float SpawnWeight(VehicleArchetypeId id, float difficulty01, int laneCount)
+        public static float SpawnWeight(VehicleArchetypeId id, float difficulty01, int laneCount, bool isStreet = false)
         {
             var a = all[(int)id];
             float d = MathUtil.Clamp01(difficulty01);
             float w = a.SpawnWeight;
             if (id == VehicleArchetypeId.SportsCar || id == VehicleArchetypeId.Motorcycle) w *= MathUtil.Lerp(1f, 3f, d);
             if (a.Class == VehicleClass.Truck) w *= MathUtil.Lerp(1f, 2f, d);
-            if (id == VehicleArchetypeId.SemiTruck && laneCount < 2) return 0f;
+            if (id == VehicleArchetypeId.SemiTruck && (laneCount < 2 || isStreet)) return 0f;
             if (a.Class == VehicleClass.Truck && laneCount < 2) w *= 0.3f;
             return w;
         }
 
-        public static float TotalSpawnWeight(float difficulty01, int laneCount)
+        public static float TotalSpawnWeight(float difficulty01, int laneCount, bool isStreet = false)
         {
             float sum = 0f;
-            for (int i = 0; i < all.Length; i++) sum += SpawnWeight((VehicleArchetypeId)i, difficulty01, laneCount);
+            for (int i = 0; i < all.Length; i++) sum += SpawnWeight((VehicleArchetypeId)i, difficulty01, laneCount, isStreet);
             return sum;
         }
 
         /// <summary>Weighted random archetype choice.</summary>
-        public static VehicleArchetype Pick(ref TrafficRng rng, float difficulty01, int laneCount)
+        public static VehicleArchetype Pick(ref TrafficRng rng, float difficulty01, int laneCount, bool isStreet = false)
         {
-            float total = TotalSpawnWeight(difficulty01, laneCount);
+            float total = TotalSpawnWeight(difficulty01, laneCount, isStreet);
             float r = rng.NextFloat() * total;
             for (int i = 0; i < all.Length; i++)
             {
-                float w = SpawnWeight((VehicleArchetypeId)i, difficulty01, laneCount);
+                float w = SpawnWeight((VehicleArchetypeId)i, difficulty01, laneCount, isStreet);
                 if (w <= 0f) continue;
                 r -= w;
                 if (r <= 0f) return all[i];

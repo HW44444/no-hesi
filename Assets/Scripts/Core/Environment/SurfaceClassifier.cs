@@ -2,8 +2,8 @@ namespace NoHesi.Core
 {
     /// <summary>
     /// Maps a position on the carriageway and the segment kind to a surface type and builds the
-    /// SurfaceState the tyre model consumes. Painted lines sit on every lane boundary (including the
-    /// two edges); bridge and overpass decks are concrete with a metal expansion grate across the
+    /// SurfaceState the tyre model consumes. The two edge lines of the carriageway are solid paint, the
+    /// boundaries between lanes are dashed in phase with the road mesh; bridge and overpass decks are concrete with a metal expansion grate across the
     /// deck at every joint; everything else is asphalt. Grip factors follow design §6.6
     /// (asphalt 1.0, painted line 0.85, concrete 0.95, metal grate 0.7, wet painted line 0.55).
     /// </summary>
@@ -11,6 +11,10 @@ namespace NoHesi.Core
     {
         /// <summary>Half width of a painted lane line, metres.</summary>
         public const float LineHalfWidth = 0.08f;
+        /// <summary>Length of a dash of the lines between lanes, metres (default of the road mesh).</summary>
+        public const float DashLengthM = 3f;
+        /// <summary>Gap between two dashes, metres (default of the road mesh).</summary>
+        public const float DashGapM = 9f;
         /// <summary>Extra grip lost on a wet painted line (fraction at full wetness): 0.85 · (1 − 0.35) = 0.55, design §6.6.</summary>
         public const float WetPaintPenalty = 0.35f;
         /// <summary>Spacing of the expansion joints along a bridge or overpass deck, metres.</summary>
@@ -26,7 +30,32 @@ namespace NoHesi.Core
             return MathUtil.Abs(phase - jointSpacingM * 0.5f) <= jointHalfWidth;
         }
 
-        /// <summary>True when lateral (signed offset from the centre of laneCount lanes) lies on a lane boundary line.</summary>
+        /// <summary>
+        /// True when a distance along the road lies on the painted part of a dashed line. Dashes start at every multiple
+        /// of (dash + gap) of the global distance, as the mesh builder paints them; no gap means a solid line.
+        /// </summary>
+        public static bool IsOnDash(float distanceAlong, float dashLengthM = DashLengthM, float dashGapM = DashGapM)
+        {
+            if (dashLengthM <= 0f) return false;
+            if (dashGapM <= 0f) return true;
+            float period = dashLengthM + dashGapM;
+            float phase = distanceAlong - period * MathUtil.Floor(distanceAlong / period);   // 0..period
+            return phase <= dashLengthM;
+        }
+
+        /// <summary>
+        /// Painted line under a point of the carriageway: the two edge lines are solid, the boundaries between lanes only
+        /// count where a dash is painted. NaN for distanceAlong treats every boundary as solid.
+        /// </summary>
+        public static bool IsOnPaintedLine(float lateralFromCenter, int laneCount, float laneWidth, float distanceAlong, float dashLengthM, float dashGapM, float lineHalfWidth = LineHalfWidth)
+        {
+            if (!IsOnPaintedLine(lateralFromCenter, laneCount, laneWidth, lineHalfWidth)) return false;
+            if (float.IsNaN(distanceAlong)) return true;
+            bool edgeLine = MathUtil.Abs(lateralFromCenter) >= laneCount * laneWidth * 0.5f - lineHalfWidth;
+            return edgeLine || IsOnDash(distanceAlong, dashLengthM, dashGapM);
+        }
+
+        /// <summary>True when lateral (signed offset from the centre of laneCount lanes) lies on a lane boundary, painted there or not.</summary>
         public static bool IsOnPaintedLine(float lateralFromCenter, int laneCount, float laneWidth, float lineHalfWidth = LineHalfWidth)
         {
             if (laneCount < 1 || laneWidth <= 0f) return false;
@@ -39,21 +68,23 @@ namespace NoHesi.Core
             return dist <= lineHalfWidth;
         }
 
-        /// <summary>Surface type at a lateral position on a segment of the given kind (no deck joints).</summary>
+        /// <summary>Surface type at a lateral position on a segment of the given kind (no deck joints, every lane boundary solid).</summary>
         public static SurfaceType Classify(RoadSegmentKind kind, float lateralFromCenter, int laneCount, float laneWidth, bool offCarriageway = false)
             => Classify(kind, lateralFromCenter, laneCount, laneWidth, offCarriageway, float.NaN);
 
         /// <summary>
         /// Surface type at a position on a segment of the given kind. On bridge and overpass decks the metal
         /// expansion grate at each joint (every DeckJointSpacingM along the road) spans the whole carriageway and
-        /// takes precedence over the painted lines; pass NaN for distanceAlong to ignore joints.
+        /// takes precedence over the painted lines; the lines between lanes are dashed (dashLengthM, dashGapM). Pass
+        /// NaN for distanceAlong to ignore joints and dashes.
         /// </summary>
-        public static SurfaceType Classify(RoadSegmentKind kind, float lateralFromCenter, int laneCount, float laneWidth, bool offCarriageway, float distanceAlong)
+        public static SurfaceType Classify(RoadSegmentKind kind, float lateralFromCenter, int laneCount, float laneWidth, bool offCarriageway, float distanceAlong,
+            float dashLengthM = DashLengthM, float dashGapM = DashGapM)
         {
             if (offCarriageway) return SurfaceType.Concrete;
             bool deck = kind == RoadSegmentKind.Bridge || kind == RoadSegmentKind.Overpass;
             if (deck && !float.IsNaN(distanceAlong) && IsOnDeckJoint(distanceAlong)) return SurfaceType.Metal;
-            if (IsOnPaintedLine(lateralFromCenter, laneCount, laneWidth)) return SurfaceType.PaintedLine;
+            if (IsOnPaintedLine(lateralFromCenter, laneCount, laneWidth, distanceAlong, dashLengthM, dashGapM)) return SurfaceType.PaintedLine;
             if (deck) return SurfaceType.Concrete;
             return SurfaceType.Asphalt;
         }

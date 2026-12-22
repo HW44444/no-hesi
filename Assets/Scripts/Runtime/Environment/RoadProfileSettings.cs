@@ -25,7 +25,7 @@ namespace NoHesi.Environment
         [Tooltip("Thickness of the barriers.")] public float barrierThickness = 0.35f;
         [Tooltip("Build a concrete barrier down the middle of the median on highway segments (design §9.2: highways are median-separated).")] public bool medianBarrier = true;
         [Tooltip("Height of the median barrier.")] public float medianBarrierHeight = 0.8f;
-        [Tooltip("Thickness of the median barrier (clamped to the median width).")] public float medianBarrierThickness = 0.5f;
+        [Tooltip("Thickness of the median barrier (clamped to the median width). Where lanes have been closed next to the median, each carriageway gets its own barrier of this thickness that follows the taper and fences the closed lane off.")] public float medianBarrierThickness = 0.5f;
 
         [Header("Streets (design §5.3: city street, coastal boulevard)")]
         [Tooltip("Width of the cross street at an intersection, measured along the main road.")] public float crossStreetWidthM = 11f;
@@ -45,6 +45,7 @@ namespace NoHesi.Environment
         [Tooltip("Thickness of the elevated deck slab.")] public float deckThickness = 1.5f;
         [Tooltip("Distance between support pillars.")] public float pillarSpacingM = 30f;
         [Tooltip("Longitudinal half depth of a pillar.")] public float pillarHalfDepth = 1.2f;
-        [Tooltip("Pillars are only built where the deck is at least this high above the ground.")] public float minPillarHeight = 1.5f;
+        [Tooltip("Pillars are only built where the underside of the deck is at least this high above their foot.")] public float minPillarHeight = 1.5f;
+        [Tooltip("World height that bridge pillars, the embankments beside the road and the abutments at both ends of a bridge reach down to. Keep it below CityGenerator.oceanLevelY.")] public float seaBedY = -4f;
     }
 }

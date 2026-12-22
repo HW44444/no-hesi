@@ -72,14 +72,52 @@ namespace NoHesi.Tests.Traffic
         {
             var t = new NearMissTracker(s, 8);
             t.Update(1, true, 0.3f, 20f, false, 0f, out _);
-            t.MarkContact(1);
-            Assert.IsFalse(t.Update(1, false, 2f, 20f, false, 0.2f, out _), "collision during the encounter");
+            Assert.IsFalse(t.Update(1, false, 2f, 20f, true, 0.2f, out _), "a rear corner touched in the step that ends the encounter");
             t.Update(2, true, 0.3f, 5f, false, 0f, out _);
             Assert.IsFalse(t.Update(2, false, 2f, 5f, false, 0.2f, out _), "too slow");
             t.Update(3, true, 1.2f, 30f, false, 0f, out _);
             Assert.IsFalse(t.Update(3, false, 2f, 30f, false, 0.2f, out _), "too wide");
             t.Update(4, true, 0.3f, 30f, true, 0f, out _);
             Assert.IsFalse(t.Update(4, false, 2f, 30f, false, 0.2f, out _), "contact flag through Update");
+        }
+
+        [Test]
+        public void NearMissPairsGapAndSpeedOfTheSameInstant()
+        {
+            // Pull up a lane away at 20 m/s closing, match the speed, drift in to 0.2 m, leave: never a fast close pass.
+            var t = new NearMissTracker(s, 8);
+            float now = 0f;
+            for (int i = 0; i < 20; i++, now += 0.01f) t.Update(1, true, 1.6f, 20f, false, now, out _);
+            for (int i = 0; i < 200; i++, now += 0.01f) t.Update(1, true, 0.2f, 0.5f, false, now, out _);
+            Assert.IsFalse(t.Update(1, false, 2f, 3f, false, now, out _));
+
+            // A real pass that slows down beside the car pays for its best instant, not for a mix of the two.
+            t.Update(2, true, 0.7f, 20f, false, now, out _);
+            t.Update(2, true, 0.3f, 15f, false, now + 0.01f, out _);
+            t.Update(2, true, 0.1f, 2f, false, now + 0.02f, out _);
+            Assert.IsTrue(t.Update(2, false, 2f, 2f, false, now + 0.03f, out var info));
+            Assert.AreEqual(0.3f, info.GapM, 1e-5f);
+            Assert.AreEqual(15f, info.ClosingSpeedMs, 1e-5f);
+        }
+
+        [Test]
+        public void SideGapUsesTheLeaningBike()
+        {
+            // 1 m from the car's side at the tyres; 30° of lean toward it brings the bars (1.1 m up) 0.55 m closer.
+            float upright = ProximityRules.SideGap(2.3f, 2.3f, 0.95f, 0.35f);
+            Assert.AreEqual(1f, upright, 1e-4f);
+            Assert.AreEqual(0.45f, ProximityRules.SideGap(2.3f, 2.3f - 0.55f, 0.95f, 0.35f), 1e-4f, "leaning in");
+            Assert.AreEqual(1f, ProximityRules.SideGap(-2.3f, -2.3f - 0.55f, 0.95f, 0.35f), 1e-4f, "leaning away: the tyres are nearest");
+        }
+
+        [Test]
+        public void StaggeredVehiclesDoNotFormALaneSplitGap()
+        {
+            // Two 4.8 m cars: beside each other, 1 m overlap, and staggered with 2 m of road between them.
+            Assert.AreEqual(4.8f, ProximityRules.LongitudinalOverlap(4.8f, 0f, 4.8f, 0f), 1e-4f);
+            Assert.AreEqual(1f, ProximityRules.LongitudinalOverlap(4.8f, 0f, 8.6f, 3.8f), 1e-4f);
+            Assert.AreEqual(-2f, ProximityRules.LongitudinalOverlap(4.8f, 0f, 11.6f, 6.8f), 1e-4f);
+            Assert.AreEqual(1f, s.LaneSplitMinOverlapM, "design §9.5");
         }
 
         [Test]

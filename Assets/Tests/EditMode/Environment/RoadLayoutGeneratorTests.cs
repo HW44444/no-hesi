@@ -68,7 +68,8 @@ namespace NoHesi.Tests.Environment
             // road already narrowed to the archetype's lanes, and it keeps that lane count throughout.
             var g = new RoadLayoutGenerator(seed);
             var plans = new List<RoadSegmentPlan>(SegmentCount);
-            for (int i = 0; i < SegmentCount; i++) plans.Add(g.GetNext(i, difficulty));
+            var insets = new List<int>(SegmentCount);
+            for (int i = 0; i < SegmentCount; i++) { plans.Add(g.GetNext(i, difficulty)); insets.Add(g.LeftInsetLanes); }
             int districts = 0, boulevards = 0, cityStreets = 0, ramps = 0;
             float streetLength = 0f, total = 0f, firstStreetAt = -1f;
             float cap = g.CurvatureCap(RoadSegmentKind.CityStreet);
@@ -84,6 +85,7 @@ namespace NoHesi.Tests.Environment
                     Assert.IsTrue(prev.IsStreet || prev.Kind == RoadSegmentKind.Ramp, $"segment {i}: a {p.Kind} is entered from a ramp or another street segment, not {prev.Kind}");
                     Assert.IsTrue(next.IsStreet || next.Kind == RoadSegmentKind.Ramp, $"segment {i}: a {p.Kind} is left through a ramp, not {next.Kind}");
                     if (prev.IsStreet) Assert.AreEqual(prev.Kind, p.Kind, "one archetype per district");
+                    Assert.AreEqual(0, insets[i], $"segment {i}: no closed lane beside the open median of a street");
                     Assert.IsTrue(RoadArchetype.FitsLanes(p.Kind, p.LanesStart), $"segment {i}: {p.Kind} with {p.LanesStart} lanes");
                     Assert.AreEqual(p.LanesStart, p.LanesEnd);
                     Assert.Greater(p.IntersectionSpacingM, 50f, "streets have intersections");
@@ -132,12 +134,89 @@ namespace NoHesi.Tests.Environment
                 Assert.Less(boulevard, city * 0.7f, "boulevard curves are wide");
                 Assert.Greater(boulevard, 0f);
             }
-            // The street cap is the lean limit at the highest police minimum speed (200 km/h), so it stays rideable there.
+            // The street cap is the lean limit at the highest police minimum speed (200 km/h).
             var gen = new RoadLayoutGenerator(1);
-            Assert.AreEqual(RoadLayoutGenerator.MaxSafeCurvature(200f / 3.6f, 50f), gen.CurvatureCap(RoadSegmentKind.CityStreet), 1e-7f);
+            float lean = gen.Settings.MaxLeanDeg;
+            Assert.AreEqual(RoadLayoutGenerator.MaxSafeCurvature(200f / 3.6f, lean), gen.CurvatureCap(RoadSegmentKind.CityStreet), 1e-7f);
             Assert.AreEqual(gen.CurvatureCap(RoadSegmentKind.CityStreet), gen.CurvatureCap(RoadSegmentKind.Ramp), 1e-9f);
-            Assert.AreEqual(RoadLayoutGenerator.MaxSafeCurvature(60f, 50f), gen.CurvatureCap(RoadSegmentKind.CurveLeft), 1e-9f);
+            Assert.AreEqual(RoadLayoutGenerator.MaxSafeCurvature(60f, lean), gen.CurvatureCap(RoadSegmentKind.CurveLeft), 1e-9f);
             Assert.Greater(gen.CurvatureCap(RoadSegmentKind.CityStreet), gen.CurvatureCap(RoadSegmentKind.SCurve));
+        }
+
+        [Test]
+        public void EveryTurnIsRideableAtTheHighestPoliceMinimumOnADryRoad()
+        {
+            // The lean controller never asks for more than the tyres hold (TireModel.HoldableLeanDeg at 90 % utilisation),
+            // so a curvature that needs more lean at v_min could not be followed at all.
+            var g = new RoadLayoutGenerator(1);
+            float tightest = System.Math.Max(g.CurvatureCap(RoadSegmentKind.CityStreet), g.CurvatureCap(RoadSegmentKind.CurveLeft));
+            float needed = LeanNeeded(tightest, Units.KmhToMs(200f));
+            Assert.AreEqual(42f, needed, 0.1f);
+            foreach (var spec in BikeCatalog.All)
+            {
+                var tyre = new TireModel(spec);
+                tyre.SetWarmup01(1f);
+                Assert.Greater(tyre.HoldableLeanDeg(0f, 1f, 0.9f), needed + 2f, $"{spec.displayName}: margin in the tightest turn at 200 km/h, dry");
+                // In a downpour the tightest turns have to be taken slower than the late minimum speed, but not by much.
+                float wetLean = tyre.HoldableLeanDeg(1f, 1f, 0.9f);
+                Assert.Greater(wetLean, LeanNeeded(tightest, Units.KmhToMs(165f)), $"{spec.displayName}: rideable at 165 km/h on a soaked road");
+            }
+        }
+
+        static float LeanNeeded(float curvature, float speedMs) => MathUtil.Atan(speedMs * speedMs * curvature / MathUtil.Gravity) * MathUtil.Rad2Deg;
+
+        [TestCase(0f)]
+        [TestCase(0.5f)]
+        [TestCase(1f)]
+        public void TheRoadNeverCirclesBackOverItself(float difficulty)
+        {
+            // Road, buildings and land are live from 400 m behind to 2.3 km ahead of the player: nothing in such a window may cross.
+            for (int seed = 1; seed <= 25; seed++)
+            {
+                var g = new RoadLayoutGenerator(seed);
+                var spline = new RoadSpline(new RoadSplineSettings());
+                float heading = 0f;
+                for (int i = 0; spline.EndDistance < 20000f; i++)
+                {
+                    var p = g.GetNext(i, difficulty);
+                    spline.AppendSegment(p);
+                    heading += RoadLayoutGenerator.HeadingChangeRad(p) * MathUtil.Rad2Deg;
+                    Assert.AreEqual(heading, g.NetHeadingDeg, 0.05f);
+                    Assert.LessOrEqual(System.Math.Abs(heading), g.Settings.MaxNetHeadingDeg + 0.01f, $"seed {seed} segment {i}");
+                }
+                const float step = 25f;
+                int n = (int)(20000f / step);
+                var xs = new float[n]; var zs = new float[n];
+                var s = new RoadSplineSample();
+                for (int i = 0; i < n; i++) { spline.SampleAt(i * step, ref s); xs[i] = s.X; zs[i] = s.Z; }
+                for (int a = 0; a < n; a++)
+                    for (int b = a + 12; b < n && b <= a + 108; b++)
+                    {
+                        float dx = xs[a] - xs[b], dz = zs[a] - zs[b];
+                        if (dx * dx + dz * dz < 80f * 80f) Assert.Fail($"seed {seed}: the road at {a * step} m comes within 80 m of itself at {b * step} m");
+                    }
+            }
+        }
+
+        [Test]
+        public void AClosedLaneIsReopenedBeforeAStreetDistrict()
+        {
+            // A street has no barrier to fence off a lane closed next to the median, so the lane comes back first.
+            var g = new RoadLayoutGenerator(3, new RoadLayoutSettings { StreetDebtAtStart = 1f });
+            g.SetPlan(new[] { RoadSegmentPlan.Straight(500f, 3), RoadSegmentPlan.LaneDrop(280f, 3, LaneSide.Left), RoadSegmentPlan.Straight(450f, 2) });
+            Assert.AreEqual(1, g.LeftInsetLanes);
+            bool reopened = false;
+            for (int i = 3; i < 40; i++)
+            {
+                var p = g.GetNext(i, 0f);
+                if (p.Kind == RoadSegmentKind.LaneGain && p.LaneDropSide == LaneSide.Left) reopened = true;
+                if (p.Kind != RoadSegmentKind.Ramp) continue;
+                Assert.IsTrue(reopened, "the left lane was reopened on the way");
+                Assert.AreEqual(0, g.LeftInsetLanes);
+                Assert.LessOrEqual(p.LanesStart, 2);
+                return;
+            }
+            Assert.Fail("the district was never reached");
         }
 
         [Test]
@@ -269,9 +348,9 @@ namespace NoHesi.Tests.Environment
         [TestCase(2024)]
         public void CurvesNeverExceedLeanLimitAtDesignSpeed(int seed)
         {
-            float maxCurv = RoadLayoutGenerator.MaxSafeCurvature(60f, 50f);
-            Assert.AreEqual(9.81f * 1.19175f / 3600f, maxCurv, 1e-5f);
+            Assert.AreEqual(9.81f * 1.19175f / 3600f, RoadLayoutGenerator.MaxSafeCurvature(60f, 50f), 1e-5f);
             var g = new RoadLayoutGenerator(seed);
+            float maxCurv = RoadLayoutGenerator.MaxSafeCurvature(60f, g.Settings.MaxLeanDeg);
             for (int i = 0; i < SegmentCount; i++)
             {
                 var p = g.GetNext(i, 1f);

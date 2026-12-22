@@ -33,14 +33,16 @@ namespace NoHesi.Tests.Traffic
         }
 
         [Test]
-        public void TargetCountFollowsDensityLanesAndWindow()
+        public void TargetsFollowDensityLanesAndWindow()
         {
-            // window = 420 ahead + 140 behind = 560 m; 6 veh/km/lane × 3 lanes × 0.56 km = 10.08 → 10
-            Assert.AreEqual(10, policy.TargetCount(0f, 3));
-            // 16 × 3 × 0.56 = 26.88 → 27
-            Assert.AreEqual(27, policy.TargetCount(1f, 3));
-            Assert.AreEqual(policy.TargetCount(0.5f, 1) * 3, policy.TargetCount(0.5f, 3), 1);
-            Assert.AreEqual((int)MathUtil.Round(27 * 0.15f), policy.OncomingTargetCount(1f, 3));
+            // Ahead: full density to 420 m, thinning out to the 580 m edge = 500 m. 6 veh/km/lane × 3 lanes × 0.5 km = 9.
+            Assert.AreEqual(500f, policy.AheadWindowM, 1e-3f);
+            Assert.AreEqual(9, policy.TargetAhead(0f, 3f));
+            Assert.AreEqual(24, policy.TargetAhead(1f, 3f));
+            Assert.AreEqual(20, policy.TargetAhead(1f, 2.5f), "a drop halfway the window counts for half a lane");
+            // Behind: 16 × 3 × 0.23 = 11.04 → 11
+            Assert.AreEqual(11, policy.TargetBehind(1f, 3f));
+            Assert.AreEqual((int)MathUtil.Round(35 * 0.15f), policy.OncomingTargetCount(1f, 3f));
         }
 
         [Test]
@@ -77,10 +79,8 @@ namespace NoHesi.Tests.Traffic
         }
 
         [Test]
-        public void RequiredGapAndDespawnRules()
+        public void DespawnAndExclusionRules()
         {
-            Assert.AreEqual(10f, policy.RequiredSpawnGap(5f), 1e-5f, "absolute floor");
-            Assert.AreEqual(30f, policy.RequiredSpawnGap(30f), 1e-5f, "1 s headway");
             Assert.IsTrue(policy.ShouldDespawn(-251f));
             Assert.IsFalse(policy.ShouldDespawn(-249f));
             Assert.IsTrue(policy.ShouldDespawn(601f));
@@ -93,18 +93,137 @@ namespace NoHesi.Tests.Traffic
         }
 
         [Test]
-        public void SpawnOffsetsLandInsideTheWindows()
+        public void OnlyTheFirstFillUsesTheRoadInView()
         {
             var rng = new TrafficRng(5);
-            int behind = 0;
+            float nearest = float.PositiveInfinity;
             for (int i = 0; i < 5000; i++)
             {
-                float o = policy.SampleSpawnOffset(ref rng, true);
-                if (o < 0f) { behind++; Assert.That(-o, Is.InRange(50f, 140f)); }
-                else Assert.That(o, Is.InRange(90f, 420f));
+                Assert.That(policy.SampleSpawnOffset(ref rng, false, false), Is.InRange(420f, 580f), "replacements enter at the far edge");
+                Assert.That(-policy.SampleSpawnOffset(ref rng, true, false), Is.InRange(140f, 230f), "or well behind the player");
+                float first = policy.SampleSpawnOffset(ref rng, false, true);
+                Assert.That(first, Is.InRange(90f, 580f));
+                nearest = MathUtil.Min(nearest, first);
+                Assert.That(-policy.SampleSpawnOffset(ref rng, true, true), Is.InRange(45f, 230f));
             }
-            Assert.AreEqual(1000, behind, 150, "about 20 % behind");
-            for (int i = 0; i < 500; i++) Assert.Greater(policy.SampleSpawnOffset(ref rng, false), 0f);
+            Assert.Less(nearest, 100f);
+            Assert.IsFalse(policy.ShouldDespawn(policy.SpawnEdgeM));
+        }
+
+        [Test]
+        public void SpawnGapCoversTheSpeedDifference()
+        {
+            Assert.AreEqual(10f, policy.RequiredSpawnGap(5f, 5f, 2.5f), 1e-4f, "absolute floor");
+            Assert.AreEqual(30f, policy.RequiredSpawnGap(30f, 30f, 2.5f), 1e-4f, "1 s headway at matched speed (design §9.7)");
+            Assert.AreEqual(30f, policy.RequiredSpawnGap(30f, 40f, 2.5f), 1e-4f, "a faster vehicle in front needs no more");
+            Assert.AreEqual(47f + 25f * 25f / 6f, policy.RequiredSpawnGap(47f, 22f, 3f), 1e-3f);
+
+            var sedan = VehicleCatalog.Get(VehicleArchetypeId.Sedan);
+            var semi = VehicleCatalog.Get(VehicleArchetypeId.SemiTruck);
+            Assert.IsTrue(policy.TryFitSpeed(LaneGaps.Empty, sedan, 32f, out float speed));
+            Assert.AreEqual(32f, speed, "free road: cruise speed");
+            Assert.IsTrue(policy.TryFitSpeed(LaneGaps.Of(45f, 23f, float.PositiveInfinity, 0f), sedan, 32f, out speed));
+            Assert.AreEqual(25f, speed, 1e-4f, "behind a slower leader: about its speed");
+            Assert.IsFalse(policy.TryFitSpeed(LaneGaps.Of(50f, 0f, float.PositiveInfinity, 0f), sedan, 31f, out _), "50 m behind a stopped player");
+            var fastBehind = LaneGaps.Of(float.PositiveInfinity, 0f, 60f, 47f);
+            fastBehind.BehindBrakeMs2 = 3f;
+            Assert.IsFalse(policy.TryFitSpeed(fastBehind, semi, 22f, out _), "a sports car could not stop for this truck");
+            fastBehind.GapBehind = 160f;
+            Assert.IsTrue(policy.TryFitSpeed(fastBehind, semi, 22f, out _));
+        }
+
+        [Test]
+        public void ASpawnNeverForcesTheVehicleBehindIntoAnEmergency()
+        {
+            // The tightest spawns the rule allows, for every pair of archetypes: the one behind copes without a panic stop.
+            for (int r = 0; r < VehicleCatalog.Count; r++)
+                for (int f = 0; f < VehicleCatalog.Count; f++)
+                {
+                    var rear = VehicleCatalog.Get(r); var front = VehicleCatalog.Get(f);
+                    float vr = rear.CruiseSpeedMaxMs, vf = front.CruiseSpeedMinMs;
+                    var sim = new TrafficSimHarness { LanesBefore = 1, LanesAfter = 1 };
+                    float centres = policy.RequiredSpawnGap(vr, vf, rear.ComfortBrakeMs2) + rear.HalfLength + front.HalfLength;
+                    var lead = sim.Add(front.Id, centres, 0, vf, 1);
+                    var follow = sim.Add(rear.Id, 0f, 0, vr, 2);
+                    float hardest = 0f;
+                    for (int i = 0; i < 3000; i++)
+                    {
+                        sim.Step(0.01f);
+                        Assert.Greater(TrafficSimHarness.Gap(lead, follow), 0.5f, rear.Name + " behind a new " + front.Name);
+                        if (follow.Out.Mistake == MistakeKind.None) hardest = MathUtil.Min(hardest, follow.Out.Acceleration);
+                    }
+                    Assert.GreaterOrEqual(hardest, -(rear.ComfortBrakeMs2 + 2f), rear.Name + " behind a new " + front.Name + ": well short of an emergency stop");
+                }
+        }
+
+        [TestCase(45f, 0f)]
+        [TestCase(45f, 0.5f)]
+        [TestCase(45f, 1f)]
+        [TestCase(60f, 0.5f)]
+        [TestCase(75f, 1f)]
+        public void DensityAheadMatchesTheDesignAndNothingPopsUpInView(float playerSpeed, float difficulty)
+        {
+            // The runtime's spawn loop over the real policy, three lanes, player faster than the traffic.
+            const int lanes = 3;
+            const float dt = 0.02f;
+            var sim = new TrafficSimHarness { LanesBefore = lanes, LanesAfter = lanes, Difficulty = difficulty };
+            var player = new TrafficSimHarness.Obstacle { Speed = playerSpeed, LateralLanes = 0.5f };
+            sim.Obstacles.Add(player);
+            var rng = new TrafficRng(31);
+            float nearestLate = float.PositiveInfinity;
+            double densitySum = 0; int samples = 0;
+            for (int step = 0; step < 9000; step++)
+            {
+                sim.Vehicles.RemoveAll(v => policy.ShouldDespawn(v.Distance - player.Distance));
+                sim.Step(dt);
+                int ahead = 0, behind = 0, inWindow = 0;
+                foreach (var v in sim.Vehicles)
+                {
+                    float o = v.Distance - player.Distance;
+                    if (o < 0f) behind++; else if (policy.CountsAhead(o, v.Speed, playerSpeed)) ahead++;
+                    if (o >= 0f && o <= 420f) inWindow++;
+                }
+                bool first = step == 0;
+                for (int n = 0; n < (first ? 400 : 12) && (ahead < policy.TargetAhead(difficulty, lanes) || behind < policy.TargetBehind(difficulty, lanes)); n++)
+                {
+                    bool wantBehind = behind < policy.TargetBehind(difficulty, lanes), wantAhead = ahead < policy.TargetAhead(difficulty, lanes);
+                    bool back = wantBehind && (!wantAhead || rng.NextFloat() < policy.Settings.SpawnBehindShare);
+                    if (!back && !wantAhead) continue;
+                    float offset = policy.SampleSpawnOffset(ref rng, back, first);
+                    var a = VehicleCatalog.Pick(ref rng, difficulty, lanes);
+                    float cruise = policy.SampleCruiseSpeed(a, difficulty, ref rng);
+                    if (back && cruise < playerSpeed * 1.05f) continue;
+                    int lane = VehicleCatalog.PickSpawnLane(a, lanes, ref rng);
+                    var gaps = GapsIn(sim, lane, player.Distance + offset, a.LengthM, player);
+                    if (!policy.TryFitSpeed(in gaps, a, cruise, out float speed)) continue;
+                    sim.Add(a.Id, player.Distance + offset, lane, speed, (int)rng.NextUInt(), cruise);
+                    if (back) behind++; else ahead++;
+                    if (!first && !back) nearestLate = MathUtil.Min(nearestLate, offset);
+                }
+                if (step > 1500) { densitySum += inWindow / (0.42 * lanes); samples++; }
+            }
+            Assert.GreaterOrEqual(nearestLate, 420f, "nothing appears in view after the first fill");
+            float target = policy.DensityPerKmPerLane(difficulty);
+            Assert.AreEqual(target, densitySum / samples, target * 0.15f, "vehicles per km per lane over the 420 m ahead");
+        }
+
+        static LaneGaps GapsIn(TrafficSimHarness sim, int lane, float distance, float length, TrafficSimHarness.Obstacle player)
+        {
+            var g = LaneGaps.Empty;
+            foreach (var v in sim.Vehicles)
+            {
+                if (System.Math.Abs(sim.LateralLanes(v) - lane) > 0.8f) continue;
+                Closest(ref g, v.Distance - distance, (v.Archetype.LengthM + length) * 0.5f, v.Speed, v.Archetype.ComfortBrakeMs2);
+            }
+            if (System.Math.Abs(player.LateralLanes - lane) < 0.7f) Closest(ref g, player.Distance - distance, (player.LengthM + length) * 0.5f, player.Speed, 8f);
+            return g;
+        }
+
+        static void Closest(ref LaneGaps g, float rel, float halfLengths, float speed, float brake)
+        {
+            float gap = System.Math.Abs(rel) - halfLengths;
+            if (rel > 0f && gap < g.GapAhead) { g.GapAhead = gap; g.AheadSpeed = speed; }
+            if (rel <= 0f && gap < g.GapBehind) { g.GapBehind = gap; g.BehindSpeed = speed; g.BehindBrakeMs2 = brake; }
         }
     }
 }

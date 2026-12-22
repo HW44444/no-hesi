@@ -401,18 +401,19 @@ namespace NoHesi.Environment
             return LaneSide.None;
         }
 
-        float TaperStart(int segment)
+        /// <summary>Distance at which the lane taper of a segment starts (the taper is centred in the segment).</summary>
+        public float TaperStart(int segment)
         {
             float L = spline.SegmentLength(segment);
             float taper = Mathf.Min(taperLengthM, L);
             return spline.SegmentStart(segment) + Mathf.Max(0f, L * 0.5f - taper * 0.5f);
         }
 
-        static SurfaceState SurfaceFor(ref RoadSample r)
+        SurfaceState SurfaceFor(ref RoadSample r)
         {
             float wetness = 0f, grip = 1f;
             if (GameServices.TryGet<IWeatherState>(out var w)) { wetness = w.Wetness; grip = w.GripMultiplier; }
-            return SurfaceProvider.FromSample(ref r, wetness, grip);
+            return SurfaceProvider.FromSample(ref r, wetness, grip, profile.dashLengthM, profile.dashGapM);
         }
 
         public void GetUpcomingEvents(float distanceAlong, float lookaheadM, List<RoadEvent> results)

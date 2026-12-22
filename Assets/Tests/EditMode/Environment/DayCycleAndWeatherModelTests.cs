@@ -188,6 +188,29 @@ namespace NoHesi.Tests.Environment
         }
 
         [Test]
+        public void LinesBetweenLanesArePaintOnlyWhereADashIs()
+        {
+            // The mesh paints 3 m dashes with 9 m gaps, phase locked to the global distance; the two edge lines are solid.
+            const float lw = 3.6f;
+            SurfaceType At(float lateral, float distance) => SurfaceClassifier.Classify(RoadSegmentKind.Straight, lateral, 3, lw, false, distance);
+            Assert.AreEqual(SurfaceType.PaintedLine, At(1.8f, 120f + 1.5f), "on a dash");
+            Assert.AreEqual(SurfaceType.Asphalt, At(1.8f, 120f + 7f), "in the gap");
+            Assert.AreEqual(SurfaceType.PaintedLine, At(-1.8f, -12f + 2f), "phase holds behind the start");
+            Assert.AreEqual(SurfaceType.Asphalt, At(-1.8f, -12f + 5f));
+            Assert.AreEqual(SurfaceType.PaintedLine, At(5.4f, 120f + 7f), "edge lines are solid");
+            Assert.AreEqual(SurfaceType.PaintedLine, At(-5.4f, 120f + 7f));
+            Assert.AreEqual(SurfaceType.PaintedLine, At(1.8f, float.NaN), "no distance: every boundary counts");
+            Assert.AreEqual(SurfaceType.Asphalt, At(0.4f, 120f + 1.5f), "beside the line");
+            int painted = 0, samples = 0;
+            for (float d = -600f; d < 600f; d += 0.1f, samples++) if (SurfaceClassifier.IsOnDash(d)) painted++;
+            Assert.AreEqual(0.25f, painted / (float)samples, 0.01f, "a quarter of the line is paint");
+            // Other profiles: no gap is a solid line, no dash is none.
+            Assert.IsTrue(SurfaceClassifier.IsOnDash(7f, 3f, 0f));
+            Assert.IsFalse(SurfaceClassifier.IsOnDash(1f, 0f, 9f));
+            Assert.AreEqual(SurfaceType.PaintedLine, SurfaceClassifier.Classify(RoadSegmentKind.Straight, 1.8f, 3, lw, false, 127f, 8f, 4f));
+        }
+
+        [Test]
         public void KindsMapToSurfaceTypes()
         {
             Assert.AreEqual(SurfaceType.Asphalt, SurfaceClassifier.Classify(RoadSegmentKind.Straight, 0f, 3, 3.6f));
@@ -213,7 +236,7 @@ namespace NoHesi.Tests.Environment
             Assert.AreEqual(SurfaceType.Concrete, SurfaceClassifier.Classify(RoadSegmentKind.Bridge, 0f, 3, 3.6f, true, joint), "the shoulder stays concrete");
             // Off the joint: the usual deck surfaces; joints never appear on ordinary road.
             Assert.AreEqual(SurfaceType.Concrete, SurfaceClassifier.Classify(RoadSegmentKind.Bridge, 0f, 3, 3.6f, false, joint + 5f));
-            Assert.AreEqual(SurfaceType.PaintedLine, SurfaceClassifier.Classify(RoadSegmentKind.Bridge, 1.8f, 3, 3.6f, false, joint + 5f));
+            Assert.AreEqual(SurfaceType.PaintedLine, SurfaceClassifier.Classify(RoadSegmentKind.Bridge, 1.8f, 3, 3.6f, false, joint + 13f), "a dash between two joints");
             Assert.AreEqual(SurfaceType.Asphalt, SurfaceClassifier.Classify(RoadSegmentKind.Straight, 0f, 3, 3.6f, false, joint));
             Assert.AreEqual(SurfaceType.Asphalt, SurfaceClassifier.Classify(RoadSegmentKind.Tunnel, 0f, 3, 3.6f, false, joint));
             Assert.AreEqual(SurfaceType.Concrete, SurfaceClassifier.Classify(RoadSegmentKind.Bridge, 0f, 3, 3.6f, false, float.NaN), "NaN ignores joints");

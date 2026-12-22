@@ -75,7 +75,7 @@ namespace NoHesi.Tests.Environment
             float step = 0.37f;
             // The tightest generated curvature is the street / ramp cap (lean limit at the street design speed).
             float maxCurv = new RoadLayoutGenerator(3).CurvatureCap(RoadSegmentKind.CityStreet);
-            Assert.Greater(maxCurv, RoadLayoutGenerator.MaxSafeCurvature(60f, 50f));
+            Assert.Greater(maxCurv, new RoadLayoutGenerator(3).CurvatureCap(RoadSegmentKind.CurveLeft));
             for (float d = s.StartDistance; d + step <= s.EndDistance; d += step)
             {
                 Assert.IsTrue(s.SampleAt(d, ref a));

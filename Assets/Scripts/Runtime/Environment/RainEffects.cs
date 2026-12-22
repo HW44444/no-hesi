@@ -14,13 +14,14 @@ namespace NoHesi.Environment
     public sealed class RainEffects : MonoBehaviour
     {
         [Header("Rain volume")]
-        [Tooltip("Drops per second at full apparent intensity on the Medium graphics tier.")] public float maxRainRate = 2200f;
+        [Tooltip("Share of the particle budget in the air = rain intensity ^ this. 1 = proportional; below 1 a drizzle keeps more drops. The full budget is only used by a downpour at top speed.")] [Range(0.2f, 2f)] public float rainDensityExponent = 0.6f;
         [Tooltip("Side length of the box the rain is emitted from, metres.")] public float rainAreaSize = 40f;
         [Tooltip("Height of the emission box above the player.")] public float rainHeight = 16f;
-        [Tooltip("Seconds of travel the volume is led ahead of the player so drops cover the road ahead.")] public float leadSeconds = 0.6f;
+        [Tooltip("Height above the bike's origin at which the falling drops meet the rider's eyes. The volume leads the bike by the distance covered while a drop falls to it.")] public float eyeHeightM = 1.2f;
+        [Tooltip("Extra lead in seconds of travel on top of that, so more drops cross the view ahead of the rider than behind.")] public float leadSeconds = 0.08f;
         [Tooltip("Initial fall speed of a drop, m/s.")] public float dropSpeed = 11f;
         [Tooltip("Extra gravity on drops (0 = none).")] public float dropGravity = 0.6f;
-        [Tooltip("Drop lifetime, seconds.")] public float dropLifetime = 1.9f;
+        [Tooltip("Seconds a drop lives beyond the time it needs to fall to the road (covers dips; longer wastes budget under the road).")] public float dropLifetimeMarginS = 0.05f;
         [Tooltip("Smallest drop width, metres.")] public float dropSizeMin = 0.025f;
         [Tooltip("Largest drop width, metres.")] public float dropSizeMax = 0.05f;
         [Tooltip("Streak length as a multiple of drop speed (stretched billboard velocity scale).")] public float streakVelocityScale = 0.045f;
@@ -33,7 +34,7 @@ namespace NoHesi.Environment
         [Tooltip("Speed at which spray reaches its maximum rate, m/s.")] public float sprayRefSpeedMs = 45f;
         [Tooltip("Spray particle lifetime, seconds.")] public float sprayLifetime = 0.7f;
         [Tooltip("Spray particle start size, metres.")] public float spraySize = 0.35f;
-        [Tooltip("Spray colour and alpha.")] public Color sprayColor = new Color(0.85f, 0.88f, 0.92f, 0.3f);
+        [Tooltip("Spray colour and alpha (at the centre of a soft particle).")] public Color sprayColor = new Color(0.85f, 0.88f, 0.92f, 0.45f);
         [Tooltip("Cone angle of the spray, degrees.")] public float sprayConeAngle = 22f;
 
         [Header("Quality")]
@@ -45,6 +46,7 @@ namespace NoHesi.Environment
         [Header("Vehicle spray pool")]
         [Tooltip("Pooled spray emitters available to traffic through RainEffects.VehicleSpray.")] public int vehicleSprayPoolSize = 24;
         [Tooltip("Seconds without a refresh after which a vehicle spray emitter is released.")] public float vehicleSprayTimeoutS = 0.5f;
+        [Tooltip("Vehicles farther than this from the player get no spray emitter, so the pool goes to the ones that can be seen (m).")] public float vehicleSprayMaxDistanceM = 160f;
 
         [Header("Standing water (design §5.6)")]
         [Tooltip("Place flat water patches in the lane ruts once the weather's standing water rises (wetness above the WeatherSystem threshold, 0.8).")] public bool standingWater = true;
@@ -60,17 +62,25 @@ namespace NoHesi.Environment
 
         ParticleSystem rainPs;
         int appliedRainBudget;
+        float fallToEyeS, dropLifeS;   // from the drop settings: fall time to eye height, and the lifetime of a drop
         ParticleSystemRenderer rainRenderer;
         ParticleSystem sprayFront, sprayRear;
         WheelCollider frontWheel, rearWheel;
         Transform boundPlayer;
-        static Material particleMaterial;
+        static Material rainMaterial, sprayMaterial;
+        static Texture2D softParticle;
 
         public ParticleSystem RainSystem => rainPs;
         public ParticleSystem FrontSpray => sprayFront;
         public ParticleSystem RearSpray => sprayRear;
         /// <summary>Current drops per second.</summary>
         public float RainRate { get; private set; }
+        /// <summary>Lifetime of a drop in seconds (fall time to the road + margin): RainRate × this is the steady drop count.</summary>
+        public float DropLifetimeS => dropLifeS;
+        /// <summary>Seconds a drop falls until it is at the rider's eye height.</summary>
+        public float FallToEyeS => fallToEyeS;
+        /// <summary>Particle budget of the current rain tier.</summary>
+        public int ActiveRainBudget => appliedRainBudget;
         /// <summary>Current spray rate per wheel.</summary>
         public float SprayRate { get; private set; }
         /// <summary>Water patches currently shown.</summary>
@@ -94,28 +104,71 @@ namespace NoHesi.Environment
         static float sprayTimeout = 0.5f;
         static int sprayPoolLimit = 24;
         static float sprayMaxRate = 350f, sprayMinSpeed = 4f, sprayRefSpeed = 45f, sprayLife = 0.7f, spraySz = 0.35f, sprayCone = 22f;
-        static Color spraySharedColor = new Color(0.85f, 0.88f, 0.92f, 0.3f);
+        static float sprayMaxDistance = 160f;
+        static int lastPruneFrame = -1;
+        static Color spraySharedColor = new Color(0.85f, 0.88f, 0.92f, 0.45f);
 
-        static Material ParticleMaterial
+        /// <summary>Plain material of the thin rain streaks.</summary>
+        static Material RainMaterial
         {
             get
             {
-                if (particleMaterial != null) return particleMaterial;
-                var shader = Shader.Find("Universal Render Pipeline/Particles/Unlit");
-                if (shader == null) shader = Shader.Find("Particles/Standard Unlit");
-                if (shader == null) shader = Shader.Find("Legacy Shaders/Particles/Alpha Blended");
-                if (shader == null) shader = Shader.Find("Sprites/Default");
-                particleMaterial = new Material(shader) { name = "NoHesi Particles" };
-                if (particleMaterial.HasProperty("_Surface")) particleMaterial.SetFloat("_Surface", 1f);
-                if (particleMaterial.HasProperty("_Blend")) particleMaterial.SetFloat("_Blend", 0f);
-                if (particleMaterial.HasProperty("_SrcBlend")) particleMaterial.SetFloat("_SrcBlend", (float)UnityEngine.Rendering.BlendMode.SrcAlpha);
-                if (particleMaterial.HasProperty("_DstBlend")) particleMaterial.SetFloat("_DstBlend", (float)UnityEngine.Rendering.BlendMode.OneMinusSrcAlpha);
-                if (particleMaterial.HasProperty("_ZWrite")) particleMaterial.SetFloat("_ZWrite", 0f);
-                if (particleMaterial.HasProperty("_BaseColor")) particleMaterial.SetColor("_BaseColor", Color.white);
-                if (particleMaterial.HasProperty("_Color")) particleMaterial.SetColor("_Color", Color.white);
-                particleMaterial.renderQueue = 3000;
-                return particleMaterial;
+                if (rainMaterial == null) rainMaterial = MakeParticleMaterial("NoHesi Rain");
+                return rainMaterial;
             }
+        }
+
+        /// <summary>Material of the spray: a soft round puff, so the billboards never show their edges.</summary>
+        static Material SprayMaterial
+        {
+            get
+            {
+                if (sprayMaterial != null) return sprayMaterial;
+                sprayMaterial = MakeParticleMaterial("NoHesi Spray");
+                if (softParticle == null) softParticle = MakeSoftParticle(64);
+                if (sprayMaterial.HasProperty("_BaseMap")) sprayMaterial.SetTexture("_BaseMap", softParticle);
+                if (sprayMaterial.HasProperty("_MainTex")) sprayMaterial.SetTexture("_MainTex", softParticle);
+                return sprayMaterial;
+            }
+        }
+
+        static Material MakeParticleMaterial(string name)
+        {
+            var shader = Shader.Find("Universal Render Pipeline/Particles/Unlit");
+            if (shader == null) shader = Shader.Find("Particles/Standard Unlit");
+            if (shader == null) shader = Shader.Find("Legacy Shaders/Particles/Alpha Blended");
+            if (shader == null) shader = Shader.Find("Sprites/Default");
+            var m = new Material(shader) { name = name };
+            if (m.HasProperty("_Surface")) m.SetFloat("_Surface", 1f);
+            if (m.HasProperty("_Blend")) m.SetFloat("_Blend", 0f);
+            if (m.HasProperty("_SrcBlend")) m.SetFloat("_SrcBlend", (float)UnityEngine.Rendering.BlendMode.SrcAlpha);
+            if (m.HasProperty("_DstBlend")) m.SetFloat("_DstBlend", (float)UnityEngine.Rendering.BlendMode.OneMinusSrcAlpha);
+            if (m.HasProperty("_ZWrite")) m.SetFloat("_ZWrite", 0f);
+            if (m.HasProperty("_BaseColor")) m.SetColor("_BaseColor", Color.white);
+            if (m.HasProperty("_Color")) m.SetColor("_Color", Color.white);
+            m.renderQueue = 3000;
+            return m;
+        }
+
+        /// <summary>White texture whose alpha falls off smoothly from the centre to nothing at the inscribed circle.</summary>
+        static Texture2D MakeSoftParticle(int size)
+        {
+            var tex = new Texture2D(size, size, TextureFormat.RGBA32, true) { name = "SoftParticle", wrapMode = TextureWrapMode.Clamp, filterMode = FilterMode.Bilinear };
+            var px = new Color32[size * size];
+            float half = size * 0.5f;
+            for (int y = 0; y < size; y++)
+            {
+                for (int x = 0; x < size; x++)
+                {
+                    float dx = (x + 0.5f - half) / (half - 1f), dy = (y + 0.5f - half) / (half - 1f);
+                    float a = Mathf.Clamp01(1f - Mathf.Sqrt(dx * dx + dy * dy));
+                    a = a * a * (3f - 2f * a);
+                    px[y * size + x] = new Color32(255, 255, 255, (byte)Mathf.RoundToInt(a * 255f));
+                }
+            }
+            tex.SetPixels32(px);
+            tex.Apply(true, true);
+            return tex;
         }
 
         void Awake()
@@ -124,6 +177,10 @@ namespace NoHesi.Environment
             sprayPoolLimit = vehicleSprayPoolSize;
             sprayMaxRate = maxSprayRate; sprayMinSpeed = sprayMinSpeedMs; sprayRefSpeed = sprayRefSpeedMs; sprayLife = sprayLifetime; spraySz = spraySize; sprayCone = sprayConeAngle;
             spraySharedColor = sprayColor;
+            sprayMaxDistance = vehicleSprayMaxDistanceM;
+            float g = Mathf.Abs(Physics.gravity.y) * Mathf.Max(0f, dropGravity);
+            fallToEyeS = RainVolumeModel.FallTimeS(rainHeight - eyeHeightM, dropSpeed, g);
+            dropLifeS = RainVolumeModel.FallTimeS(rainHeight, dropSpeed, g) + Mathf.Max(0f, dropLifetimeMarginS);
             CreateRain();
             sprayFront = CreateSpray("SprayFront", transform);
             sprayRear = CreateSpray("SprayRear", transform);
@@ -153,12 +210,13 @@ namespace NoHesi.Environment
 
         void OnDestroy()
         {
-            for (int i = vehicleSprays.Count - 1; i >= 0; i--)
-            {
-                var e = vehicleSprays[i];
-                if (e.Ps == null) { vehicleSprays.RemoveAt(i); continue; }
-                if (e.AttachedTo != null) Detach(e);
-            }
+            // The pool goes with the component. Nothing is created or re-parented here: during a scene unload that would
+            // touch objects that are being destroyed. VehicleSpray builds a new pool when it is needed again.
+            for (int i = 0; i < vehicleSprays.Count; i++) if (vehicleSprays[i].Ps != null) Destroy(vehicleSprays[i].Ps.gameObject);
+            vehicleSprays.Clear();
+            if (sprayPoolRoot != null) Destroy(sprayPoolRoot.gameObject);
+            sprayPoolRoot = null;
+            if (waterMesh != null) Destroy(waterMesh);
         }
 
         int RainBudget()
@@ -185,7 +243,7 @@ namespace NoHesi.Environment
             main.simulationSpace = ParticleSystemSimulationSpace.Local;
             main.loop = true;
             main.playOnAwake = false;
-            main.startLifetime = dropLifetime;
+            main.startLifetime = dropLifeS;
             main.startSpeed = dropSpeed;
             main.startSize = new ParticleSystem.MinMaxCurve(dropSizeMin, dropSizeMax);
             main.startColor = dropColor;
@@ -193,6 +251,7 @@ namespace NoHesi.Environment
             appliedRainBudget = RainBudget();
             main.maxParticles = appliedRainBudget;
             main.scalingMode = ParticleSystemScalingMode.Hierarchy;
+            main.cullingMode = ParticleSystemCullingMode.AlwaysSimulate;   // the rain is already there when the rider looks back or up
             var shape = rainPs.shape;
             shape.enabled = true;
             shape.shapeType = ParticleSystemShapeType.Box;
@@ -211,7 +270,7 @@ namespace NoHesi.Environment
             rainRenderer.velocityScale = streakVelocityScale;
             rainRenderer.lengthScale = 1.5f;
             rainRenderer.cameraVelocityScale = 0f;
-            rainRenderer.sharedMaterial = ParticleMaterial;
+            rainRenderer.sharedMaterial = RainMaterial;
             rainRenderer.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
             rainRenderer.receiveShadows = false;
             rainPs.Play(true);
@@ -252,7 +311,7 @@ namespace NoHesi.Environment
             em.rateOverTime = 0f;
             var r = go.GetComponent<ParticleSystemRenderer>();
             r.renderMode = ParticleSystemRenderMode.Billboard;
-            r.sharedMaterial = ParticleMaterial;
+            r.sharedMaterial = SprayMaterial;
             r.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
             r.receiveShadows = false;
             ps.Play(true);
@@ -288,7 +347,6 @@ namespace NoHesi.Environment
             var weather = GameServices.Weather;
             var player = GameServices.Player;
             BindPlayer(player);
-            float intensity = weather != null ? weather.RainIntensity : 0f;
             float wetness = weather != null ? weather.Wetness : 0f;
             var vel = Vector3.zero;
             var pos = transform.position;
@@ -301,9 +359,14 @@ namespace NoHesi.Environment
                 forward = boundPlayer.forward;
                 up = boundPlayer.up;
             }
+            var road = GameServices.Road;
+            var playerSample = default(RoadSample);
+            if (road != null && boundPlayer != null && (wetness > 0f || OpenAirIntensity(weather) > 0f)) playerSample = road.Sample(pos);
 
-            // Rain volume follows (and leads) the player; drops inherit the backwards velocity.
-            rainPs.transform.position = pos + vel * leadSeconds;
+            // The rain volume leads the player by the distance ridden while a drop falls to eye height, so the drops cross
+            // the view around and ahead of the rider at any speed; they inherit the backwards velocity.
+            float leadS = velocityBackFactor * fallToEyeS + leadSeconds;
+            rainPs.transform.position = pos + vel * leadS;
             rainPs.transform.rotation = Quaternion.identity;
             var v = rainPs.velocityOverLifetime;
             var back = -vel * velocityBackFactor;
@@ -316,7 +379,7 @@ namespace NoHesi.Environment
                 var rainMain = rainPs.main;
                 rainMain.maxParticles = budget;
             }
-            RainRate = maxRainRate * intensity * (budget / (float)Mathf.Max(1, rainBudgetMedium));
+            RainRate = RainVolumeModel.DropsPerSecond(IntensityAtVolume(weather, road, ref playerSample, vel, leadS), rainDensityExponent, budget, dropLifeS);
             var em = rainPs.emission;
             em.rateOverTime = RainRate;
 
@@ -328,7 +391,28 @@ namespace NoHesi.Environment
             PlaceSpray(sprayRear, WheelContact(rearWheel, pos, forward, up, -0.7f), sprayRot, SprayRate, speed);
 
             PruneVehicleSprays(Time.time);
-            PlaceWaterPatches(weather);
+            PlaceWaterPatches(weather, road, ref playerSample);
+        }
+
+        static float OpenAirIntensity(IWeatherState weather)
+        {
+            if (weather == null) return 0f;
+            return weather is WeatherSystem ws ? ws.OpenAirRainIntensity : weather.RainIntensity;
+        }
+
+        /// <summary>
+        /// Rain intensity where the drops are being emitted. The volume is about a second of travel ahead, so what counts
+        /// is the roof over that stretch of road, not over the rider: no drops are dropped through the ceiling of a tunnel
+        /// the rider is about to enter, and the rain outside the exit is already falling when the rider gets there.
+        /// </summary>
+        static float IntensityAtVolume(IWeatherState weather, IRoadNetwork road, ref RoadSample playerSample, Vector3 velocity, float leadS)
+        {
+            if (weather == null) return 0f;
+            if (road == null || !playerSample.Valid) return weather.RainIntensity;
+            float open = OpenAirIntensity(weather);
+            if (open <= 0f) return 0f;
+            var ahead = road.SampleAt(playerSample.DistanceAlong + Vector3.Dot(velocity, playerSample.Forward) * leadS);
+            return (ahead.Valid ? ahead.InTunnel : playerSample.InTunnel) ? 0f : open;
         }
 
         /// <summary>Standing water 0..1 from the weather: the WeatherSystem's model value, else wetness above 0.8.</summary>
@@ -344,20 +428,13 @@ namespace NoHesi.Environment
         /// fixed distance bin (bin = slot pitch), so patches stay put as the player advances and are recycled behind. Lane
         /// and rut side are hashed from the bin index. Patches shrink to nothing as the standing water drains.
         /// </summary>
-        void PlaceWaterPatches(IWeatherState weather)
+        void PlaceWaterPatches(IWeatherState weather, IRoadNetwork road, ref RoadSample playerSample)
         {
             int n = waterPatches.Count;
             if (n == 0) return;
             float standing = standingWater ? StandingWaterOf(weather) : 0f;
-            var road = GameServices.Road;
             ActiveWaterPatches = 0;
-            if (standing <= 0.001f || road == null || boundPlayer == null)
-            {
-                for (int i = 0; i < n; i++) if (waterPatches[i].gameObject.activeSelf) waterPatches[i].gameObject.SetActive(false);
-                return;
-            }
-            var playerSample = road.Sample(boundPlayer.position);
-            if (!playerSample.Valid)
+            if (standing <= 0.001f || road == null || !playerSample.Valid)
             {
                 for (int i = 0; i < n; i++) if (waterPatches[i].gameObject.activeSelf) waterPatches[i].gameObject.SetActive(false);
                 return;
@@ -417,17 +494,22 @@ namespace NoHesi.Environment
         // ---------------------------------------------------------------- vehicle spray
 
         /// <summary>
-        /// Attaches a pooled spray emitter to a wheel (or keeps the one already attached) and sets its rate
+        /// Assigns a pooled spray emitter to a wheel (or keeps the one it has), places it at the wheel and sets its rate
         /// from speed × current wetness. Call every frame while the vehicle moves; emitters not refreshed for
-        /// vehicleSprayTimeoutS are released. Safe without a RainEffects instance (pool is created on demand).
+        /// vehicleSprayTimeoutS are released. The emitter stays in the pool's hierarchy: the wheel mesh spins, so the cone
+        /// takes its direction from the wheel's parent (the vehicle body) and trails the vehicle. Safe without a
+        /// RainEffects instance (the pool is created on demand).
         /// </summary>
         public static void VehicleSpray(Transform wheel, float speedMs)
         {
             if (wheel == null) return;
             float now = Time.time;
-            PruneVehicleSprays(now);
+            if (lastPruneFrame != Time.frameCount) PruneVehicleSprays(now);
             float wetness = GameServices.Weather != null ? GameServices.Weather.Wetness : 0f;
             float rate = SprayRateFor(speedMs, wetness);
+            Vector3 position = wheel.position;
+            var player = GameServices.Player;
+            if (player != null && player.Transform != null && (position - player.Transform.position).sqrMagnitude > sprayMaxDistance * sprayMaxDistance) rate = 0f;
             SprayEmitter emitter = null;
             SprayEmitter free = null;
             for (int i = 0; i < vehicleSprays.Count; i++)
@@ -449,11 +531,16 @@ namespace NoHesi.Environment
                 }
                 emitter = free;
                 emitter.AttachedTo = wheel;
-                emitter.Ps.transform.SetParent(wheel, false);
-                emitter.Ps.transform.localPosition = Vector3.zero;
-                emitter.Ps.transform.localRotation = Quaternion.LookRotation(new Vector3(0f, 0.45f, -1f), Vector3.up);
+            }
+            else if (rate <= 0.01f)
+            {
+                Detach(emitter);   // dry, stopped or out of sight: free the emitter for another vehicle
+                return;
             }
             emitter.LastRefresh = now;
+            var body = wheel.parent != null ? wheel.parent : wheel;
+            Vector3 forward = body.forward, up = body.up;
+            emitter.Ps.transform.SetPositionAndRotation(position, Quaternion.LookRotation(up * 0.45f - forward, up));
             var em = emitter.Ps.emission;
             em.rateOverTime = rate;
             var main = emitter.Ps.main;
@@ -462,11 +549,13 @@ namespace NoHesi.Environment
 
         static void PruneVehicleSprays(float now)
         {
+            lastPruneFrame = Time.frameCount;
             for (int i = vehicleSprays.Count - 1; i >= 0; i--)
             {
                 var e = vehicleSprays[i];
                 if (e.Ps == null) { vehicleSprays.RemoveAt(i); continue; }
-                if (e.AttachedTo == null) continue;
+                if (ReferenceEquals(e.AttachedTo, null)) continue;
+                if (e.AttachedTo == null) { Detach(e); continue; }   // the vehicle was destroyed
                 if (!e.AttachedTo.gameObject.activeInHierarchy || now - e.LastRefresh > sprayTimeout) Detach(e);
             }
         }
@@ -476,8 +565,13 @@ namespace NoHesi.Environment
             e.AttachedTo = null;
             var em = e.Ps.emission;
             em.rateOverTime = 0f;
-            if (sprayPoolRoot == null) sprayPoolRoot = new GameObject("VehicleSprayPool").transform;
-            e.Ps.transform.SetParent(sprayPoolRoot, false);
+        }
+
+        /// <summary>The emitter currently assigned to a wheel, or null (tests, debugging).</summary>
+        public static ParticleSystem VehicleSprayOf(Transform wheel)
+        {
+            for (int i = 0; i < vehicleSprays.Count; i++) if (vehicleSprays[i].Ps != null && vehicleSprays[i].AttachedTo == wheel && wheel != null) return vehicleSprays[i].Ps;
+            return null;
         }
 
         /// <summary>Number of vehicle spray emitters currently attached to wheels.</summary>

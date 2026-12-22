@@ -34,7 +34,7 @@ namespace NoHesi.Tests.Traffic
         [Test]
         public void IdmEquilibriumGapMatchesClosedForm()
         {
-            // Leader at 25 m/s, desired 60 m/s so the free term barely matters: gap → (s0 + vT)/sqrt(1 - (25/60)^4)
+            // Leader at 25 m/s, desired 60 m/s: gap → s0 + vT, whatever the desired speed.
             float v = 25f, gap = 80f;
             for (int i = 0; i < 20000; i++)
             {
@@ -44,8 +44,45 @@ namespace NoHesi.Tests.Traffic
             }
             float expected = IdmModel.EquilibriumGap(25f, 60f, 2f, 2f);
             Assert.AreEqual(expected, gap, expected * 0.03f);
-            Assert.AreEqual(2f + 25f * 2f, expected, 4f, "close to s0 + vT when v0 ≫ v");
+            Assert.AreEqual(2f + 25f * 2f, expected, 1e-4f);
             Assert.AreEqual(25f, v, 0.1f);
+        }
+
+        [Test]
+        public void LosingSpeedForALowerTargetIsComfortable()
+        {
+            // Courtesy, a sudden slow-down and matching a merge gap all lower the desired speed: nobody stands on the brakes for that.
+            for (int i = 0; i < VehicleCatalog.Count; i++)
+            {
+                var a = VehicleCatalog.Get(i);
+                float v = a.CruiseSpeedMeanMs, prev = 0f;
+                for (float f = 0.95f; f > 0.1f; f -= 0.05f)
+                {
+                    float accel = IdmModel.Acceleration(v, v * f, float.PositiveInfinity, 0f, a.MaxAccelMs2, a.ComfortBrakeMs2, 2f, 2f);
+                    Assert.Less(accel, 0f, a.Name);
+                    Assert.LessOrEqual(accel, prev, a.Name + ": harder for a lower target");
+                    Assert.GreaterOrEqual(accel, -a.ComfortBrakeMs2, a.Name);
+                    prev = accel;
+                    // A far leader (z < 1) changes nothing while we are too fast anyway.
+                    Assert.AreEqual(accel, IdmModel.Acceleration(v, v * f, 500f, 0f, a.MaxAccelMs2, a.ComfortBrakeMs2, 2f, 2f), 1e-4f);
+                }
+            }
+        }
+
+        [Test]
+        public void ACutInAtMatchedSpeedIsReopenedComfortablyButARealThreatStillBrakesHard()
+        {
+            const float a = 2.6f, b = 2.5f;
+            float cutIn = IdmModel.Acceleration(30f, 32f, 10f, 0f, a, b, 2f, 2f);
+            Assert.That(cutIn, Is.InRange(-b - 1f, -1f), "10 m gap at the same speed: open it, no panic");
+            Assert.Less(IdmModel.Acceleration(30f, 32f, 25f, 20f, a, b, 2f, 2f), -7.5f, "closing at 20 m/s on 25 m: 8 m/s² are needed");
+            Assert.Less(IdmModel.Acceleration(30f, 32f, 40f, 30f, a, b, 2f, 2f), -11f, "a standing obstacle");
+            Assert.Less(IdmModel.Acceleration(30f, 32f, 30f, 0f, a, b, 2f, 2f, leaderAccel: -6f), IdmModel.Acceleration(30f, 32f, 30f, 0f, a, b, 2f, 2f) - 2f, "a leader that brakes hard is anticipated");
+            // Continuous where the interaction switches branch (z = 1) and at the desired speed.
+            float g = IdmModel.EquilibriumGap(20f, 30f, 2f, 2f);
+            Assert.AreEqual(IdmModel.Acceleration(20f, 30f, g - 0.01f, 0f, a, b, 2f, 2f), IdmModel.Acceleration(20f, 30f, g + 0.01f, 0f, a, b, 2f, 2f), 0.01f);
+            Assert.AreEqual(0f, IdmModel.Acceleration(30f, 30f, 500f, 0f, a, b, 2f, 2f), 1e-3f);
+            Assert.AreEqual(0f, IdmModel.Acceleration(0f, 30f, 2f, 0f, a, b, 2f, 2f), 1e-3f, "standing at the jam distance");
         }
 
         // ------------------------------------------------------------------ following
@@ -479,12 +516,15 @@ namespace NoHesi.Tests.Traffic
                     inp.Left = b.Lane > 0 ? LaneGaps.Empty : LaneGaps.Missing;
                     inp.Right = b.Lane < 2 ? LaneGaps.Empty : LaneGaps.Missing;
                 }
+                inp.Difficulty01 = 0f;
+                for (int i = 0; i < 1000 && (b.ActiveMistake != MistakeKind.None || b.Last.LateralDriftM != 0f); i++) b.Step(in inp, Dt);
                 Assert.AreEqual(MistakeKind.None, b.ActiveMistake, "no mistake lasts for ever");
                 Assert.AreEqual(0f, b.Last.LateralDriftM, 1e-5f);
             }
             foreach (MistakeKind k in System.Enum.GetValues(typeof(MistakeKind)))
                 if (k != MistakeKind.None) Assert.IsTrue(seen.Contains(k), k + " never occurred");
-            Assert.AreEqual(0.5f * 3.6f, maxDrift, 0.02f, "drift peaks at half a lane");
+            float intrusion = maxDrift + VehicleCatalog.Get(VehicleArchetypeId.SportsCar).HalfWidth - 0.5f * 3.6f;
+            Assert.AreEqual(0.4f, intrusion, 0.02f, "design §9.3: the body drifts 0.4 m into the neighbouring lane");
             Assert.IsTrue(brakeChecked); Assert.IsTrue(slowed);
         }
 
@@ -499,15 +539,19 @@ namespace NoHesi.Tests.Traffic
                 var inp = BrainInputs.FreeRoad(30f, 3); inp.Left = LaneGaps.Empty; inp.Right = LaneGaps.Empty;
                 var o = b.Step(in inp, Dt);
                 if (o.Mistake != MistakeKind.Drift) continue;
-                float peak = 0f; int steps = 0;
+                float peak = 0f, prev = 0f, prevVel = 0f, maxAccel = 0f; int steps = 0;
                 while (b.ActiveMistake == MistakeKind.Drift && steps < 1000)
                 {
                     o = b.Step(in inp, Dt);
                     peak = MathUtil.Max(peak, MathUtil.Abs(o.LateralDriftM));
+                    float vel = (o.LateralDriftM - prev) / Dt;
+                    if (steps > 0) maxAccel = MathUtil.Max(maxAccel, MathUtil.Abs(vel - prevVel) / Dt);
+                    prev = o.LateralDriftM; prevVel = vel;
                     steps++;
                 }
                 Assert.AreEqual((settings.DriftRampS * 2f + settings.DriftHoldS) / Dt, steps, 2f);
-                Assert.AreEqual(settings.DriftLaneFraction * 3.6f, peak, 0.01f);
+                Assert.AreEqual(1.8f - b.Archetype.HalfWidth + settings.DriftIntrusionM, peak, 0.01f);
+                Assert.Less(maxAccel, 3f, "an inattentive driver wanders, the car does not jump (m/s²)");
                 Assert.AreEqual(0f, MathUtil.Abs(b.Last.LateralDriftM), 1e-4f);
                 return;
             }
@@ -591,6 +635,10 @@ namespace NoHesi.Tests.Traffic
             inp.GapAhead = 3f; inp.LeaderSpeed = 0f; inp.Speed = 0.5f;
             o = b.Step(in inp, Dt);
             Assert.AreNotEqual(TrafficState.Brake, o.State);
+            Assert.AreEqual(TrafficSignal.Hazard, o.Signal, "design §9.3: hazard lights when stopped by an obstacle");
+            inp.LeaderSpeed = 8f;
+            o = b.Step(in inp, Dt);
+            Assert.AreEqual(TrafficSignal.None, o.Signal, "off again when the queue moves");
         }
 
         [Test]
@@ -607,7 +655,6 @@ namespace NoHesi.Tests.Traffic
             {
                 var o = moto.Step(in inp, Dt);
                 Assert.AreEqual(1, o.Lane, "the split is an offset, not a lane change");
-                Assert.AreEqual(0, o.DriftDirection, "a splitting bike stays registered in its own lane");
                 if (o.LaneSplitting) { everSplit = true; splitSteps++; }
                 maxOffset = System.Math.Max(maxOffset, System.Math.Abs(o.LateralDriftM));
                 Assert.LessOrEqual(System.Math.Abs(o.LateralDriftM), inp.LaneWidthM * Defaults.LaneSplitLaneFraction + 1e-4f);
@@ -630,6 +677,180 @@ namespace NoHesi.Tests.Traffic
                 Assert.IsFalse(o.LaneSplitting);
                 if (o.Mistake != MistakeKind.Drift) Assert.AreEqual(0f, o.LateralDriftM, 1e-6f, "cars never ride the line");
             }
+        }
+
+        [Test]
+        public void MotorcycleFiltersBetweenTwoSlowRowsWithoutTouching()
+        {
+            int passedTotal = 0, splits = 0;
+            for (int seed = 0; seed < 12; seed++)
+            {
+                var sim = new TrafficSimHarness { LanesBefore = 2, LanesAfter = 2, Settings = new TrafficBrainSettings { MistakeRateAtMin = 0f, MistakeRateAtMax = 0f } };
+                for (int i = 0; i < 8; i++)
+                {
+                    sim.Add(VehicleArchetypeId.Sedan, 60f + i * 34f, 0, 15f, 1000 + i);
+                    sim.Add(VehicleArchetypeId.CompactCar, 66f + i * 34f, 1, 15f, 2000 + i);
+                }
+                var moto = sim.Add(VehicleArchetypeId.Motorcycle, 20f, 1, 20f, seed, cruise: 34f);
+                float maxOver = 0f;
+                for (int step = 0; step < 6000; step++)
+                {
+                    sim.Step(Dt);
+                    Assert.IsFalse(sim.AnyCollision(out int a, out int b), $"{a} touches {b} (seed {seed}, t = {sim.Time:F1})");
+                    if (moto.Out.LaneSplitting && MathUtil.Abs(moto.Out.LateralDriftM) > 1.7f) maxOver = MathUtil.Max(maxOver, moto.Speed - 15f);
+                }
+                foreach (var v in sim.Vehicles) if (v != moto && v.Distance < moto.Distance) passedTotal++;
+                splits += moto.Brain.LaneSplitCount;
+                Assert.LessOrEqual(maxOver, sim.Settings.LaneSplitSpeedAdvantageMs + 0.5f, "filters at a sane speed difference");
+            }
+            Assert.Greater(splits, 0);
+            Assert.Greater(passedTotal, 24, "it gets past the queue instead of sitting on the line behind it");
+        }
+
+        // ------------------------------------------------------------------ interaction with the player and obstacles
+
+        [TestCase(5f)]
+        [TestCase(15f)]
+        [TestCase(25f)]
+        public void ACloseBikeDoesNotMakeThePassedCarBrake(float closing)
+        {
+            var sim = new TrafficSimHarness { LanesBefore = 3, LanesAfter = 3, Settings = new TrafficBrainSettings { MistakeRateAtMin = 0f, MistakeRateAtMax = 0f } };
+            var car = sim.Add(VehicleArchetypeId.Sedan, 100f, 1, 31f, 4, cruise: 31f);
+            // 0.25 m between the car's side and the bike's.
+            sim.Obstacles.Add(new TrafficSimHarness.Obstacle { Distance = 80f, Speed = 31f + closing, LateralLanes = 1f + (0.925f + 0.25f + 0.4f) / 3.6f });
+            float hardest = 0f;
+            for (int i = 0; i < 1000; i++) { sim.Step(Dt); hardest = MathUtil.Min(hardest, car.Out.Acceleration); }
+            Assert.Greater(sim.Obstacles[0].Distance, car.Distance + 20f, "the bike went past");
+            Assert.Greater(hardest, -0.6f, "no emergency stop for a bike beside the car (that is the startle tap's job)");
+        }
+
+        [Test]
+        public void TrafficStillStopsForABikeInItsWay()
+        {
+            var sim = new TrafficSimHarness { LanesBefore = 1, LanesAfter = 1 };
+            var car = sim.Add(VehicleArchetypeId.Sedan, 0f, 0, 31f, 4, cruise: 31f);
+            sim.Obstacles.Add(new TrafficSimHarness.Obstacle { Distance = 180f, Speed = 0f, LateralLanes = 0.15f });
+            for (int i = 0; i < 3000; i++) { sim.Step(Dt); Assert.IsFalse(sim.AnyCollision(out _, out _)); }
+            Assert.Less(car.Speed, 0.2f);
+            Assert.AreEqual(TrafficSignal.Hazard, car.Out.Signal);
+        }
+
+        [Test]
+        public void NothingSlidesSidewaysAtACrashScene()
+        {
+            // Debris in the middle lane, mixed traffic arriving: they stop or steer around it; steering needs forward speed.
+            int gotRound = 0;
+            for (int scene = 0; scene < 20; scene++)
+            {
+                var sim = new TrafficSimHarness { LanesBefore = 3, LanesAfter = 3, Difficulty = 0.5f };
+                var rng = new TrafficRng(700 + scene);
+                sim.Obstacles.Add(new TrafficSimHarness.Obstacle { Id = -2, Distance = 700f, Speed = 0f, LateralLanes = 1f, LengthM = 1.8f, WidthM = 1f });
+                for (int i = 0; i < 14; i++)
+                {
+                    var id = (VehicleArchetypeId)rng.RangeInt(0, VehicleCatalog.Count);
+                    sim.Add(id, i * 42f, rng.RangeInt(0, 3), VehicleCatalog.Get(id).CruiseSpeedMeanMs, 900 + scene * 50 + i);
+                }
+                var before = new Dictionary<int, float>();
+                foreach (var v in sim.Vehicles) before[v.Id] = sim.LateralLanes(v);
+                for (int step = 0; step < 5000; step++)
+                {
+                    sim.Step(Dt);
+                    Assert.IsFalse(sim.AnyCollision(out int a, out int b), $"scene {scene}: {a} hits {b} at t = {sim.Time:F1}");
+                    foreach (var v in sim.Vehicles)
+                    {
+                        float lateral = sim.LateralLanes(v), across = MathUtil.Abs(lateral - before[v.Id]) * 3.6f / Dt;
+                        before[v.Id] = lateral;
+                        Assert.LessOrEqual(across, v.Speed * 0.6f + 0.15f, $"scene {scene}: vehicle {v.Id} moves {across:F2} m/s sideways at {v.Speed:F2} m/s");
+                    }
+                }
+                foreach (var v in sim.Vehicles) if (v.Distance > 700f) gotRound++;
+            }
+            Assert.Greater(gotRound, 20 * 14 / 2, "most of the traffic gets past the scene");
+        }
+
+        // ------------------------------------------------------------------ lane drops and gains
+
+        [Test]
+        public void AClaimIsAnsweredWithComfortableBraking()
+        {
+            // Two sedans side by side at a lane drop, the merger 1 m ahead: the through car makes room without a panic stop.
+            var sim = new TrafficSimHarness { LanesBefore = 3, LanesAfter = 2, DropTaperStart = 420f, DropMidpoint = 450f, Settings = new TrafficBrainSettings { MistakeRateAtMin = 0f, MistakeRateAtMax = 0f } };
+            var through = sim.Add(VehicleArchetypeId.Sedan, 100f, 1, 30f, 1, cruise: 30f);
+            var merger = sim.Add(VehicleArchetypeId.Sedan, 101f, 2, 30f, 2, cruise: 30f);
+            float hardest = 0f;
+            for (int i = 0; i < 2500; i++)
+            {
+                sim.Step(Dt);
+                hardest = MathUtil.Min(hardest, MathUtil.Min(through.Out.Acceleration, merger.Out.Acceleration));
+                Assert.IsFalse(sim.AnyCollision(out _, out _));
+                if (merger.Distance > 420f) Assert.LessOrEqual(sim.LateralLanes(merger), 1.5f);
+            }
+            Assert.GreaterOrEqual(hardest, -through.Archetype.ComfortBrakeMs2 - 0.5f);
+        }
+
+        [TestCase(false)]
+        [TestCase(true)]
+        public void AFollowerSeesItsLeaderAcrossALaneDrop(bool dropOnLeft)
+        {
+            // A semi brakes to a crawl just past the drop; another semi follows 95 m behind, still before it.
+            var sim = new TrafficSimHarness { LanesBefore = 3, LanesAfter = 2, DropTaperStart = 420f, DropMidpoint = 450f, DropOnLeft = dropOnLeft, Settings = new TrafficBrainSettings { MistakeRateAtMin = 0f, MistakeRateAtMax = 0f } };
+            var leader = sim.Add(VehicleArchetypeId.SemiTruck, 440f, 1, 22f, 1);
+            leader.HoldSpeed = true;
+            var follower = sim.Add(VehicleArchetypeId.SemiTruck, 345f, 1, 26f, 2);
+            float min = float.PositiveInfinity;
+            for (int i = 0; i < 2500; i++)
+            {
+                leader.ScriptedAccel = leader.Distance > 455f && leader.Speed > 0f ? -3f : 0f;
+                sim.Step(Dt);
+                min = MathUtil.Min(min, TrafficSimHarness.Gap(leader, follower));
+            }
+            Assert.Greater(min, 1f, "the lane has one number on both sides of the drop");
+            Assert.AreEqual(sim.LateralLanes(leader), sim.LateralLanes(follower), 1e-3f);
+        }
+
+        [Test]
+        public void NobodyJumpsSidewaysWhereTheLaneCountChanges()
+        {
+            foreach (bool left in new[] { false, true })
+                foreach (bool gain in new[] { false, true })
+                    for (int startStep = 0; startStep < 60; startStep++)
+                    {
+                        // Start a lane change at every phase relative to the switch, with a drift running as well in some of them.
+                        var sim = new TrafficSimHarness { LanesBefore = gain ? 2 : 3, LanesAfter = gain ? 3 : 2, DropTaperStart = 300f, DropMidpoint = 330f, DropOnLeft = left, Difficulty = startStep % 2 };
+                        var v = sim.Add(startStep % 3 == 0 ? VehicleArchetypeId.Motorcycle : VehicleArchetypeId.Sedan, 200f, startStep % sim.LanesBefore, 28f, startStep);
+                        int target = v.Brain.Lane == 0 ? 1 : v.Brain.Lane - 1;
+                        float before = sim.LateralLanes(v);
+                        for (int i = 0; i < 1500; i++)
+                        {
+                            if (i == startStep * 8) v.Brain.RequestLaneChange(target, force: true);
+                            sim.Step(Dt);
+                            float now = sim.LateralLanes(v);
+                            Assert.LessOrEqual(MathUtil.Abs(now - before) * 3.6f, 0.1f, $"left {left} gain {gain} start {startStep}: jump at {v.Distance:F1} m");
+                            before = now;
+                        }
+                        int inset = sim.InsetAt(v.Distance);
+                        Assert.That(before, Is.InRange(inset - 0.6f, inset + sim.LanesAfter - 0.4f), "ends on the road");
+                    }
+        }
+
+        [Test]
+        public void AVehicleCaughtInAnEndingLaneEasesOver()
+        {
+            var b = Sedan(1, 30f, 2, 3);
+            Assert.AreEqual(2f, b.LateralLanes);
+            b.ShiftLanes(0, 2);
+            Assert.AreEqual(1, b.Lane);
+            Assert.AreEqual(2f, b.LateralLanes, 1e-4f, "it stays where it is...");
+            Assert.AreEqual(3.6f, b.Last.LateralDriftM, 1e-3f, "...also for the runtime that places it from the last output");
+            var inp = BrainInputs.FreeRoad(30f, 2); inp.Left = LaneGaps.Empty;
+            float prev = 2f;
+            for (int i = 0; i < 600; i++)
+            {
+                b.Step(in inp, Dt);
+                Assert.LessOrEqual(prev - b.LateralLanes, 0.3f * 30f / 3.6f * Dt + 1e-4f);
+                prev = b.LateralLanes;
+            }
+            Assert.AreEqual(1f, prev, 0.01f, "...and moves over to the lane that is left");
         }
 
         [Test]

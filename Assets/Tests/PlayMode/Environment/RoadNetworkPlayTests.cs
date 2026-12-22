@@ -152,6 +152,24 @@ namespace NoHesi.Tests.PlayMode.Environment
             Assert.AreEqual(2, road.OppositeLaneCount(segStart + 200f));
             Assert.Less(road.OppositeForward(segStart + 200f).z, -0.99f);
             Assert.Less(road.OppositeLaneCenter(segStart + 200f, 0).x, 0f);
+
+            // The closed lane is fenced off (design §5.4): the median barrier follows the taper on both carriageways.
+            yield return new WaitForFixedUpdate();
+            int walls = Layers.Mask(Layers.Environment);
+            float gap = road.Spline.MedianHalfWidth - road.profile.medianBarrierThickness * 0.5f;   // barrier face to lane edge
+            foreach (float d in new[] { segStart + 100f, segStart + 200f, 700f })
+            {
+                var at = road.SampleAt(d);
+                Assert.IsTrue(Physics.Raycast(at.Center + Vector3.up * 0.5f, -at.Right, out var wall, 40f, walls), $"no median barrier at {d}");
+                Assert.AreEqual(at.LaneCount * 1.8f + gap, wall.distance, 0.1f, $"the barrier stands beside the innermost open lane at {d}");
+                Assert.Greater(Vector3.Dot(wall.normal, at.Right), 0.99f);
+                var opposite = road.SampleOpposite(d);
+                Assert.IsTrue(Physics.Raycast(opposite.Center + Vector3.up * 0.5f, -opposite.Right, out wall, 40f, walls));
+                Assert.AreEqual(opposite.LaneCount * 1.8f + gap, wall.distance, 0.1f, "mirrored for the oncoming side");
+            }
+            // The barrier has a top a falling rider lands on.
+            Assert.IsTrue(Physics.Raycast(new Vector3(0.1f, 3f, 0f), Vector3.down, out var top, 5f, walls));
+            Assert.AreEqual(road.profile.medianBarrierHeight, top.point.y, 0.02f);
         }
 
         [UnityTest]
@@ -197,6 +215,35 @@ namespace NoHesi.Tests.PlayMode.Environment
         }
 
         [UnityTest]
+        public IEnumerator BridgesStandInTheSeaAndOverpassesCrossLand()
+        {
+            var plan = new List<RoadSegmentPlan>
+            {
+                RoadSegmentPlan.HillOrDip(RoadSegmentKind.Hill, 500f, 7f, 2),
+                RoadSegmentPlan.Elevated(RoadSegmentKind.Bridge, 500f, 10f, 2),
+                RoadSegmentPlan.Elevated(RoadSegmentKind.Overpass, 400f, 8f, 2),
+                RoadSegmentPlan.Straight(300f, 2)
+            };
+            road.SetPlan(plan);
+            road.EnsureGenerated(1500f);
+            yield return new WaitForFixedUpdate();
+            Assert.Greater(road.SampleAt(road.Spline.SegmentStart(1)).Center.y, 20f, "the bridge starts high above the sea");
+            Renderer bridge = null;
+            foreach (var r in roadGo.GetComponentsInChildren<MeshRenderer>())
+                if (r.name == "Structure" && r.transform.parent.name == "RoadSegment 1") bridge = r;
+            Assert.IsNotNull(bridge);
+            Assert.LessOrEqual(bridge.bounds.min.y, road.profile.seaBedY + 0.1f, "its pillars reach the sea bed");
+            // Under and beside the deck of the overpass there is ground.
+            var mid = road.SampleAt((road.Spline.SegmentStart(2) + road.Spline.SegmentEnd(2)) * 0.5f);
+            foreach (float lateral in new[] { 20f, 0f })
+            {
+                var from = mid.Center + mid.Right * lateral - Vector3.up * (lateral > 0f ? -1f : 2f);
+                Assert.IsTrue(Physics.Raycast(from, Vector3.down, out var ground, 20f, Layers.Mask(Layers.Road)), $"no ground at lateral {lateral}");
+                Assert.AreEqual(mid.Center.y - 8f, ground.point.y, 0.6f);
+            }
+        }
+
+        [UnityTest]
         public IEnumerator StreetsOpenAtIntersectionsCarryOncomingTrafficAndStayClosedElsewhere()
         {
             // Design §5.3: highway → ramp → city street (four-way intersections) → boulevard (T junctions on the city side) → ramp → highway.
@@ -231,6 +278,16 @@ namespace NoHesi.Tests.PlayMode.Environment
             var hw = road.SampleAt(0f);
             Assert.IsTrue(Physics.Raycast(hw.Center + Vector3.up * 0.5f, -hw.Right, out hit, 80f, walls), "median barrier on the highway");
             Assert.Less(hit.distance, 2f * 3.6f);
+            // The barrier ends in a wall where the flat street median runs into the exit ramp's barrier (and at the entry ramp).
+            foreach (float d in new[] { 1140f, 360f })
+            {
+                var end = road.SampleAt(d);
+                Vector3 ahead = d > 750f ? end.Forward : -end.Forward;
+                var onMedian = end.Center - end.Right * (road.Spline.MedianHalfWidth + 3.6f) + Vector3.up * 0.4f;
+                Assert.IsTrue(Physics.Raycast(onMedian, ahead, out hit, 30f, walls), $"end face of the median barrier seen from {d}");
+                Assert.AreEqual(10f, hit.distance, 0.5f);
+                Assert.Less(Vector3.Dot(hit.normal, ahead), -0.99f);
+            }
             // City street between two intersections: closed on the right, and no median barrier on the left (the far side barrier is hit).
             var block = road.SampleAt(495f);
             Assert.IsTrue(Physics.Raycast(block.Center + Vector3.up * 0.5f, block.Right, out hit, 80f, walls), "barrier between intersections");
@@ -263,8 +320,21 @@ namespace NoHesi.Tests.PlayMode.Environment
             Assert.Greater(road.SampleAt(700f).Center.y, 3f, "the entry ramp climbed");
 
             // Dressing: one traffic light per direction at each of the five intersections.
-            Assert.AreEqual(road.LiveSegmentCount, city.LiveSegmentCount);
+            Assert.AreEqual(road.LiveSegmentCount, city.LiveSegmentCount + city.WaitingSegmentCount);
             Assert.AreEqual(10, city.LiveSignalCount);
+
+            // The palms down the boulevard's median are solid (nothing separates them from the lanes) and keep out of the junctions.
+            int solidPalms = 0;
+            foreach (var c in roadGo.GetComponentsInChildren<CapsuleCollider>())
+            {
+                if (!c.enabled || c.name != "Palm") continue;
+                solidPalms++;
+                Assert.AreEqual(Layers.Environment, c.gameObject.layer);
+                var s = road.Sample(c.transform.position);
+                Assert.AreEqual(RoadSegmentKind.Boulevard, road.SegmentKindAt(s.DistanceAlong));
+                Assert.Greater(Mathf.Min(Mathf.Abs(s.DistanceAlong - 865f), Mathf.Abs(s.DistanceAlong - 1035f)), road.profile.crossStreetWidthM * 0.5f + 3f, "no palm in a junction");
+            }
+            Assert.Greater(solidPalms, 10);
         }
     }
 }

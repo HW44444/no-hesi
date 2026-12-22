@@ -17,6 +17,12 @@ namespace NoHesi.Core.Traffic
         public float AheadSpeed;
         public float GapBehind;
         public float BehindSpeed;
+        /// <summary>Deceleration the one behind brakes with (spawn checks); 0 = unknown.</summary>
+        public float BehindBrakeMs2;
+        /// <summary>A vehicle (not the player or debris) overlaps us lengthwise in this lane.</summary>
+        public bool VehicleAlongside;
+        /// <summary>The line between our lane and this one is taken beside us (another bike, or a body too wide to pass there).</summary>
+        public bool LineBlocked;
 
         public static LaneGaps Missing => new LaneGaps { Exists = false, GapAhead = float.PositiveInfinity, GapBehind = float.PositiveInfinity };
         public static LaneGaps Empty => new LaneGaps { Exists = true, GapAhead = float.PositiveInfinity, GapBehind = float.PositiveInfinity };
@@ -24,13 +30,29 @@ namespace NoHesi.Core.Traffic
             => new LaneGaps { Exists = true, GapAhead = gapAhead, AheadSpeed = aheadSpeed, GapBehind = gapBehind, BehindSpeed = behindSpeed };
     }
 
-    /// <summary>Everything the brain sees in one step. Filled by the TrafficManager from the lane registry and the road.</summary>
+    /// <summary>A road user to keep a distance to. Exists = false: nobody.</summary>
+    public struct LeaderInfo
+    {
+        public bool Exists;
+        public float Gap;
+        public float Speed;
+        public float Accel;
+    }
+
+    /// <summary>Everything the brain sees in one step. Filled by <see cref="LaneRegistry.Sense"/> and, for the road, by the TrafficManager.</summary>
     public struct BrainInputs
     {
         public float Speed;
-        /// <summary>Bumper-to-bumper gap to the vehicle ahead in the current lane; +∞ when none.</summary>
+        /// <summary>Bumper-to-bumper gap to the nearest road user ahead whose body is in our way where we are now; +∞ when none.</summary>
         public float GapAhead;
         public float LeaderSpeed;
+        public float LeaderAccel;
+        /// <summary>The leader we will meet where the present lateral manoeuvre takes us (target lane, or back in our lane), if it is another one.</summary>
+        public LeaderInfo PathLeader;
+        /// <summary>A merger ahead that signals into our lane but has not moved yet: open a gap for it, comfortably.</summary>
+        public LeaderInfo Claim;
+        /// <summary>Who occupies our own lane, in our way or not (matters to a motorcycle on the lane line). Exists = false: not known.</summary>
+        public LaneGaps Own;
         public LaneGaps Left, Right;
         public int LaneCount;
         public float LaneWidthM;
@@ -56,20 +78,18 @@ namespace NoHesi.Core.Traffic
         public int TargetLane;
         /// <summary>Eased 0..1 progress from Lane to TargetLane.</summary>
         public float LateralBlend;
-        /// <summary>Extra lateral offset in metres (mistake drift), + = right.</summary>
+        /// <summary>Extra lateral offset in metres (mistake drift, lane splitting, easing back onto a lane centre), + = right.</summary>
         public float LateralDriftM;
         public TrafficSignal Signal;
         public bool BrakeLights;
         public TrafficState State;
         public MistakeKind Mistake;
-        /// <summary>True while the vehicle physically occupies both lanes (register it in both).</summary>
+        /// <summary>True while a lane change moves the vehicle between its two lanes.</summary>
         public bool IsMovingLaterally;
         /// <summary>True while signalling before a lane change / merge.</summary>
         public bool IsSignalling;
         /// <summary>True while a merger signals: the vehicle behind in the target lane treats it as its leader (zip courtesy).</summary>
         public bool ClaimsTargetLane;
-        /// <summary>−1 / +1 while a Drift mistake moves the vehicle toward the left / right neighbour lane (it occupies that lane too); 0 otherwise.</summary>
-        public int DriftDirection;
         /// <summary>True while a startle brake tap is active (design §9.3: the driver the player just buzzed taps the brake and honks).</summary>
         public bool Startled;
         /// <summary>True while a motorcycle rides the lane line between two lanes (design §9.1: lane-splits occasionally).</summary>
@@ -109,13 +129,11 @@ namespace NoHesi.Core.Traffic
         public float MergeMinGapFactor = 0.35f;
         /// <summary>Desired speed falls to this fraction while a merger waits for a gap at the taper.</summary>
         public float MergeSlowdownFactor = 0.5f;
-        /// <summary>Within this distance of the taper the merge is forced (the lane is physically ending).</summary>
+        /// <summary>Within this distance of the taper the merge is forced (the lane is physically ending) unless another vehicle is right beside: then the merger brakes and drops in behind it.</summary>
         public float MergeForceDistanceM = 15f;
         /// <summary>A lane drop whose taper start is further behind than this has been passed and is ignored.</summary>
         public float LaneDropPassedM = 35f;
-        /// <summary>While waiting to merge, match the target lane's leader when it is within this distance.</summary>
-        public float MergeMatchLeaderWithinM = 80f;
-        /// <summary>Hazard lights when a waiting merger has slowed below this speed.</summary>
+        /// <summary>Hazard lights below this speed, for a waiting merger and for a car held up by a stopped obstacle.</summary>
         public float HazardSpeedMs = 3f;
         /// <summary>Desired speed factor when a neighbour signals into the lane ahead (design: ease off 10 %).</summary>
         public float CourtesyFactor = 0.9f;
@@ -125,9 +143,9 @@ namespace NoHesi.Core.Traffic
         public float MistakeCooldownS = 4f;
         public float BrakeCheckS = 1.0f;
         public float BrakeCheckDecelMs2 = 3.0f;
-        /// <summary>Drift mistake: ramp in, hold, ramp out (seconds) at DriftLaneFraction of a lane width.</summary>
-        public float DriftRampS = 0.5f, DriftHoldS = 1.0f;
-        public float DriftLaneFraction = 0.5f;
+        /// <summary>Drift mistake (design §9.3: 0.4 m into the neighbouring lane for 2 s): ramp in, hold, ramp out (seconds) and how far the body reaches over the line.</summary>
+        public float DriftRampS = 1.8f, DriftHoldS = 2.0f;
+        public float DriftIntrusionM = 0.4f;
         /// <summary>A drift only goes toward a neighbouring lane whose nearest vehicles are at least this far away (bumper to bumper).</summary>
         public float DriftClearGapM = 8f;
         public float SuddenSlowS = 3.0f;
@@ -155,6 +173,16 @@ namespace NoHesi.Core.Traffic
         public float LaneSplitRampS = 1.2f;
         /// <summary>Lane-split offset as a fraction of the lane width (0.5 = exactly on the line).</summary>
         public float LaneSplitLaneFraction = 0.5f;
+        /// <summary>A splitting motorcycle filters past the vehicles beside it at most this much faster than the slowest of them (m/s).</summary>
+        public float LaneSplitSpeedAdvantageMs = 5f;
+        /// <summary>Vehicles in the two lanes beside the line set the filtering speed when they are closer than this (m).</summary>
+        public float LaneSplitLookaheadM = 40f;
+        /// <summary>Steepest path a vehicle can take sideways: metres across per metre travelled. A standing vehicle cannot move sideways at all.</summary>
+        public float MaxLateralSlope = 0.3f;
+        /// <summary>Below this speed no voluntary lane change starts unless there is room ahead to steer out.</summary>
+        public float MinLaneChangeSpeedMs = 3f;
+        /// <summary>Room needed to steer out from behind a stopped obstacle (m, bumper to bumper).</summary>
+        public float PullOutRoomM = 12f;
     }
 
     /// <summary>
@@ -194,6 +222,10 @@ namespace NoHesi.Core.Traffic
         float splitTimer, splitEnvelope, splitSign;
         int laneSplitCount;
 
+        float manoeuvreOffset;            // metres, + = right: drift mistake or lane split, limited by how fast we drive
+        float residual, residualVelocity; // lanes, + = right: what is left to ease away when the lane we were in ceases to exist
+        float laneWidth = 3.6f;
+
         BrainOutput last;
 
         public TrafficBrain(TrafficBrainSettings settings, VehicleArchetype archetype, int seed, float cruiseSpeedMs, int lane, int laneCount)
@@ -219,6 +251,7 @@ namespace NoHesi.Core.Traffic
             mistakeCount = 0; mistakeStartedThisStep = false;
             startleTimer = 0f; startleCooldown = 0f; startleCount = 0;
             splitting = false; splitEnding = false; splitTimer = 0f; splitEnvelope = 0f; splitSign = 1f; laneSplitCount = 0;
+            manoeuvreOffset = 0f; residual = 0f; residualVelocity = 0f;
             last = default;
             last.Lane = this.lane; last.TargetLane = targetLane;
         }
@@ -246,6 +279,18 @@ namespace NoHesi.Core.Traffic
         /// <summary>True while a lane split is in progress (including the ramps).</summary>
         public bool IsLaneSplitting => splitting;
         public int LaneSplitCount => laneSplitCount;
+        /// <summary>Where the vehicle is, as a fractional lane index (a whole number is a lane centre).</summary>
+        public float LateralLanes => MathUtil.Lerp(lane, targetLane, MathUtil.SmoothStep(blend)) + residual + manoeuvreOffset / laneWidth;
+        /// <summary>Where the current manoeuvre takes it: the target lane, the lane line of a split, else the centre of its lane.</summary>
+        public float HeadingLanes
+        {
+            get
+            {
+                if (phase == Phase.Moving) return targetLane;
+                if (splitting && !splitEnding) return lane + splitSign * s.LaneSplitLaneFraction;
+                return lane;
+            }
+        }
 
         /// <summary>
         /// The player just buzzed this vehicle (design §9.3: within 0.5 m at over 40 km/h relative). Rolls the startle
@@ -268,22 +313,29 @@ namespace NoHesi.Core.Traffic
         {
             if (newTargetLane < 0 || newTargetLane >= laneCount || newTargetLane == lane) return false;
             if (IsChangingLane && !force) return false;
+            float before = LateralLanes;
             BeginChange(newTargetLane, TrafficState.ChangingLane, s.SignalTimeS, true);
             forced = force;
+            residual += before - LateralLanes;   // interrupting a change that was under way: carry on from here
             return true;
         }
 
         /// <summary>
         /// The road's integer lane count changed under the vehicle: shift indices (delta = −1 after a
-        /// left-side drop, +1 after a left-side gain, 0 for right-side changes) and clamp to the new count.
+        /// left-side drop, +1 after a left-side gain, 0 for right-side changes) and clamp to the new count. The
+        /// vehicle stays where it is: when its lane no longer exists it eases over to the nearest one that does.
         /// </summary>
         public void ShiftLanes(int delta, int newLaneCount)
         {
+            float before = LateralLanes + delta;
             laneCount = MathUtil.Clamp(newLaneCount, 1, 4);
             lane = MathUtil.Clamp(lane + delta, 0, laneCount - 1);
             targetLane = MathUtil.Clamp(targetLane + delta, 0, laneCount - 1);
             if (IsChangingLane && (targetLane == lane || phase == Phase.None)) CompleteChange();
+            residual += before - LateralLanes;
             last.Lane = lane; last.TargetLane = targetLane;
+            last.LateralBlend = MathUtil.SmoothStep(blend);
+            last.LateralDriftM = manoeuvreOffset + residual * laneWidth;
         }
 
         // ------------------------------------------------------------------ step
@@ -292,19 +344,16 @@ namespace NoHesi.Core.Traffic
         {
             if (dt <= 0f) return last;
             mistakeStartedThisStep = false;
-            if (inp.LaneCount >= 1 && inp.LaneCount != laneCount)
-            {
-                laneCount = MathUtil.Clamp(inp.LaneCount, 1, 4);
-                lane = MathUtil.Clamp(lane, 0, laneCount - 1);
-                targetLane = MathUtil.Clamp(targetLane, 0, laneCount - 1);
-                if (IsChangingLane && targetLane == lane) CompleteChange();
-            }
+            if (inp.LaneWidthM > 0.5f) laneWidth = inp.LaneWidthM;
+            if (inp.LaneCount >= 1 && inp.LaneCount != laneCount) ShiftLanes(0, inp.LaneCount);
 
             float d = MathUtil.Clamp01(inp.Difficulty01);
             float headwayScale = MathUtil.Lerp(1f, s.HeadwayScaleAtMax, d);
             float headway = archetype.FollowHeadwayS * headwayScale;
             float v = MathUtil.Max(0f, inp.Speed);
-            float laneWidth = inp.LaneWidthM > 0.5f ? inp.LaneWidthM : 3.6f;
+            // A vehicle steers, it does not slide: the sideways speed is bounded by the speed along the road (1.5 = peak slope of the ease curve).
+            float maxLateralMs = v * s.MaxLateralSlope;
+            float blendRate = MathUtil.Min(1f / MathUtil.Max(0.2f, archetype.LaneChangeDurationS), maxLateralMs / (1.5f * laneWidth));
 
             // ---- lane drop awareness
             float lookahead = MathUtil.Max(archetype.MergeLookaheadM, s.MergeForceDistanceM + 1f);
@@ -323,6 +372,9 @@ namespace NoHesi.Core.Traffic
             float desired = cruiseSpeed;
             if (mistake == MistakeKind.SuddenSlow) desired *= s.SuddenSlowFactor;
             if (inp.NeighbourSignallingIn) desired *= s.CourtesyFactor;
+            if (splitting && !splitEnding) desired = MathUtil.Min(desired, FilteringSpeed(in inp));
+            bool blockedAtLaneEnd = false;
+            LeaderInfo mergeBehind = default;
 
             // ---- state machine
             if (state == TrafficState.Merging && !dropKnown && phase == Phase.Signalling)
@@ -344,22 +396,26 @@ namespace NoHesi.Core.Traffic
                         if (!target.Exists) CancelChange();
                         else
                         {
-                            bool force = inp.LaneDropDistanceM <= s.MergeForceDistanceM;
-                            // Match the surviving lane's flow so the relative speed stays small, and slow down progressively when nobody lets us in.
-                            if (!float.IsInfinity(target.GapAhead) && target.GapAhead < s.MergeMatchLeaderWithinM) desired = MathUtil.Min(desired, MathUtil.Max(1f, target.AheadSpeed));
-                            if (!acceptable) desired = MathUtil.Min(desired, cruiseSpeed * MathUtil.Lerp(1f, s.MergeSlowdownFactor, urgency));
+                            bool lastChance = inp.LaneDropDistanceM <= s.MergeForceDistanceM;
+                            blockedAtLaneEnd = lastChance && target.VehicleAlongside && target.GapAhead <= 0f;   // one that is behind lets us in
+                            bool force = lastChance && !target.VehicleAlongside;
+                            // Zip: drop in behind the vehicle that is ahead of us there, while the one behind sees our claim and
+                            // drops in behind us. Whoever is further back yields, so the two never wait for each other.
+                            // When nobody lets us in, slow down progressively over the last half of the way.
+                            mergeBehind = new LeaderInfo { Exists = !float.IsInfinity(target.GapAhead), Gap = target.GapAhead, Speed = target.AheadSpeed };
+                            if (!acceptable) desired = MathUtil.Min(desired, cruiseSpeed * MathUtil.Lerp(1f, s.MergeSlowdownFactor, 2f * urgency - 1f));
                             if (signalTimer >= signalRequired && (acceptable || force)) { phase = Phase.Moving; blend = 0f; }
                         }
                     }
                     else
                     {
-                        if (!acceptable && !forced) CancelChange();
+                        if ((!acceptable || !RoomToSteerOut(in inp, v)) && !forced) CancelChange();
                         else if (signalTimer >= signalRequired) { phase = Phase.Moving; blend = 0f; }
                     }
                 }
                 else if (phase == Phase.Moving)
                 {
-                    blend += dt / MathUtil.Max(0.2f, archetype.LaneChangeDurationS);
+                    blend += dt * blendRate;
                     bool dangerous = target.Exists && (target.GapAhead < s.JamDistanceM * 0.5f || target.GapBehind < s.JamDistanceM * 0.5f);
                     bool mayAbort = blend < s.AbortBlendMax && !(state == TrafficState.Merging && inp.LaneDropDistanceM <= s.MergeForceDistanceM) && !forced;
                     if (dangerous && mayAbort) phase = Phase.Aborting;
@@ -367,7 +423,7 @@ namespace NoHesi.Core.Traffic
                 }
                 else if (phase == Phase.Aborting)
                 {
-                    blend -= dt / MathUtil.Max(0.2f, archetype.LaneChangeDurationS);
+                    blend -= dt * blendRate;
                     if (blend <= 0f) { blend = 0f; CancelChange(); }
                 }
             }
@@ -379,7 +435,7 @@ namespace NoHesi.Core.Traffic
                     int to = inp.LaneDropsOnLeft ? lane + 1 : lane - 1;
                     if (to >= 0 && to < laneCount) BeginChange(to, TrafficState.Merging, s.SignalTimeS, true);
                 }
-                else if (mistake == MistakeKind.None)
+                else if (mistake == MistakeKind.None && !splitting)
                 {
                     evalTimer += dt;
                     if (evalTimer >= s.OvertakeEvalIntervalS)
@@ -390,18 +446,12 @@ namespace NoHesi.Core.Traffic
                 }
             }
 
-            // ---- acceleration (IDM against the current-lane leader, and the target-lane leader while moving)
-            float closing = float.IsInfinity(inp.GapAhead) ? 0f : v - inp.LeaderSpeed;
-            float accel = IdmModel.Acceleration(v, desired, inp.GapAhead, closing, archetype.MaxAccelMs2, archetype.ComfortBrakeMs2, s.JamDistanceM, headway, s.IdmDelta);
-            if (IsMovingLaterally)
-            {
-                ref readonly LaneGaps t = ref (targetLane < lane ? ref inp.Left : ref inp.Right);
-                if (t.Exists && !float.IsInfinity(t.GapAhead))
-                {
-                    float a2 = IdmModel.Acceleration(v, desired, t.GapAhead, v - t.AheadSpeed, archetype.MaxAccelMs2, archetype.ComfortBrakeMs2, s.JamDistanceM, headway, s.IdmDelta);
-                    if (a2 < accel) accel = a2;
-                }
-            }
+            // ---- acceleration: the most careful of the leader in our way, the one we steer towards and a merger we let in
+            float accel = Follow(v, desired, headway, inp.GapAhead, inp.LeaderSpeed, inp.LeaderAccel);
+            if (inp.PathLeader.Exists) accel = MathUtil.Min(accel, Follow(v, desired, headway, inp.PathLeader.Gap, inp.PathLeader.Speed, inp.PathLeader.Accel));
+            if (inp.Claim.Exists) accel = MathUtil.Min(accel, FollowGently(v, desired, headway, in inp.Claim));
+            if (mergeBehind.Exists) accel = MathUtil.Min(accel, FollowGently(v, desired, headway, in mergeBehind));
+            if (blockedAtLaneEnd) accel = MathUtil.Min(accel, -archetype.ComfortBrakeMs2);
             if (mistake == MistakeKind.BrakeCheck) accel = MathUtil.Min(accel, -s.BrakeCheckDecelMs2);
             if (startleTimer > 0f) accel = MathUtil.Min(accel, -s.StartleDecelMs2);
             accel = MathUtil.Clamp(accel, -archetype.EmergencyBrakeMs2, archetype.MaxAccelMs2);
@@ -414,10 +464,20 @@ namespace NoHesi.Core.Traffic
             TrafficSignal signal = TrafficSignal.None;
             if (IsChangingLane && signalShown && (phase == Phase.Signalling || phase == Phase.Moving)) signal = targetLane < lane ? TrafficSignal.Left : TrafficSignal.Right;
             if (state == TrafficState.Merging && phase == Phase.Signalling && v < s.HazardSpeedMs) signal = TrafficSignal.Hazard;
+            // Design §9.3 Brake: hazard lights for a car brought to a stop by an obstacle (or by the queue behind one).
+            bool queued = inp.GapAhead < s.JamDistanceM + headway * s.HazardSpeedMs && inp.LeaderSpeed < s.ObstacleSpeedMs;
+            if (!IsChangingLane && v < s.HazardSpeedMs && queued) signal = TrafficSignal.Hazard;
 
-            float drift = 0f;
-            if (mistake == MistakeKind.Drift) drift = driftSign * s.DriftLaneFraction * laneWidth * DriftEnvelope(mistakeTimer);
-            if (splitting) drift += splitSign * s.LaneSplitLaneFraction * laneWidth * splitEnvelope;
+            float offset = 0f;
+            if (mistake == MistakeKind.Drift) offset = driftSign * DriftAmplitudeM * DriftEnvelope(mistakeTimer);
+            // A lane change out of a split starts from the line: the split offset fades with the blend.
+            if (splitting) offset += splitSign * s.LaneSplitLaneFraction * laneWidth * MathUtil.SmoothStep(splitEnvelope) * (1f - MathUtil.SmoothStep(blend));
+            manoeuvreOffset = MathUtil.MoveTowards(manoeuvreOffset, offset, maxLateralMs * dt);
+            if (residual != 0f && maxLateralMs > 0.01f)
+            {
+                residual = MathUtil.SmoothDamp(residual, 0f, ref residualVelocity, archetype.LaneChangeDurationS * 0.35f, dt, maxLateralMs / laneWidth);
+                if (MathUtil.Abs(residual) < 1e-4f) { residual = 0f; residualVelocity = 0f; }
+            }
 
             last = new BrainOutput
             {
@@ -425,7 +485,7 @@ namespace NoHesi.Core.Traffic
                 Lane = lane,
                 TargetLane = targetLane,
                 LateralBlend = MathUtil.SmoothStep(blend),
-                LateralDriftM = drift,
+                LateralDriftM = manoeuvreOffset + residual * laneWidth,
                 Signal = signal,
                 BrakeLights = accel < s.BrakeLightThresholdMs2,
                 State = mistake != MistakeKind.None ? TrafficState.Mistake : (IsChangingLane ? state : (braking ? TrafficState.Brake : FollowOrCruise(in inp, v, headway))),
@@ -433,13 +493,23 @@ namespace NoHesi.Core.Traffic
                 IsMovingLaterally = IsMovingLaterally,
                 IsSignalling = phase == Phase.Signalling,
                 ClaimsTargetLane = state == TrafficState.Merging && phase == Phase.Signalling,
-                DriftDirection = mistake == MistakeKind.Drift ? (driftSign < 0f ? -1 : 1) : 0,
                 Startled = startleTimer > 0f,
                 LaneSplitting = splitting
             };
             if (!IsChangingLane && mistake == MistakeKind.None) state = last.State;
             return last;
         }
+
+        float Follow(float v, float desired, float headway, float gap, float leaderSpeed, float leaderAccel)
+            => IdmModel.Acceleration(v, desired, gap, float.IsInfinity(gap) ? 0f : v - leaderSpeed, archetype.MaxAccelMs2, archetype.ComfortBrakeMs2, s.JamDistanceM, headway, s.IdmDelta, leaderAccel);
+
+        /// <summary>Opens a gap behind someone who is not in our way yet: never harder than comfortable.</summary>
+        float FollowGently(float v, float desired, float headway, in LeaderInfo l)
+            => MathUtil.Max(-archetype.ComfortBrakeMs2, Follow(v, desired, headway, l.Gap, l.Speed, l.Accel));
+
+        /// <summary>A vehicle standing (or about to) right behind a stopped obstacle cannot steer around it any more.</summary>
+        bool RoomToSteerOut(in BrainInputs inp, float v)
+            => inp.GapAhead >= s.PullOutRoomM || (inp.LeaderSpeed >= s.ObstacleSpeedMs && v >= s.MinLaneChangeSpeedMs);
 
         TrafficState FollowOrCruise(in BrainInputs inp, float v, float headway)
         {
@@ -451,24 +521,25 @@ namespace NoHesi.Core.Traffic
 
         // ------------------------------------------------------------------ lane splitting (motorcycles)
 
-        bool HeldUp(in BrainInputs inp, float v, float desired, float headway)
-            => !float.IsInfinity(inp.GapAhead) && inp.LeaderSpeed < desired - s.OvertakeSpeedDeficitMs
-               && inp.GapAhead < s.JamDistanceM + s.OvertakeHeadwayFactor * headway * MathUtil.Max(v, 5f);
+        bool HeldUp(float gapAhead, float leaderSpeed, float v, float desired, float headway)
+            => !float.IsInfinity(gapAhead) && leaderSpeed < desired - s.OvertakeSpeedDeficitMs
+               && gapAhead < s.JamDistanceM + s.OvertakeHeadwayFactor * headway * MathUtil.Max(v, 5f);
 
         /// <summary>
-        /// A lane-splitting archetype that is held up behind a slower leader occasionally moves onto the lane line
-        /// (half a lane toward a neighbour lane that is not ending) and rides there for a while; it still follows
-        /// its leader with IDM and stays registered in its own lane, so cars alongside are untouched (an 0.8 m bike
-        /// on the line fits between two lane-centred cars). Any lane change or mistake ends the split.
+        /// A lane-splitting archetype that is held up behind a slower leader occasionally moves onto the lane line (half a
+        /// lane toward a neighbour lane that is not ending) and filters between the two rows: on the line the vehicles
+        /// beside it are no longer in its way, so it passes them at up to LaneSplitSpeedAdvantageMs until its lane is free
+        /// ahead or the hold time is over, and moves back in as soon as there is a gap beside it.
         /// </summary>
         void TickLaneSplit(float dt, in BrainInputs inp, float v, float headway)
         {
             if (!splitting) return;
             float ramp = MathUtil.Max(0.05f, s.LaneSplitRampS);
             splitTimer += dt;
-            bool stillHeldUp = HeldUp(in inp, v, cruiseSpeed, headway);
-            if (!splitEnding && (IsChangingLane || mistake != MistakeKind.None || splitTimer >= s.LaneSplitHoldS || !stillHeldUp || laneCount < 2)) splitEnding = true;
-            if (!splitEnding) splitEnvelope = MathUtil.Min(1f, splitEnvelope + dt / ramp);
+            bool stillHeldUp = inp.Own.Exists ? HeldUp(inp.Own.GapAhead, inp.Own.AheadSpeed, v, cruiseSpeed, headway) : HeldUp(inp.GapAhead, inp.LeaderSpeed, v, cruiseSpeed, headway);
+            bool clearBeside = !inp.Own.Exists || (inp.Own.GapAhead > s.JamDistanceM && inp.Own.GapBehind > s.JamDistanceM);
+            if (!splitEnding && (IsChangingLane || mistake != MistakeKind.None || splitTimer >= s.LaneSplitHoldS || !stillHeldUp || laneCount < 2)) splitEnding = clearBeside;
+            if (!splitEnding || !clearBeside) splitEnvelope = MathUtil.Min(1f, splitEnvelope + dt / ramp);
             else
             {
                 splitEnvelope -= dt / ramp;
@@ -476,13 +547,23 @@ namespace NoHesi.Core.Traffic
             }
         }
 
+        /// <summary>Speed between two rows of vehicles: the slowest one close ahead in either lane plus the filtering advantage.</summary>
+        float FilteringSpeed(in BrainInputs inp)
+        {
+            ref readonly LaneGaps beside = ref (splitSign < 0f ? ref inp.Left : ref inp.Right);
+            float slowest = float.PositiveInfinity;
+            if (inp.Own.Exists && inp.Own.GapAhead < s.LaneSplitLookaheadM) slowest = inp.Own.AheadSpeed;
+            if (beside.Exists && beside.GapAhead < s.LaneSplitLookaheadM) slowest = MathUtil.Min(slowest, beside.AheadSpeed);
+            return slowest + s.LaneSplitSpeedAdvantageMs;
+        }
+
         bool TryBeginLaneSplit(in BrainInputs inp, int endingLane)
         {
             if (!archetype.LaneSplits || splitting || IsChangingLane || mistake != MistakeKind.None || laneCount < 2) return false;
             if (!rng.Chance(MathUtil.Clamp01(s.LaneSplitChance))) return false;
             // Prefer the overtaking (left) line; never split toward a lane that is ending.
-            bool leftOk = lane > 0 && lane - 1 != endingLane && inp.Left.Exists;
-            bool rightOk = lane < laneCount - 1 && lane + 1 != endingLane && inp.Right.Exists;
+            bool leftOk = lane > 0 && lane - 1 != endingLane && inp.Left.Exists && !inp.Left.LineBlocked;
+            bool rightOk = lane < laneCount - 1 && lane + 1 != endingLane && inp.Right.Exists && !inp.Right.LineBlocked;
             if (!leftOk && !rightOk) return false;
             splitSign = leftOk ? -1f : 1f;
             splitting = true; splitEnding = false; splitTimer = 0f; splitEnvelope = 0f;
@@ -510,7 +591,8 @@ namespace NoHesi.Core.Traffic
             int endingLane = dropKnown ? (inp.LaneDropsOnLeft ? 0 : laneCount - 1) : -1;
             float willingness = MathUtil.Clamp01(archetype.LaneChangeWillingness * (1f + s.WillingnessGainAtMax * d));
 
-            bool heldUp = HeldUp(in inp, v, desired, headway);
+            bool heldUp = HeldUp(inp.GapAhead, inp.LeaderSpeed, v, desired, headway);
+            if (!RoomToSteerOut(in inp, v)) return;
             if (heldUp)
             {
                 if (!rng.Chance(willingness)) { TryBeginLaneSplit(in inp, endingLane); return; }
@@ -558,6 +640,7 @@ namespace NoHesi.Core.Traffic
         {
             lane = targetLane;
             blend = 0f;
+            splitting = false; splitEnding = false; splitEnvelope = 0f;
             phase = Phase.None;
             state = TrafficState.Cruise;
             evalTimer = 0f;
@@ -609,20 +692,21 @@ namespace NoHesi.Core.Traffic
             else kind = MistakeKind.Unsignalled;
 
             bool hasLeader = !float.IsInfinity(inp.GapAhead) && inp.GapAhead < 80f;
+            bool canSwerve = !IsChangingLane && !splitting && v >= s.MinLaneChangeSpeedMs && RoomToSteerOut(in inp, v);
             if (kind == MistakeKind.BrakeCheck && !hasLeader && v < 3f) kind = MistakeKind.SuddenSlow;
             if (kind == MistakeKind.Drift)
             {
                 // Drift toward a neighbouring lane that exists and is clear beside us; otherwise make a different mistake.
                 bool leftClear = lane > 0 && inp.Left.Exists && inp.Left.GapAhead > s.DriftClearGapM && inp.Left.GapBehind > s.DriftClearGapM;
                 bool rightClear = lane < laneCount - 1 && inp.Right.Exists && inp.Right.GapAhead > s.DriftClearGapM && inp.Right.GapBehind > s.DriftClearGapM;
-                if (IsChangingLane || (!leftClear && !rightClear)) kind = hasLeader ? MistakeKind.BrakeCheck : MistakeKind.SuddenSlow;
+                if (!canSwerve || (!leftClear && !rightClear)) kind = hasLeader ? MistakeKind.BrakeCheck : MistakeKind.SuddenSlow;
                 else if (leftClear && rightClear) driftSign = rng.NextFloat() < 0.5f ? -1f : 1f;
                 else driftSign = leftClear ? -1f : 1f;
             }
             if (kind == MistakeKind.LateSignal || kind == MistakeKind.Unsignalled)
             {
                 int to = -1;
-                if (!IsChangingLane && laneCount >= 2 && laneCount >= archetype.MinLanesForVoluntaryChange)
+                if (canSwerve && laneCount >= 2 && laneCount >= archetype.MinLanesForVoluntaryChange)
                 {
                     bool leftOk = lane > 0 && lane - 1 != endingLane && inp.Left.Exists && inp.Left.GapAhead > s.JamDistanceM && inp.Left.GapBehind > s.JamDistanceM;
                     bool rightOk = lane < laneCount - 1 && lane + 1 != endingLane && inp.Right.Exists && inp.Right.GapAhead > s.JamDistanceM && inp.Right.GapBehind > s.JamDistanceM;
@@ -647,6 +731,9 @@ namespace NoHesi.Core.Traffic
                 default: mistakeDuration = archetype.LaneChangeDurationS; break;
             }
         }
+
+        /// <summary>Lateral offset at which the body reaches DriftIntrusionM over the lane line.</summary>
+        float DriftAmplitudeM => MathUtil.Max(0f, laneWidth * 0.5f - archetype.HalfWidth + s.DriftIntrusionM);
 
         float DriftEnvelope(float t)
         {

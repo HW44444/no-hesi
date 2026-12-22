@@ -19,7 +19,8 @@ namespace NoHesi.Environment
     /// </summary>
     public sealed class RoadMeshBuilder
     {
-        enum Edge { Const, Inner, Outer, NegInner, NegOuter }
+        /// <summary>Lateral anchors of the strips. MedFace / MedBack are the two faces of the median barrier on the player's side; Neg* mirrors to the oncoming side.</summary>
+        enum Edge { Const, Inner, Outer, NegInner, NegOuter, MedFace, MedBack, NegMedFace, NegMedBack }
 
         readonly List<Vector3> ringPos = new List<Vector3>(512);
         readonly List<Vector3> ringRight = new List<Vector3>(512);
@@ -28,6 +29,9 @@ namespace NoHesi.Environment
         readonly List<float> ringOuter = new List<float>(512);
         readonly List<float> ringDist = new List<float>(512);
         readonly List<float> ringDeck = new List<float>(512);
+        readonly List<float> ringMedFace = new List<float>(512);  // median barrier: offset of the face toward the traffic
+        readonly List<float> ringMedBack = new List<float>(512);  // and of the back face (0 where both barriers meet on the centreline)
+        readonly List<float> ringGroundY = new List<float>(512);  // world height of the verge beside the road
         readonly List<float> ringPlan = new List<float>(512);     // distances of the rings before sampling
         readonly List<int> gapFrom = new List<int>(8);            // ring index range of each cross street (street kinds)
         readonly List<int> gapTo = new List<int>(8);
@@ -36,6 +40,10 @@ namespace NoHesi.Environment
         readonly List<Vector2> uvs = new List<Vector2>(16384);
         readonly List<int>[] tris = { new List<int>(32768), new List<int>(8192), new List<int>(8192) };
         RoadSplineSample tmp;
+        float medianHalf;      // half width of the real median (without closed lanes)
+        bool hasClosedLanes;   // some ring has a closed lane between the median and the carriageway
+
+        const float VergeDrop = 0.05f;   // the verge's outer edge lies this far below the road
 
         public int LastRingCount => ringPos.Count;
 
@@ -46,14 +54,21 @@ namespace NoHesi.Environment
             CacheRings(spline, seg, p, plan);
             BuildSurface(p, plan, view.SurfaceMesh);
             BuildMarkings(spline, seg, p, plan, view.MarkingsMesh);
-            BuildBarriers(p, plan, view.BarrierMesh);
+            BuildBarriers(p, plan, view.BarrierMesh, StreetOrEnd(spline, seg - 1), StreetOrEnd(spline, seg + 1));
             BuildTunnel(p, plan, view.TunnelMesh);
             BuildStructure(p, plan, view.StructureMesh);
         }
 
+        /// <summary>True when a neighbouring segment has no median barrier for this one's to connect to (a street, or no road at all).</summary>
+        static bool StreetOrEnd(RoadSpline spline, int seg)
+            => seg < 0 || seg >= spline.SegmentCount || RoadArchetype.IsStreet(spline.PlanOf(seg).Kind);
+
         void CacheRings(RoadSpline spline, int seg, RoadProfileSettings p, RoadSegmentPlan plan)
         {
             ringPos.Clear(); ringRight.Clear(); ringUp.Clear(); ringInner.Clear(); ringOuter.Clear(); ringDist.Clear(); ringDeck.Clear();
+            ringMedFace.Clear(); ringMedBack.Clear(); ringGroundY.Clear();
+            medianHalf = spline.MedianHalfWidth;
+            hasClosedLanes = false;
             ringPlan.Clear(); gapFrom.Clear(); gapTo.Clear();
             float start = spline.SegmentStart(seg), end = spline.SegmentEnd(seg);
             float spacing = Mathf.Max(0.5f, p.ringSpacingM);
@@ -72,7 +87,7 @@ namespace NoHesi.Environment
             for (int i = 0; i < ringPlan.Count; i++)
             {
                 spline.SampleAt(ringPlan[i], ref tmp);
-                AddRing(ref tmp);
+                AddRing(ref tmp, p);
             }
             for (int k = 0; k < crossings; k++)
             {
@@ -104,7 +119,7 @@ namespace NoHesi.Environment
             return best;
         }
 
-        void AddRing(ref RoadSplineSample s)
+        void AddRing(ref RoadSplineSample s, RoadProfileSettings p)
         {
             float cg = Mathf.Cos(s.GradeRad), sg = Mathf.Sin(s.GradeRad);
             var fwd = new Vector3(s.ForwardX * cg, sg, s.ForwardZ * cg);
@@ -116,7 +131,16 @@ namespace NoHesi.Environment
             ringOuter.Add(s.OuterEdge);
             ringDist.Add(s.Distance);
             ringDeck.Add(s.DeckHeight);
+            ringGroundY.Add(s.GroundElevation - VergeDrop);
+            // The barrier keeps its distance to the innermost open lane, so it moves out with a lane closed on the left.
+            float half = MedianBarrierHalf(p);
+            float face = s.InnerEdge - (medianHalf - half);
+            ringMedFace.Add(face);
+            ringMedBack.Add(Mathf.Max(0f, face - 2f * half));
+            if (s.InnerEdge > medianHalf + 0.01f) hasClosedLanes = true;
         }
+
+        float MedianBarrierHalf(RoadProfileSettings p) => Mathf.Clamp(p.medianBarrierThickness * 0.5f, 0f, medianHalf * 0.9f);
 
         float Offset(Edge e, float add, int i)
         {
@@ -126,6 +150,10 @@ namespace NoHesi.Environment
                 case Edge.Outer: return ringOuter[i] + add;
                 case Edge.NegInner: return -ringInner[i] + add;
                 case Edge.NegOuter: return -ringOuter[i] + add;
+                case Edge.MedFace: return ringMedFace[i] + add;
+                case Edge.MedBack: return ringMedBack[i] + add;
+                case Edge.NegMedFace: return -ringMedFace[i] + add;
+                case Edge.NegMedBack: return -ringMedBack[i] + add;
                 default: return add;
             }
         }
@@ -169,6 +197,33 @@ namespace NoHesi.Environment
                 int a0 = b0 + i * 2, bb0 = a0 + 1, a1 = a0 + 2, b1 = a0 + 3;
                 if (!flip) { t.Add(a0); t.Add(a1); t.Add(b1); t.Add(a0); t.Add(b1); t.Add(bb0); }
                 else { t.Add(a0); t.Add(b1); t.Add(a1); t.Add(a0); t.Add(bb0); t.Add(b1); }
+            }
+        }
+
+        /// <summary>
+        /// Quad strip between two lateral offsets whose edges lie at absolute world heights (the ground beside or below a
+        /// lifted deck, embankments): each edge lies its drop below the verge, or on the sea bed when the drop is +∞. Same
+        /// winding rule as AddStrip.
+        /// </summary>
+        void AddGroundStrip(Edge ea, float addA, float dropA, Edge eb, float addB, float dropB, float seaBedY, int sub, float uScale)
+        {
+            int n = ringPos.Count;
+            if (n < 2) return;
+            int b0 = verts.Count;
+            for (int i = 0; i < n; i++)
+            {
+                Vector3 pa = ringPos[i] + ringRight[i] * Offset(ea, addA, i), pb = ringPos[i] + ringRight[i] * Offset(eb, addB, i);
+                pa.y = float.IsInfinity(dropA) ? Mathf.Min(seaBedY, ringGroundY[i]) : ringGroundY[i] - dropA;
+                pb.y = float.IsInfinity(dropB) ? Mathf.Min(seaBedY, ringGroundY[i]) : ringGroundY[i] - dropB;
+                verts.Add(pa); verts.Add(pb);
+                float v = ringDist[i] * uScale;
+                uvs.Add(new Vector2(0f, v)); uvs.Add(new Vector2(1f, v));
+            }
+            var t = tris[sub];
+            for (int i = 0; i < n - 1; i++)
+            {
+                int a0 = b0 + i * 2, bb0 = a0 + 1, a1 = a0 + 2, b1 = a0 + 3;
+                t.Add(a0); t.Add(a1); t.Add(b1); t.Add(a0); t.Add(b1); t.Add(bb0);
             }
         }
 
@@ -235,15 +290,16 @@ namespace NoHesi.Environment
         void BuildSurface(RoadProfileSettings p, RoadSegmentPlan plan, Mesh mesh)
         {
             Begin();
-            float medianHalf = Mathf.Min(ringInner[0], ringInner[ringInner.Count - 1]);
-            for (int i = 0; i < ringInner.Count; i++) medianHalf = Mathf.Min(medianHalf, ringInner[i]);
             // Carriageways (player side to the right, oncoming to the left).
             AddStrip(Edge.Inner, 0f, 0f, Edge.Outer, 0f, 0f, 0, 0.1f);
             AddStrip(Edge.NegOuter, 0f, 0f, Edge.NegInner, 0f, 0f, 0, 0.1f);
             // Median and the closed-lane insets between median and inner edges.
             AddStrip(Edge.Const, -medianHalf, 0.005f, Edge.Const, medianHalf, 0.005f, 1, 0.1f);
-            AddStrip(Edge.Const, medianHalf, 0.002f, Edge.Inner, 0f, 0.002f, 1, 0.1f);
-            AddStrip(Edge.NegInner, 0f, 0.002f, Edge.Const, -medianHalf, 0.002f, 1, 0.1f);
+            if (hasClosedLanes)
+            {
+                AddStrip(Edge.Const, medianHalf, 0.002f, Edge.Inner, 0f, 0.002f, 1, 0.1f);
+                AddStrip(Edge.NegInner, 0f, 0.002f, Edge.Const, -medianHalf, 0.002f, 1, 0.1f);
+            }
             // Shoulders.
             AddStrip(Edge.Outer, 0f, 0f, Edge.Outer, p.shoulderWidth, 0f, 1, 0.1f);
             AddStrip(Edge.NegOuter, -p.shoulderWidth, 0f, Edge.NegOuter, 0f, 0f, 1, 0.1f);
@@ -251,8 +307,17 @@ namespace NoHesi.Environment
             if (!plan.IsElevated && !plan.IsTunnel)
             {
                 float edge = p.shoulderWidth + p.barrierThickness;
-                AddStrip(Edge.Outer, edge, -0.02f, Edge.Outer, edge + p.vergeWidth, -0.05f, 2, 0.05f);
-                AddStrip(Edge.NegOuter, -edge - p.vergeWidth, -0.05f, Edge.NegOuter, -edge, -0.02f, 2, 0.05f);
+                AddStrip(Edge.Outer, edge, -0.02f, Edge.Outer, edge + p.vergeWidth, -VergeDrop, 2, 0.05f);
+                AddStrip(Edge.NegOuter, -edge - p.vergeWidth, -VergeDrop, Edge.NegOuter, -edge, -0.02f, 2, 0.05f);
+            }
+            else if (plan.Kind == RoadSegmentKind.Overpass)
+            {
+                // An overpass crosses land: the ground carries on under the deck and out to the city's land slabs. Under the
+                // deck it lies lower, so it never fights with the road surface where the ramps meet the ground.
+                float edge = p.shoulderWidth + p.barrierThickness;
+                AddGroundStrip(Edge.Outer, edge, 0f, Edge.Outer, edge + p.vergeWidth, 0f, p.seaBedY, 2, 0.05f);
+                AddGroundStrip(Edge.NegOuter, -edge, 0.35f, Edge.Outer, edge, 0.35f, p.seaBedY, 2, 0.05f);
+                AddGroundStrip(Edge.NegOuter, -edge - p.vergeWidth, 0f, Edge.NegOuter, -edge, 0f, p.seaBedY, 2, 0.05f);
             }
             // Cross-street stubs of the intersections (streets and boulevards): paved from the shoulder into the city,
             // rising a few centimetres so they sit above the verge and the land.
@@ -282,20 +347,25 @@ namespace NoHesi.Environment
             float start = spline.SegmentStart(seg), end = spline.SegmentEnd(seg);
             float lw = spline.LaneWidth;
             float period = Mathf.Max(0.5f, p.dashLengthM + p.dashGapM);
-            float d0 = Mathf.Ceil(start / period) * period;
+            float d0 = Mathf.Floor(start / period) * period;
             var a = new RoadSplineSample();
             var b = new RoadSplineSample();
-            for (float d = d0; d + p.dashLengthM <= end; d += period)
+            for (float d = d0; d < end; d += period)
             {
-                if (!spline.SampleAt(d, ref a) || !spline.SampleAt(d + p.dashLengthM, ref b)) continue;
+                // A dash that crosses a segment boundary is painted in two parts, so the paint matches the surface classifier everywhere.
+                float from = Mathf.Max(d, start), to = Mathf.Min(d + p.dashLengthM, end);
+                if (to - from < 0.05f) continue;
+                if (!spline.SampleAt(from, ref a) || !spline.SampleAt(to, ref b)) continue;
                 var pa = new Vector3(a.X, a.Elevation + lift, a.Z);
                 var pb = new Vector3(b.X, b.Elevation + lift, b.Z);
                 var ra = new Vector3(a.RightX, 0f, a.RightZ);
                 var rb = new Vector3(b.RightX, 0f, b.RightZ);
                 for (int k = 1; k < a.LaneCount; k++)
                 {
-                    float offA = a.ChangeSide == LaneSide.Left ? a.OuterEdge - k * lw : a.InnerEdge + k * lw;
-                    float offB = b.ChangeSide == LaneSide.Left ? b.OuterEdge - k * lw : b.InnerEdge + k * lw;
+                    // Both ends count the lanes from the same side: the end of a dash on the segment boundary already samples the next segment.
+                    bool fromOuter = a.ChangeSide == LaneSide.Left;
+                    float offA = fromOuter ? a.OuterEdge - k * lw : a.InnerEdge + k * lw;
+                    float offB = fromOuter ? b.OuterEdge - k * lw : b.InnerEdge + k * lw;
                     AddQuad(pa + ra * (offA - hw), pb + rb * (offB - hw), pb + rb * (offB + hw), pa + ra * (offA + hw), 0);
                     AddQuad(pa + ra * (-offA - hw), pb + rb * (-offB - hw), pb + rb * (-offB + hw), pa + ra * (-offA + hw), 0);
                 }
@@ -379,23 +449,29 @@ namespace NoHesi.Environment
             Commit(mesh, 3);
         }
 
-        void BuildBarriers(RoadProfileSettings p, RoadSegmentPlan plan, Mesh mesh)
+        void BuildBarriers(RoadProfileSettings p, RoadSegmentPlan plan, Mesh mesh, bool capStart, bool capEnd)
         {
             Begin();
             float inner = p.shoulderWidth, outer = p.shoulderWidth + p.barrierThickness, h = p.barrierHeight;
-            // Median barrier (Jersey wall) between the carriageways on highway archetypes (design §9.2).
-            if (p.medianBarrier && RoadArchetype.IsHighway(plan.Kind) && p.medianBarrierHeight > 0f)
+            // Median barrier (Jersey wall) between the carriageways on highway archetypes (design §9.2). Without closed
+            // lanes its two halves meet on the centreline; where a lane was closed on the left they part along the taper,
+            // so the closed lane ends up behind a wall exactly as it does on the right (design §5.4).
+            if (p.medianBarrier && RoadArchetype.IsHighway(plan.Kind) && p.medianBarrierHeight > 0f && MedianBarrierHalf(p) > 0.02f)
             {
-                float medianHalf = ringInner.Count > 0 ? ringInner[0] : 0f;
-                for (int i = 0; i < ringInner.Count; i++) medianHalf = Mathf.Min(medianHalf, ringInner[i]);
-                float half = Mathf.Min(p.medianBarrierThickness * 0.5f, medianHalf * 0.9f);
-                if (half > 0.02f)
+                float mh = p.medianBarrierHeight;
+                AddStrip(Edge.MedFace, 0f, mh, Edge.MedFace, 0f, 0f, 0, 0.2f);            // face toward the player's carriageway (+right)
+                AddStrip(Edge.MedBack, 0f, mh, Edge.MedFace, 0f, mh, 0, 0.2f);            // top, player's half
+                AddStrip(Edge.NegMedFace, 0f, mh, Edge.NegMedBack, 0f, mh, 0, 0.2f);      // top, oncoming half
+                AddStrip(Edge.NegMedFace, 0f, 0f, Edge.NegMedFace, 0f, mh, 0, 0.2f);      // face toward the oncoming carriageway
+                if (hasClosedLanes)
                 {
-                    float mh = p.medianBarrierHeight;
-                    AddStrip(Edge.Const, half, mh, Edge.Const, half, 0f, 0, 0.2f);      // face toward the player's carriageway (+right)
-                    AddStrip(Edge.Const, half, mh, Edge.Const, -half, mh, 0, 0.2f);     // top
-                    AddStrip(Edge.Const, -half, 0f, Edge.Const, -half, mh, 0, 0.2f);    // face toward the oncoming carriageway
+                    AddStrip(Edge.MedBack, 0f, 0f, Edge.MedBack, 0f, mh, 0, 0.2f);        // backs, toward the closed lanes
+                    AddStrip(Edge.NegMedBack, 0f, mh, Edge.NegMedBack, 0f, 0f, 0, 0.2f);
                 }
+                // The barrier starts and ends in the open where the road becomes a street with a flat median: a bike riding
+                // the median must meet a wall there, not the hollow end of two one-sided faces.
+                if (capStart) AddMedianCap(0, mh, -1f);
+                if (capEnd) AddMedianCap(ringPos.Count - 1, mh, 1f);
             }
             // Side barriers. On streets they open at every cross street and wrap around its stub instead.
             for (int sd = -1; sd <= 1; sd += 2)
@@ -422,6 +498,14 @@ namespace NoHesi.Environment
                 AddSideBarrier(right, inner, outer, h, from, ringPos.Count - 1);
             }
             Commit(mesh, 1);
+        }
+
+        /// <summary>End face across the whole median barrier (closed lanes included) at a ring, looking backwards (−1) or forwards (+1) along the road.</summary>
+        void AddMedianCap(int i, float height, float direction)
+        {
+            Vector3 r = ringRight[i] * ringMedFace[i], up = ringUp[i] * height, fwd = Vector3.Cross(ringRight[i], ringUp[i]);
+            Vector3 left = ringPos[i] - r, right = ringPos[i] + r;
+            AddFacingQuad(left, left + up, right + up, right, fwd * direction, 0);
         }
 
         /// <summary>The three faces of one side barrier between two rings (inclusive).</summary>
@@ -487,29 +571,58 @@ namespace NoHesi.Environment
         void BuildStructure(RoadProfileSettings p, RoadSegmentPlan plan, Mesh mesh)
         {
             Begin();
+            float edge = p.shoulderWidth + p.barrierThickness;
+            bool bridge = plan.Kind == RoadSegmentKind.Bridge;
+            if (!bridge && !plan.IsTunnel)
+            {
+                // Embankment from the outer edge of the verge down into the sea: closes the coast side, where no land follows.
+                float land = edge + p.vergeWidth;
+                AddGroundStrip(Edge.Outer, land, 0f, Edge.Outer, land, float.PositiveInfinity, p.seaBedY, 0, 0.1f);
+                AddGroundStrip(Edge.NegOuter, -land, float.PositiveInfinity, Edge.NegOuter, -land, 0f, p.seaBedY, 0, 0.1f);
+            }
             if (plan.IsElevated)
             {
-                float edge = p.shoulderWidth + p.barrierThickness, th = p.deckThickness;
+                float th = p.deckThickness;
                 AddStrip(Edge.Outer, edge, 0f, Edge.Outer, edge, -th, 0, 0.1f);
                 AddStrip(Edge.NegOuter, -edge, -th, Edge.NegOuter, -edge, 0f, 0, 0.1f);
                 AddStrip(Edge.Outer, edge, -th, Edge.NegOuter, -edge, -th, 0, 0.1f);
-                // Pillars from the ground up to the deck underside.
+                if (bridge)
+                {
+                    // Abutments: the cut face of the land at both ends of the bridge.
+                    AddAbutment(0, edge + p.vergeWidth, p.seaBedY, 1f);
+                    AddAbutment(ringPos.Count - 1, edge + p.vergeWidth, p.seaBedY, -1f);
+                }
+                // Pillars up to the deck underside: from the ground under an overpass, from the sea bed under a bridge.
                 float spacing = Mathf.Max(5f, p.pillarSpacingM);
-                int lastSlot = int.MinValue;
+                int lastSlot = Mathf.FloorToInt(ringDist[0] / spacing);
                 for (int i = 0; i < ringPos.Count; i++)
                 {
                     int slot = Mathf.FloorToInt(ringDist[i] / spacing);
                     if (slot == lastSlot) continue;
                     lastSlot = slot;
-                    float deck = ringDeck[i];
-                    if (deck - th < p.minPillarHeight) continue;
                     var top = ringPos[i];
-                    var ground = new Vector3(top.x, top.y - deck, top.z);
+                    float footY = top.y - ringDeck[i] - 0.4f;   // just below the ground strip under the deck
+                    if (bridge) footY = Mathf.Min(footY, p.seaBedY);
+                    float height = top.y - th - footY;
+                    if (height < p.minPillarHeight) continue;
+                    var ground = new Vector3(top.x, footY, top.z);
                     var fwd = Vector3.Cross(ringRight[i], ringUp[i]);
-                    AddBoxSides(ground, ringRight[i], fwd, ringOuter[i] * 0.7f, p.pillarHalfDepth, deck - th + 0.05f, 0);
+                    AddBoxSides(ground, ringRight[i], fwd, ringOuter[i] * 0.7f, p.pillarHalfDepth, height + 0.05f, 0);
                 }
             }
             Commit(mesh, 1);
+        }
+
+        /// <summary>Vertical face across the road and both verges at a ring, from just below the road down to the sea bed, facing along the road (+1) or against it (−1).</summary>
+        void AddAbutment(int i, float beyondOuter, float seaBedY, float direction)
+        {
+            float topY = ringGroundY[i];
+            if (topY <= seaBedY) return;
+            Vector3 left = EdgePoint(i, -1f, beyondOuter, 0f), right = EdgePoint(i, 1f, beyondOuter, 0f);
+            left.y = right.y = topY;
+            var down = Vector3.up * (topY - seaBedY);
+            var fwd = Vector3.Cross(ringRight[i], Vector3.up);
+            AddFacingQuad(left - down, left, right, right - down, fwd * direction, 0);
         }
     }
 }

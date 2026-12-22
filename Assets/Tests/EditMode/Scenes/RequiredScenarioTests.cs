@@ -186,16 +186,17 @@ namespace NoHesi.Tests.Scenes
         [Test]
         public void Rain_SpeedScalesApparentIntensityAndWetnessIntegrates()
         {
-            // R_app table (§5.6): ×1.0 / 1.6 / 2.4 / 3.0 at 0 / 100 / 200 / 300 km/h, clamped to 1.
+            // R_app table (§5.6): ×1.0 / 1.6 / 2.4 / 3.0 at 0 / 100 / 200 / 300 km/h; the effective intensity is R_app / 3.
             var m = new RainModel();
             float[] kmh = { 0f, 100f, 200f, 300f };
             float[] factor = { 1f, 1.6f, 2.4f, 3f };
             for (int i = 0; i < kmh.Length; i++)
             {
                 Assert.AreEqual(factor[i], m.SpeedFactor.Evaluate(Units.KmhToMs(kmh[i])), 1e-3f, "factor at " + kmh[i] + " km/h");
-                Assert.AreEqual(MathUtil.Min(1f, 0.3f * factor[i]), m.ApparentIntensity(0.3f, Units.KmhToMs(kmh[i])), 1e-3f, "R_app at " + kmh[i] + " km/h");
+                Assert.AreEqual(0.3f * factor[i], m.ApparentIntensity(0.3f, Units.KmhToMs(kmh[i])), 1e-3f, "R_app at " + kmh[i] + " km/h");
             }
-            Assert.AreEqual(1f, m.ApparentIntensity(0.8f, Units.KmhToMs(200f)), 1e-6f, "clamped to 1");
+            Assert.AreEqual(0.8f * 2.4f, m.ApparentIntensity(0.8f, Units.KmhToMs(200f)), 1e-3f, "R_app runs up to 3");
+            Assert.AreEqual(0.64f, m.NormalisedIntensity(0.8f, Units.KmhToMs(200f)), 1e-3f);
 
             // Wetness integrates the base rain: ≥ 0.95 after 90 s at R = 1 ...
             var wetting = new RainModel { BaseRain = 1f, SpeedMs = 20f };
@@ -359,8 +360,7 @@ namespace NoHesi.Tests.Scenes
 
             // The same pass with a collision in it pays nothing.
             for (int i = 0; i < 30; i++, now += Dt) tracker.Update(2, true, 0.5f, rel, false, now, out _);
-            tracker.MarkContact(2);
-            Assert.IsFalse(tracker.Update(2, false, 3f, rel, false, now, out _), "an encounter that includes a collision is not credited");
+            Assert.IsFalse(tracker.Update(2, false, 3f, rel, true, now, out _), "a collision in the last step of the encounter");
             for (int i = 0; i < 30; i++, now += Dt) tracker.Update(3, true, 0.5f, rel, i == 10, now, out _);
             Assert.IsFalse(tracker.Update(3, false, 3f, rel, false, now, out _), "contact reported during the encounter");
             Assert.IsFalse(ProximityRules.IsNearMiss(0.5f, rel, true, s));
