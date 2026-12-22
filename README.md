@@ -148,6 +148,10 @@ Unity -batchmode -quit -projectPath . -executeMethod NoHesi.EditorTools.BuildScr
 Unity -batchmode -quit -projectPath . -executeMethod NoHesi.EditorTools.BuildScript.BuildMac
 ```
 
+**No Hesi > Build > Windows zip for itch.io** builds the Windows player and packs it as
+`Builds/NoHesi-Windows-<version>.zip` with a player README and without Unity's debug folders
+(`-executeMethod NoHesi.EditorTools.BuildScript.BuildItchZip`). `Docs/itch-io.md` has the page text and upload steps.
+
 Output goes to `Builds/<Platform>/NoHesi(.exe|.x86_64|.app)`. The build always uses the five scenes in
 `AssetGenerator.Scenes` order (Boot first). The scripting backend is Mono, so one machine can build all three targets
 once Unity's (Mono) build support module for each is installed; switching Player Settings to IL2CPP needs the IL2CPP

@@ -32,6 +32,26 @@ namespace NoHesi.EditorTools
             BuildMac();
         }
 
+        /// <summary>Builds the Windows player and packs it as Builds/NoHesi-Windows-&lt;version&gt;.zip, ready to upload to itch.io.</summary>
+        [MenuItem("No Hesi/Build/Windows zip for itch.io")]
+        public static void BuildItchZip()
+        {
+            if (!Build(BuildTarget.StandaloneWindows64, "Windows", ProductFile + ".exe")) return;
+            string version = PlayerSettings.bundleVersion;
+            string zip = Path.Combine("Builds", ProductFile + "-Windows-" + version + ".zip");
+            try
+            {
+                int count = ReleasePackager.PackWindows(Path.Combine("Builds", "Windows"), ProductFile, zip, ReleasePackager.PlayerReadme(version));
+                Debug.Log("[No Hesi] Ready to upload: " + Path.GetFullPath(zip) + " (" + (new FileInfo(zip).Length / (1024 * 1024)) + " MB, " + count + " files)");
+                if (!Application.isBatchMode) EditorUtility.RevealInFinder(zip);
+            }
+            catch (System.Exception e)
+            {
+                Debug.LogError("[No Hesi] The build succeeded, but packing the zip failed: " + e.Message);
+                if (Application.isBatchMode) EditorApplication.Exit(1);
+            }
+        }
+
         /// <summary>Scene paths in build order (the five scenes, whether or not they are enabled in the build settings).</summary>
         public static string[] ScenePaths()
         {
@@ -40,7 +60,7 @@ namespace NoHesi.EditorTools
             return paths;
         }
 
-        static void Build(BuildTarget target, string folder, string fileName)
+        static bool Build(BuildTarget target, string folder, string fileName)
         {
             string[] scenes = ScenePaths();
             for (int i = 0; i < scenes.Length; i++)
@@ -49,7 +69,7 @@ namespace NoHesi.EditorTools
                 {
                     Debug.LogError("[No Hesi] Scene missing: " + scenes[i] + " (run No Hesi/Rebuild Scenes first).");
                     if (Application.isBatchMode) EditorApplication.Exit(1);
-                    return;
+                    return false;
                 }
             }
             AssetGenerator.PrepareBuild();   // also run by the build preprocessor; done here first so the assets exist before the build starts
@@ -73,6 +93,7 @@ namespace NoHesi.EditorTools
                 Debug.LogError("[No Hesi] Build " + summary.result + " for " + target + " with " + summary.totalErrors + " error(s).");
                 if (Application.isBatchMode) EditorApplication.Exit(1);
             }
+            return summary.result == BuildResult.Succeeded;
         }
     }
 }
