@@ -59,7 +59,7 @@ namespace NoHesi.Core.Traffic
         {
             float al = MathUtil.Min(leaderAccel, maxAccel);
             float vl = MathUtil.Max(0f, leaderSpeed);
-            float dv = v - vl;
+            float dv = v - leaderSpeed;   // a bike coming head-on closes with both speeds
             float denominator = vl * vl - 2f * s * al;
             if (vl * dv <= -2f * s * al && denominator > 1e-3f) return v * v * al / denominator;   // the leader stops first
             return al - (dv > 0f ? dv * dv / (2f * s) : 0f);

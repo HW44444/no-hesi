@@ -24,7 +24,7 @@ Limitations:
 - Segment meshes are rebuilt from scratch on pool reuse (one per frame from the queue; the EnsureGenerated guarantee path may build several in one frame when the player teleports). The spline table is never trimmed (~1.4 MB per 50 km).
 - PlayMode tests are compile-checked only; they have not executed in Unity here. Mesh/collider cooking and particle behaviour were reasoned about, not observed.
 - Visor droplets are only a scalar (IWeatherState.VisorDroplets); standing-water patches are flat glossy quads placed by RainEffects above wetness 0.8; neon uses renderer toggling rather than fades.
-- Design §5.3 street districts (ramp → city street / coastal boulevard → ramp) are generated on the same single road: intersections are dead-end cross-street stubs with always-green lights, zebra crossings are visual only, no pedestrians or parked cars. RoadArchetype.HasOncomingTraffic is true on CityStreet/Boulevard only; RoadNetwork.HasOncomingTrafficAt (bound by name from Traffic) keeps the highway's oncoming carriageway empty behind its median barrier.
+- Design §5.3 street districts (ramp → city street / coastal boulevard → ramp) are generated on the same single road: intersections are dead-end cross-street stubs with always-green lights, zebra crossings are visual only, no pedestrians or parked cars. RoadArchetype.HasOncomingTraffic is true on CityStreet/Boulevard only; RoadNetwork.HasOncomingTrafficAt (used by Traffic) keeps the highway's oncoming carriageway empty behind its median barrier.
 - WeatherSystem reads the Traffic area's TrafficManager.Active (read-only) for the truck spray occlusion term of IWeatherState.Visibility; without a manager the term is 0.
 - The 7 failing tests in the full suite are Physics-area EngineModel tests (another agent mid-edit); none are in Environment files and no shared file was modified.
 - RainEffects.VehicleSpray pool root is created lazily; without a RainEffects instance, stale emitters are only pruned on the next VehicleSpray call.
@@ -99,25 +99,21 @@ Limitations:
 
 Gaps / expectations of other areas:
 
-- Shared/Contracts: IRoadNetwork has no opposite-carriageway API (SampleOpposite / OppositeLaneCount / OppositeForward) nor a taper-length property; Traffic binds the concrete RoadNetwork members by name. Adding them to IRoadNetwork would remove both the reflection binding and the laneDropTaperM duplicate field.
-- Shared/Contracts: RoadSample.LaneDropsOnLeft only describes drops; lane gains carry no side, so Traffic resolves gains geometrically. A LaneChangeSide/LaneGainsOnLeft flag would make it exact.
-- Environment: RainEffects.VehicleSpray lives in the concrete Environment class rather than a Shared contract; Traffic binds it by name (no-op when absent).
+- Shared/Contracts: IRoadNetwork has no opposite-carriageway API, no closed-lane count and no taper length. Traffic's `Carriageway` helper asks the concrete Environment `RoadNetwork` (same assembly, plain calls); a stand-in road has none of them.
+- Shared/Contracts: RoadSample does not say how many lanes are closed next to the median. Traffic works it out from `RoadNetwork.Spline` (`LaneFrame.InsetLanes`); a `RoadSample.InsetLanes` field would save the second spline lookup.
 - Progression/Run: no IRunClock implementation is required by Traffic, but difficulty reads 0 when none is registered; the RunDirector should register IRunClock so density/aggression ramp.
 - Physics/Player: NearMissDetector reads IPlayerMotorcycle.Body/Velocity/IsCrashed and listens for collisions on layers Bike/Rider or tag Player on the vehicle colliders; the bike's colliders must sit on those layers/tag for contact-voiding to work.
 - UI/Audio: NearMissInfo carries GapM and ClosingSpeedMs; the tier (0-4) is not part of the shared struct (ProximityRules.NearMissTier can compute it if they reference Core.Traffic).
 
 Limitations:
 
-- LaneRegistry supports at most 4 lanes and keys by brain lane index; across a Left lane drop, vehicles before and after the midpoint alias lane indices for the few steps they straddle the switch.
-- Oncoming vehicles only cruise/follow in their own lane; they never change lanes or merge, and they exist only when the road object exposes SampleOpposite/OppositeLaneCount (bound by name from Environment's RoadNetwork; IRoadNetwork has no opposite-carriageway API).
-- TrafficManager.laneDropTaperM (60) must be kept equal to RoadNetwork.taperLengthM; it cannot be read through IRoadNetwork.
-- Lane gains shift lane indices by nearest geometric lane centre (the sample carries no side for gains); lane drops use RoadSample.LaneDropsOnLeft.
+- Oncoming vehicles do not look ahead for lane drops: one whose lane ends eases over to the next lane without looking for a gap. They exist only on an Environment `RoadNetwork`.
+- TrafficManager.laneDropTaperM is only used for a road that is not a `RoadNetwork`; that one's own `taperLengthM` is read.
 - A vehicle stepped without a manager uses a fixed 120 m lane-drop distance from the sample flag (TrafficManager.FallbackLaneDropDistanceM).
-- Drivers react to a close pass with a brake tap (startle, 30 %, 0.2 s), not a swerve; the horn is WorldAudio's own near-miss reaction. After a crash the Crash area's CrashSystem.Ragdoll pelvis is registered as a stopped obstacle (Brake state for followers). Motorcycles lane-split as an offset onto the lane line without registering in the neighbour lane.
+- Drivers react to a close pass with a brake tap (startle, 30 %, 0.2 s), not a swerve; the horn is WorldAudio's own near-miss reaction. After a crash the Crash area's CrashSystem.Ragdoll pelvis is registered as a stopped obstacle (Brake state and hazard lights for followers).
 - Oncoming traffic spawns only where RoadNetwork.HasOncomingTrafficAt is true at the spawn point (city streets and boulevards, never the highway); the TrafficRewards combo is reset by the detectors' per-scene RunStarted handlers rather than a static subscription.
 - Near-miss tiers are computed by ProximityRules but money comes from Progression's Economy formula; tiers are derivable from NearMissInfo.GapM/ClosingSpeedMs for UI/audio.
 - LaneSplitInfo.GapM is the vehicle-to-vehicle width (both side gaps plus the bike width), not a single-side gap.
-- Rain spray is attached through a by-name binding to RainEffects.VehicleSpray; without the Environment assembly it is a no-op.
 - PlayMode tests are compile-checked only (not executed here); they use generous tolerances and 45 s / 12 s timeouts.
 - Vehicle visuals are primitive boxes/cylinders with a two-level LODGroup; no suspension, damage or driver models.
 - .meta files were generated only for the four Traffic folders (Tools/gen-meta.py was not run globally so other areas' folders were not touched).
@@ -282,7 +278,7 @@ Checked against the code in the final pass (full `compile.sh` green with no warn
 
 Reported gaps that the code still has (the per-area "Limitations" lists above stay valid unless named in a resolved section):
 
-- Shared / Traffic / Environment: `IRoadNetwork` has no opposite-carriageway or taper-length members. Traffic binds `RoadNetwork.SampleOpposite`, `OppositeLaneCount`, `HasOncomingTrafficAt` and `RainEffects.VehicleSpray` by name, and `TrafficManager.laneDropTaperM` must be kept equal to `RoadNetwork.taperLengthM` by hand.
+- Shared / Traffic / Environment: `IRoadNetwork` has no opposite-carriageway, closed-lane or taper-length members; Traffic uses the concrete `RoadNetwork` for them.
 - Police / Traffic / Environment: `DifficultyApplier` pushes nothing into other areas. The ramp reaches traffic, road and weather only through `IRunClock.Difficulty01`, and civilian traffic does not yield to pursuit cars.
 - Physics / UI: Expert steering (`lean.expertInvertSteer`) and the rumble intensity have no `GameSettingsData` field or settings row, and no input backend sends `RumbleDriver`'s motor values to a pad.
 - UI / Progression: Minimal HUD is an Inspector / runtime toggle, not a saved setting. The Ultra preset shares the High quality level.

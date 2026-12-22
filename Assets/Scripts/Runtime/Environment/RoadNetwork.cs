@@ -344,7 +344,7 @@ namespace NoHesi.Environment
             return tmp.Kind;
         }
 
-        /// <summary>Design §9.2: true where the road archetype carries oncoming traffic (city streets, boulevards); false on the median-separated highway. Bound by name from the Traffic area.</summary>
+        /// <summary>Design §9.2: true where the road archetype carries oncoming traffic (city streets, boulevards); false on the median-separated highway. Used by the Traffic area.</summary>
         public bool HasOncomingTrafficAt(float distanceAlong) => RoadArchetype.HasOncomingTraffic(SegmentKindAt(distanceAlong));
 
         /// <summary>Centre of an oncoming lane (0 = nearest the median) at a distance.</summary>

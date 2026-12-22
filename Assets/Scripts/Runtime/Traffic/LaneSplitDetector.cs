@@ -6,9 +6,10 @@ namespace NoHesi.Traffic
 {
     /// <summary>
     /// Detects the bike riding between two vehicles in adjacent lanes: each step it finds the nearest
-    /// vehicle alongside on the left and on the right (road frame, box edges vs bike width), feeds the
-    /// Core <see cref="LaneSplitTracker"/> and, when both lateral gaps stayed under 1.4 m for at least
-    /// 4 m of travel, pays the pair once with the Economy formula and raises RunEvents.LaneSplit.
+    /// vehicle alongside on the left and on the right (road frame, box edges vs bike width, lean included),
+    /// feeds the Core <see cref="LaneSplitTracker"/> and, when the two vehicles overlap lengthwise by at least
+    /// 1 m and both lateral gaps stayed under 1.4 m for at least 4 m of travel, pays the pair once with the
+    /// Economy formula and raises RunEvents.LaneSplit.
     /// </summary>
     public sealed class LaneSplitDetector : MonoBehaviour
     {
@@ -16,6 +17,7 @@ namespace NoHesi.Traffic
         public ProximityTuning rules = new ProximityTuning();
         [Tooltip("Vehicles further than this from the bike are not tested (m).")] public float checkRadiusM = 30f;
         [Tooltip("Half length of the bike for the alongside test (m).")] public float bikeHalfLengthM = 1.05f;
+        [Tooltip("Height of the handlebars and the rider's shoulders above the road (m): with the bike leaned over, this is what comes closest to a car, up to the car's own height.")] public float bikeBarHeightM = 1.1f;
         [Tooltip("Vehicles more than this far above/below the bike are ignored (m).")] public float maxHeightDifferenceM = 3f;
         [Tooltip("Remembered vehicle pairs for the per-pair cooldown.")] public int pairCapacity = 16;
 
@@ -63,19 +65,19 @@ namespace NoHesi.Traffic
             Vector3 bikePos = player.Body != null ? player.Body.position : player.Transform.position;
             Vector3 bikeVel = player.Velocity;
             float bikeSpeed = bikeVel.magnitude;
-            Vector3 right;
+            Vector3 right = player.Transform.right, forward = player.Transform.forward;
             var road = GameServices.Road;
             if (road != null)
             {
                 var s = road.Sample(bikePos);
-                right = s.Valid ? s.Right : player.Transform.right;
+                if (s.Valid) { right = s.Right; forward = s.Forward; }
             }
-            else right = player.Transform.right;
             float bikeHalfWidth = settings.BikeWidthM * 0.5f;
             float radiusSq = checkRadiusM * checkRadiusM;
 
             int leftId = -1, rightId = -1;
             float leftGap = float.PositiveInfinity, rightGap = float.PositiveInfinity, leftSpeed = 0f, rightSpeed = 0f;
+            float leftFront = 0f, leftRear = 0f, rightFront = 0f, rightRear = 0f;   // along the road, from the bike
             var vehicles = manager.Active;
             for (int i = 0; i < vehicles.Count; i++)
             {
@@ -86,11 +88,13 @@ namespace NoHesi.Traffic
                 v.LocalOffsetOf(bikePos, out _, out float longitudinal);
                 if (Mathf.Abs(longitudinal) >= v.Archetype.HalfLength + bikeHalfLengthM) continue;
                 float lateral = Vector3.Dot(delta, right);   // + = vehicle to the right of the bike
-                float gap = Mathf.Abs(lateral) - v.Archetype.HalfWidth - bikeHalfWidth;
-                if (lateral < 0f) { if (gap < leftGap) { leftGap = gap; leftId = v.Id; leftSpeed = v.SpeedMs; } }
-                else { if (gap < rightGap) { rightGap = gap; rightId = v.Id; rightSpeed = v.SpeedMs; } }
+                float gap = v.SideGapTo(bikePos, player.Transform.up, bikeHalfWidth, bikeBarHeightM);
+                float along = Vector3.Dot(delta, forward), front = along + v.Archetype.HalfLength, rear = along - v.Archetype.HalfLength;
+                if (lateral < 0f) { if (gap < leftGap) { leftGap = gap; leftId = v.Id; leftSpeed = v.SpeedMs; leftFront = front; leftRear = rear; } }
+                else { if (gap < rightGap) { rightGap = gap; rightId = v.Id; rightSpeed = v.SpeedMs; rightFront = front; rightRear = rear; } }
             }
-            bool between = leftId >= 0 && rightId >= 0;
+            // Two staggered vehicles with a hole between them are a slalom, not a gap to split.
+            bool between = leftId >= 0 && rightId >= 0 && ProximityRules.LongitudinalOverlap(leftFront, leftRear, rightFront, rightRear) >= settings.LaneSplitMinOverlapM;
             float slower = Mathf.Min(leftSpeed, rightSpeed);
             float travel = Mathf.Max(0f, Vector3.Dot(bikeVel, player.Transform.forward)) * dt;
             if (tracker.Update(between, leftId, rightId, leftGap, rightGap, bikeSpeed, slower, travel, now, out var info) && !player.IsCrashed)

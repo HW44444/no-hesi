@@ -1,6 +1,8 @@
 using NoHesi.Core;
 using NoHesi.Core.Traffic;
+using NoHesi.Environment;
 using UnityEngine;
+using UnityEngine.Serialization;
 
 namespace NoHesi.Traffic
 {
@@ -9,16 +11,18 @@ namespace NoHesi.Traffic
     /// moved along the road by its Core <see cref="TrafficBrain"/>. Keeps its own distance along the road
     /// and lane; every physics step advances the distance by speed·dt, samples the road at that distance
     /// (or the oncoming carriageway), blends between lane centres during lane changes and orients to the
-    /// road tangent with a small roll in curves. Visuals (wheels, lights, signals, spray) update in Update.
+    /// path it drives, with body roll for cars and lean for motorcycles. Visuals (wheels, lights, signals, spray) update in Update.
     /// Normally stepped by the <see cref="TrafficManager"/>; without one it steps itself on a free road.
     /// </summary>
     public sealed class TrafficVehicle : MonoBehaviour
     {
         [Header("Motion")]
-        [Tooltip("Body roll per m/s² of lateral acceleration in curves (deg). Cars roll outward.")] public float rollDegPerLateralG = 0.45f;
-        [Tooltip("Maximum body roll in curves (deg).")] public float maxRollDeg = 4f;
-        [Tooltip("Yaw gain from lateral velocity during lane changes (1 = geometric heading).")] public float yawFromLateralGain = 1f;
-        [Tooltip("Exponential smoothing rate of the lateral velocity estimate used for yaw (1/s).")] public float lateralVelocitySmoothing = 12f;
+        [Tooltip("Body roll per m/s² of lateral acceleration (deg). Cars and trucks roll out of the turn.")] [FormerlySerializedAs("rollDegPerLateralG")] public float rollDegPerMs2 = 0.45f;
+        [Tooltip("Maximum body roll of cars and trucks (deg).")] public float maxRollDeg = 4f;
+        [Tooltip("Maximum lean of motorcycles, which lean into the turn by the balancing angle (deg).")] public float maxBikeLeanDeg = 45f;
+        [Tooltip("Yaw gain from the slope of the driven path during lane changes (1 = geometric heading).")] public float yawFromLateralGain = 1f;
+        [Tooltip("Exponential smoothing rate of the path slope and lateral velocity (1/s).")] public float lateralVelocitySmoothing = 12f;
+        [Tooltip("Exponential smoothing rate of the lateral acceleration that rolls the body (1/s).")] public float rollSmoothing = 6f;
 
         [Header("Lights")]
         [Tooltip("Turn-signal blink frequency (Hz).")] public float blinkHz = 1.5f;
@@ -28,6 +32,10 @@ namespace NoHesi.Traffic
         [Tooltip("Attach pooled tyre spray from RainEffects when the road is wet.")] public bool sprayEnabled = true;
         [Tooltip("Road wetness above which spray is emitted.")] public float sprayMinWetness = 0.05f;
         [Tooltip("Speed above which spray is emitted (m/s).")] public float sprayMinSpeedMs = 4f;
+        [Tooltip("Only vehicles this close to the player along the road ask for one of the pooled spray emitters (m).")] public float sprayRangeM = 150f;
+
+        [Header("Contact")]
+        [Tooltip("A collision report counts as touching the bike when its contact points are at most this far apart (m). Speculative collision detection also reports pairs that only come close.")] public float contactSeparationM = 0.01f;
 
         public int Id { get; private set; }
         public VehicleArchetype Archetype { get; private set; }
@@ -44,6 +52,8 @@ namespace NoHesi.Traffic
         /// <summary>Lane count of the road at the vehicle's last sample.</summary>
         public int LaneCountHere { get; private set; } = 1;
         public float LaneWidthHere { get; private set; } = 3.6f;
+        /// <summary>Lanes closed between the median and the carriageway's lane 0 at the vehicle's last sample.</summary>
+        public int InsetLanesHere { get; private set; }
         public RoadSample LastSample => lastSample;
         /// <summary>World velocity from the last move (m/s).</summary>
         public Vector3 Velocity { get; private set; }
@@ -58,13 +68,13 @@ namespace NoHesi.Traffic
         RoadSample lastSample;
         bool hasSample;
         Vector3 lastPos;
-        float lastLateral, lateralVel;
-        float lastDt = 0.01f;
+        float pathSlope;      // metres to the right per metre driven, smoothed
+        float lateralVel, lateralAccel;
 
         /// <summary>
         /// Builds a complete vehicle object (rigidbody, collider, visuals, this component), inactive, ready to Spawn.
         /// </summary>
-        public static TrafficVehicle Create(VehicleArchetype archetype, Transform parent, int id, TrafficBrainSettings brainSettings, int colorIndex)
+        public static TrafficVehicle Create(VehicleArchetype archetype, Transform parent, int id, TrafficBrainSettings brainSettings, int colorIndex, float lodDistanceM = VehicleBuilder.DefaultLodDistanceM, float cullDistanceM = VehicleBuilder.DefaultCullDistanceM)
         {
             var go = new GameObject("Traffic_" + archetype.Name);
             go.layer = Layers.Traffic;
@@ -79,7 +89,7 @@ namespace NoHesi.Traffic
             var box = VehicleBuilder.AddCollider(go, archetype);
             var palette = archetype.Palette;
             var color = palette != null && palette.Length > 0 ? VehicleBuilder.ToColor(palette[Mathf.Abs(colorIndex) % palette.Length]) : Color.gray;
-            var visuals = VehicleBuilder.Build(archetype, go.transform, color);
+            var visuals = VehicleBuilder.Build(archetype, go.transform, color, lodDistanceM, cullDistanceM);
             var v = go.AddComponent<TrafficVehicle>();
             v.Id = id;
             v.Archetype = archetype;
@@ -97,29 +107,26 @@ namespace NoHesi.Traffic
             DistanceAlong = distanceAlong;
             SpeedMs = Mathf.Max(0f, speedMs);
             IsOncoming = oncoming;
-            LaneCountHere = Mathf.Clamp(laneCount, 1, 4);
-            Brain.Reset(Archetype, seed, cruiseSpeedMs, lane, LaneCountHere);
             LastPlayerContactTime = float.NegativeInfinity;
-            hasSample = false;
-            lateralVel = 0f;
+            pathSlope = 0f; lateralVel = 0f; lateralAccel = 0f;
+            var road = GameServices.Road;
+            var s = road != null ? Carriageway.Sample(road, distanceAlong, oncoming) : default;
+            hasSample = s.Valid;
+            LaneCountHere = Mathf.Clamp(s.Valid ? s.LaneCount : laneCount, 1, 4);
+            InsetLanesHere = s.Valid ? Carriageway.InsetLanes(road, distanceAlong) : 0;
+            Brain.Reset(Archetype, seed, cruiseSpeedMs, lane, LaneCountHere);
             IsActive = true;
             gameObject.SetActive(true);
-            var road = GameServices.Road;
-            if (road != null)
+            if (s.Valid)
             {
-                var s = SampleRoad(road, distanceAlong);
-                if (s.Valid)
-                {
-                    lastSample = s; hasSample = true;
-                    LaneCountHere = s.LaneCount; LaneWidthHere = s.LaneWidth;
-                    Brain.ShiftLanes(0, s.LaneCount);
-                    var pos = s.LaneCenter(Brain.Lane);
-                    var rot = Quaternion.LookRotation(s.Forward, s.Up);
-                    transform.SetPositionAndRotation(pos, rot);
-                    Body.position = pos; Body.rotation = rot;
-                    lastPos = pos; lastLateral = Vector3.Dot(pos - s.Center, s.Right);
-                    Forward = s.Forward; Right = s.Right;
-                }
+                lastSample = s;
+                LaneWidthHere = s.LaneWidth;
+                var pos = s.LaneCenter(Brain.Lane);
+                var rot = Quaternion.LookRotation(s.Forward, s.Up);
+                transform.SetPositionAndRotation(pos, rot);
+                Body.position = pos; Body.rotation = rot;
+                lastPos = pos;
+                Forward = s.Forward; Right = s.Right;
             }
             Velocity = Forward * SpeedMs;
         }
@@ -135,7 +142,6 @@ namespace NoHesi.Traffic
         public void Step(in BrainInputs inputs, float dt, IRoadNetwork road)
         {
             if (!IsActive || dt <= 0f) return;
-            lastDt = dt;
             var o = Brain.Step(in inputs, dt);
             SpeedMs = Mathf.Max(0f, SpeedMs + o.Acceleration * dt);
             DistanceAlong += (IsOncoming ? -SpeedMs : SpeedMs) * dt;
@@ -157,16 +163,9 @@ namespace NoHesi.Traffic
             Step(in inp, dt, road);
         }
 
-        RoadSample SampleRoad(IRoadNetwork road, float distance)
-        {
-            if (IsOncoming) return OppositeCarriageway.Sample(road, distance);
-            return road.SampleAt(distance);
-        }
-
         void Place(IRoadNetwork road, float dt)
         {
-            var o = Brain.Last;
-            RoadSample s = road != null ? SampleRoad(road, DistanceAlong) : default;
+            RoadSample s = road != null ? Carriageway.Sample(road, DistanceAlong, IsOncoming) : default;
             if (!s.Valid)
             {
                 // Off the generated road (or no road at all): keep going straight.
@@ -176,48 +175,43 @@ namespace NoHesi.Traffic
                 lastPos = p;
                 return;
             }
-            if (hasSample && s.LaneCount != LaneCountHere)
+            if (!hasSample || s.LaneCount != LaneCountHere || s.SegmentIndex != lastSample.SegmentIndex)
             {
-                // The integer lane count switched under us. A drop on the left removes lane 0, so the
-                // surviving lanes' indices shift down (the previous sample's flag says which side). For a
-                // lane gain the sample carries no side, so keep whichever new index is nearest to where the
-                // vehicle physically is (lane centres are continuous across the taper).
-                int delta = 0;
-                if (!IsOncoming)
-                {
-                    if (s.LaneCount < LaneCountHere) delta = lastSample.LaneDropsOnLeft ? -(LaneCountHere - s.LaneCount) : 0;
-                    else
-                    {
-                        float physicalLateral = Vector3.Dot(lastPos - s.Center, s.Right);
-                        int nearest = Mathf.Clamp(Mathf.RoundToInt(physicalLateral / Mathf.Max(0.1f, s.LaneWidth) + (s.LaneCount - 1) * 0.5f), 0, s.LaneCount - 1);
-                        delta = nearest - Brain.Lane;
-                    }
-                }
-                Brain.ShiftLanes(delta, s.LaneCount);
-                o = Brain.Last;
+                // Where the integer lane count switches, lane 0 may be another lane than before: the lanes closed next to
+                // the median say by how much the indices shift, for drops and gains, in both directions of travel. The
+                // brain keeps the vehicle where it is (lane centres are continuous across the taper).
+                int inset = Carriageway.InsetLanes(road, DistanceAlong);
+                if (s.LaneCount != LaneCountHere) Brain.ShiftLanes(hasSample ? InsetLanesHere - inset : 0, s.LaneCount);
+                InsetLanesHere = inset;
             }
+            var o = Brain.Last;
             LaneCountHere = s.LaneCount;
             LaneWidthHere = s.LaneWidth;
             lastSample = s;
-            hasSample = true;
 
             Vector3 a = s.LaneCenter(o.Lane);
             Vector3 b = o.TargetLane != o.Lane ? s.LaneCenter(o.TargetLane) : a;
             Vector3 pos = Vector3.LerpUnclamped(a, b, o.LateralBlend) + s.Right * o.LateralDriftM;
 
-            float lateral = Vector3.Dot(pos - s.Center, s.Right);
-            float rawLatVel = hasSample ? (lateral - lastLateral) / dt : 0f;
-            lateralVel = Mathf.Lerp(lateralVel, rawLatVel, 1f - Mathf.Exp(-lateralVelocitySmoothing * dt));
-            lastLateral = lateral;
+            // Everything lateral comes from the world positions: offsets from the carriageway centre jump where the lane count changes.
+            Vector3 moved = hasSample ? pos - lastPos : s.Forward * (SpeedMs * dt);
+            float lateralMs = Vector3.Dot(moved, s.Right) / dt, forwardMs = Vector3.Dot(moved, s.Forward) / dt;
+            float smooth = 1f - Mathf.Exp(-lateralVelocitySmoothing * dt);
+            // The nose points along the path; a vehicle that stops half way through a lane change stays at that angle.
+            if (forwardMs > 0.1f) pathSlope = Mathf.Lerp(pathSlope, Mathf.Clamp(lateralMs / forwardMs, -1f, 1f), smooth * Mathf.Min(1f, forwardMs / 3f));
+            float previous = lateralVel;
+            lateralVel = Mathf.Lerp(lateralVel, lateralMs, smooth);
+            float accel = SpeedMs * SpeedMs * s.Curvature + (lateralVel - previous) / dt;
+            lateralAccel = Mathf.Lerp(lateralAccel, accel, 1f - Mathf.Exp(-rollSmoothing * dt));
 
-            float yaw = Mathf.Atan2(lateralVel * yawFromLateralGain, Mathf.Max(SpeedMs, 2f)) * Mathf.Rad2Deg;
-            float lateralAccel = SpeedMs * SpeedMs * s.Curvature;
-            float roll = Mathf.Clamp(lateralAccel * rollDegPerLateralG, -maxRollDeg, maxRollDeg);
+            float yaw = Mathf.Atan(pathSlope * yawFromLateralGain) * Mathf.Rad2Deg;
+            float roll = VehicleAttitude.RollDeg(Archetype.Class, lateralAccel, rollDegPerMs2, maxRollDeg, maxBikeLeanDeg);
             var rot = Quaternion.LookRotation(s.Forward, s.Up) * Quaternion.Euler(0f, yaw, roll);
 
             Body.MovePosition(pos);
             Body.MoveRotation(rot);
-            Velocity = (pos - lastPos) / dt;
+            Velocity = moved / dt;
+            hasSample = true;
             lastPos = pos;
             Forward = s.Forward;
             Right = s.Right;
@@ -239,22 +233,33 @@ namespace NoHesi.Traffic
             var weather = GameServices.Weather;
             bool lights = !headlightsOnlyAtNight || weather == null || weather.IsNight || weather.Kind == WeatherKind.Rain || weather.TimeOfDay01 < 0.3f || weather.TimeOfDay01 > 0.72f;
             Visuals.SetHeadlights(lights);
-            if (sprayEnabled && weather != null && weather.Wetness > sprayMinWetness && SpeedMs > sprayMinSpeedMs && Visuals.RearWheel != null)
-                VehicleSprayBinding.Spray(Visuals.RearWheel, SpeedMs * Archetype.SprayScale);
+            bool nearPlayer = Manager == null || !Manager.HasPlayer || Mathf.Abs(DistanceAlong - Manager.PlayerDistance) < sprayRangeM;
+            if (sprayEnabled && nearPlayer && weather != null && weather.Wetness > sprayMinWetness && SpeedMs > sprayMinSpeedMs)
+                RainEffects.VehicleSpray(Visuals.SprayAnchor, SpeedMs * Archetype.SprayScale);
         }
 
-        void OnCollisionEnter(Collision c)
+        void OnCollisionEnter(Collision c) { NoteContact(c); }
+        void OnCollisionStay(Collision c) { NoteContact(c); }
+
+        void NoteContact(Collision c)
         {
             if (c.collider == null) return;
-            if (c.collider.gameObject.layer == Layers.Bike || c.collider.gameObject.layer == Layers.Rider || c.collider.CompareTag(Tags.Player))
-                LastPlayerContactTime = Time.time;
+            var other = c.collider.gameObject;
+            if (other.layer != Layers.Bike && other.layer != Layers.Rider && !c.collider.CompareTag(Tags.Player)) return;
+            bool touching = c.impulse.sqrMagnitude > 1e-4f;
+            for (int i = 0; i < c.contactCount && !touching; i++) touching = c.GetContact(i).separation <= contactSeparationM;
+            if (touching) LastPlayerContactTime = Time.time;
         }
 
-        void OnCollisionStay(Collision c)
+        /// <summary>
+        /// Lateral gap between the vehicle's side and the bike's (m), measured at the tyres and at bar height: a leaning bike
+        /// reaches over. bikeUp is the bike's own up axis.
+        /// </summary>
+        public float SideGapTo(Vector3 bikePosition, Vector3 bikeUp, float bikeHalfWidth, float barHeightM)
         {
-            if (c.collider == null) return;
-            if (c.collider.gameObject.layer == Layers.Bike || c.collider.gameObject.layer == Layers.Rider || c.collider.CompareTag(Tags.Player))
-                LastPlayerContactTime = Time.time;
+            LocalOffsetOf(bikePosition, out float atTyres, out _);
+            LocalOffsetOf(bikePosition + bikeUp * Mathf.Min(barHeightM, Archetype.HeightM), out float atBars, out _);
+            return ProximityRules.SideGap(atTyres, atBars, Archetype.HalfWidth, bikeHalfWidth);
         }
 
         /// <summary>Lateral and longitudinal position of a world point in the vehicle's road frame (metres).</summary>

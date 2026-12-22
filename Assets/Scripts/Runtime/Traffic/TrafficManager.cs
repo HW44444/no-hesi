@@ -24,12 +24,19 @@ namespace NoHesi.Traffic
         [Tooltip("Vehicles built at start-up and kept in the pools.")] public int prewarmVehicles = 60;
         [Tooltip("Hard cap on vehicles ever built (design §9.7: 120).")] public int maxVehicles = 120;
         [Tooltip("Spawn automatically around the player to reach the density target. Off for scripted tests.")] public bool spawnAutomatically = true;
-        [Tooltip("Spawns attempted per physics step at most.")] public int maxSpawnsPerStep = 2;
+        [Tooltip("Spawns attempted per physics step at most (the first fill of a run is done in one step).")] public int maxSpawnsPerStep = 2;
         [Tooltip("Spawn placement attempts per vehicle before giving up this step.")] public int spawnAttempts = 6;
         [Tooltip("Seed of every traffic decision (lane, speed, colour, brains). Same seed and inputs = same traffic.")] public int seed = 1234;
         [Tooltip("Overrides the run clock's difficulty when ≥ 0 (tests, debug). −1 = use GameServices.Run (0 when absent).")] public float difficultyOverride = -1f;
         [Tooltip("Also populate the oncoming carriageway (visual pressure only).")] public bool oncomingEnabled = true;
         [Tooltip("Spawn oncoming traffic only where the road archetype carries it (design §9.2: city streets and boulevards; highways are median-separated). The spawn point ahead is tested, so the cars are already coming when the player reaches the street. Off = every segment, as long as the road exposes an oncoming carriageway.")] public bool oncomingOnStreetsOnly = true;
+
+        [Tooltip("No semi spawns when the road becomes a city street or boulevard within this distance (m): design §9.1 keeps them out of town.")] public float semiStreetLookaheadM = 600f;
+        [Tooltip("The player moving further than this along the road in one step counts as a teleport: the road around is filled afresh (m).")] public float teleportDistanceM = 50f;
+
+        [Header("Visuals")]
+        [Tooltip("Vehicles further away than this show the box LOD (design §15: 150 m at a 60° field of view; lamps stay visible).")] public float lodDistanceM = VehicleBuilder.DefaultLodDistanceM;
+        [Tooltip("Vehicles further away than this are not drawn (m).")] public float cullDistanceM = VehicleBuilder.DefaultCullDistanceM;
 
         [Header("Policy (design §9.7 / §11)")]
         public SpawnTuning spawn = new SpawnTuning();
@@ -41,13 +48,18 @@ namespace NoHesi.Traffic
         [Tooltip("A neighbour signalling into my lane counts when it is at most this far behind me (m).")] public float courtesyLookBehindM = 10f;
         [Tooltip("…and at most this far ahead of me (m).")] public float courtesyLookAheadM = 60f;
         [Tooltip("Lane drops are cached this far beyond the spawn window so trucks can merge early (m).")] public float laneDropLookaheadM = 450f;
-        [Tooltip("Length of a lane-drop taper; must match the road network's taper length (m). The integer lane count switches at its midpoint.")] public float laneDropTaperM = 60f;
+        [Tooltip("Length of a lane-drop taper; used for a road that does not state its own (m). The integer lane count switches at its midpoint.")] public float laneDropTaperM = 60f;
         [Tooltip("Length of the player's bike as seen by followers (m).")] public float playerLengthM = 2.1f;
+        [Tooltip("Width of the player's bike as seen by the drivers around it (m).")] public float playerWidthM = 0.8f;
+        [Tooltip("Braking the player is trusted with when a vehicle spawns ahead (m/s²).")] public float playerBrakeMs2 = 8f;
+        [Tooltip("A driver follows whoever is ahead of the bumper unless there is this much room beside them (m).")] public float followClearanceM = 0.45f;
+        [Tooltip("Room beside somebody already alongside that drivers accept without braking (m); also what a lane-splitting motorcycle needs.")] public float sideClearanceM = 0.2f;
         [Tooltip("Register the player's bike as an obstacle so traffic behind it keeps a headway.")] public bool playerIsObstacle = true;
 
         [Header("Crash debris")]
         [Tooltip("After a crash, register the released rider ragdoll (Crash area's RiderRagdoll) as a stopped obstacle so the traffic behind brakes for it (design §9.3 Brake state).")] public bool ragdollIsObstacle = true;
         [Tooltip("Length of the fallen rider along the road as seen by followers (m).")] public float debrisLengthM = 1.8f;
+        [Tooltip("Width of the fallen rider across the road (m).")] public float debrisWidthM = 1f;
 
         readonly List<TrafficVehicle>[] pools = new List<TrafficVehicle>[VehicleCatalog.Count];
         readonly List<TrafficVehicle> active = new List<TrafficVehicle>(128);
@@ -55,6 +67,7 @@ namespace NoHesi.Traffic
         readonly float[] dropStarts = new float[MaxDrops];
         readonly bool[] dropOnLeft = new bool[MaxDrops];
         int dropCount;
+        float halfTaper;
         LaneRegistry registry;
         LaneRegistry oncomingRegistry;
         SpawnPolicy policy;
@@ -66,11 +79,12 @@ namespace NoHesi.Traffic
         bool initialised;
 
         float playerDistance;
-        int playerLane;
-        float playerSpeed;
+        RoadSample playerSample;
+        float playerSpeed, playerAccel;
         bool hasPlayer;
-        int laneCountAtPlayer = 3;
         bool playerCrashed;
+        bool firstFill = true;
+        LaneFrame frame = new LaneFrame(0, 3.6f);
 
         /// <summary>All active vehicles (both directions). Rows are reused; never cache across frames.</summary>
         public IReadOnlyList<TrafficVehicle> Active => active;
@@ -107,7 +121,7 @@ namespace NoHesi.Traffic
         }
 
         void OnCrashed(CrashInfo c) { playerCrashed = true; }
-        void OnRunStarted() { playerCrashed = false; }
+        void OnRunStarted() { playerCrashed = false; firstFill = true; }
 
         void Initialise()
         {
@@ -116,8 +130,8 @@ namespace NoHesi.Traffic
             policy = new SpawnPolicy(spawn.ToSettings());
             brainSettings = brain.ToSettings();
             rng = new TrafficRng(seed);
-            registry = new LaneRegistry(Mathf.Max(32, maxVehicles + 8));
-            oncomingRegistry = new LaneRegistry(Mathf.Max(32, maxVehicles / 2 + 8));
+            registry = new LaneRegistry(Mathf.Max(32, maxVehicles + 8)) { FollowClearanceM = followClearanceM, SideClearanceM = sideClearanceM };
+            oncomingRegistry = new LaneRegistry(Mathf.Max(32, maxVehicles / 2 + 8)) { FollowClearanceM = followClearanceM, SideClearanceM = sideClearanceM };
             poolRoot = new GameObject("TrafficPool").transform;
             poolRoot.SetParent(transform, false);
             for (int i = 0; i < pools.Length; i++) pools[i] = new List<TrafficVehicle>(32);
@@ -138,7 +152,7 @@ namespace NoHesi.Traffic
 
         TrafficVehicle Build(VehicleArchetype a)
         {
-            var v = TrafficVehicle.Create(a, poolRoot, nextId++, brainSettings, rng.RangeInt(0, 64));
+            var v = TrafficVehicle.Create(a, poolRoot, nextId++, brainSettings, rng.RangeInt(0, 64), lodDistanceM, cullDistanceM);
             v.Manager = this;
             built++;
             return v;
@@ -214,10 +228,8 @@ namespace NoHesi.Traffic
         int LaneCountAt(float distance, bool oncoming)
         {
             var road = GameServices.Road;
-            if (road == null) return laneCountAtPlayer;
-            if (oncoming) return Mathf.Max(1, OppositeCarriageway.LaneCount(road, distance));
-            var s = road.SampleAt(distance);
-            return s.Valid ? s.LaneCount : laneCountAtPlayer;
+            var s = road != null ? Carriageway.Sample(road, distance, oncoming) : default;
+            return s.Valid ? s.LaneCount : (hasPlayer ? playerSample.LaneCount : 3);
         }
 
         // ---------------------------------------------------------------- step
@@ -226,27 +238,36 @@ namespace NoHesi.Traffic
         {
             float dt = Time.fixedDeltaTime;
             var road = GameServices.Road;
-            TrackPlayer(road);
+            TrackPlayer(road, dt);
             Difficulty = difficultyOverride >= 0f ? Mathf.Clamp01(difficultyOverride) : (GameServices.TryGet<IRunClock>(out var run) ? Mathf.Clamp01(run.Difficulty01) : 0f);
 
             Despawn();
             CacheLaneDrops(road);
-            BuildRegistries();
+            BuildRegistries(road);
             if (spawnAutomatically && road != null && hasPlayer) SpawnToTarget(road);
             StepVehicles(road, dt);
         }
 
-        void TrackPlayer(IRoadNetwork road)
+        void TrackPlayer(IRoadNetwork road, float dt)
         {
+            bool had = hasPlayer;
             hasPlayer = false;
-            if (road == null || !GameServices.TryGet<IPlayerMotorcycle>(out var player) || player.Transform == null) return;
-            var s = road.Sample(player.Transform.position);
-            if (!s.Valid) return;
-            hasPlayer = true;
-            playerDistance = s.DistanceAlong;
-            playerLane = s.NearestLane;
-            playerSpeed = Vector3.Dot(player.Velocity, s.Forward);
-            laneCountAtPlayer = s.LaneCount;
+            if (road != null && GameServices.TryGet<IPlayerMotorcycle>(out var player) && player.Transform != null)
+            {
+                var s = road.Sample(player.Transform.position);
+                if (s.Valid)
+                {
+                    float speed = Vector3.Dot(player.Velocity, s.Forward);
+                    bool jumped = had && Mathf.Abs(s.DistanceAlong - playerDistance) > teleportDistanceM;
+                    if (jumped) firstFill = true;
+                    playerAccel = had && !jumped ? Mathf.Lerp(playerAccel, Mathf.Clamp((speed - playerSpeed) / dt, -12f, 12f), 0.2f) : 0f;
+                    playerSpeed = speed;
+                    playerDistance = s.DistanceAlong;
+                    playerSample = s;
+                    hasPlayer = true;
+                }
+            }
+            frame = new LaneFrame(road != null ? Carriageway.InsetLanes(road, playerDistance) : 0, hasPlayer ? playerSample.LaneWidth : 3.6f);
         }
 
         void Despawn()
@@ -264,6 +285,7 @@ namespace NoHesi.Traffic
         {
             dropCount = 0;
             if (road == null) return;
+            halfTaper = Carriageway.TaperLength(road, laneDropTaperM) * 0.5f;
             float from = playerDistance - spawn.despawnBehindM;
             float lookahead = spawn.despawnBehindM + spawn.despawnAheadM + laneDropLookaheadM;
             road.GetUpcomingEvents(from, lookahead, events);
@@ -278,29 +300,57 @@ namespace NoHesi.Traffic
             }
         }
 
-        void BuildRegistries()
+        void BuildRegistries(IRoadNetwork road)
         {
-            registry.Clear(LaneRegistry.MaxLanes);
-            oncomingRegistry.Clear(LaneRegistry.MaxLanes);
-            for (int i = 0; i < active.Count; i++)
-            {
-                var v = active[i];
-                var o = v.LastOutput;
-                var e = new LaneEntry
-                {
-                    Id = v.Id, Lane = v.Brain.Lane, TargetLane = v.Brain.TargetLane, MovingLaterally = v.Brain.IsMovingLaterally,
-                    Signalling = v.Brain.IsSignalling, ClaimsTargetLane = o.ClaimsTargetLane, DriftDirection = o.DriftDirection,
-                    Distance = v.IsOncoming ? -v.DistanceAlong : v.DistanceAlong, Speed = v.SpeedMs, Length = v.Archetype.LengthM
-                };
-                v.RegistryIndex = v.IsOncoming ? oncomingRegistry.Add(in e) : registry.Add(in e);
-            }
-            if (playerIsObstacle && hasPlayer)
-            {
-                registry.Add(new LaneEntry { Id = -1, Lane = playerLane, TargetLane = playerLane, Distance = playerDistance, Speed = Mathf.Max(0f, playerSpeed), Length = playerLengthM });
-            }
-            if (ragdollIsObstacle && playerCrashed) RegisterDebris(GameServices.Road);
+            registry.Clear(LaneRegistry.MaxLanes, frame.LaneWidth);
+            oncomingRegistry.Clear(LaneRegistry.MaxLanes, frame.LaneWidth);
+            for (int i = 0; i < active.Count; i++) Register(active[i]);
+            if (playerIsObstacle && hasPlayer) RegisterBody(road, -1, in playerSample, playerSpeed, playerAccel, playerLengthM, playerWidthM, playerBrakeMs2);
+            if (ragdollIsObstacle && playerCrashed) RegisterDebris(road);
             registry.Build();
             oncomingRegistry.Build();
+        }
+
+        void Register(TrafficVehicle v)
+        {
+            var brain = v.Brain;
+            var o = v.LastOutput;
+            int inset = v.InsetLanesHere;
+            var e = new LaneEntry
+            {
+                Id = v.Id, Lane = frame.Lane(brain.Lane, inset), TargetLane = frame.Lane(brain.TargetLane, inset), MovingLaterally = brain.IsMovingLaterally,
+                Signalling = brain.IsSignalling, ClaimsTargetLane = o.ClaimsTargetLane, Squeezes = o.LaneSplitting, CanSplitLanes = v.Archetype.LaneSplits,
+                Distance = v.IsOncoming ? -v.DistanceAlong : v.DistanceAlong, Speed = v.SpeedMs, Accel = o.Acceleration, Length = v.Archetype.LengthM,
+                HalfWidth = v.Archetype.HalfWidth, Lateral = frame.Lateral(brain.LateralLanes, inset), HeadingLateral = frame.Lateral(brain.HeadingLanes, inset),
+                BrakeMs2 = v.Archetype.ComfortBrakeMs2
+            };
+            v.RegistryIndex = (v.IsOncoming ? oncomingRegistry : registry).Add(in e);
+        }
+
+        /// <summary>
+        /// Registers the bike or a fallen rider where its body is, on whichever carriageway that is: across the centre line
+        /// it comes at the oncoming drivers head-on. Off the lanes it is in nobody's way.
+        /// </summary>
+        void RegisterBody(IRoadNetwork road, int id, in RoadSample s, float speed, float accel, float length, float width, float brakeMs2)
+        {
+            int inset = Carriageway.InsetLanes(road, s.DistanceAlong);
+            float lateral = frame.Lateral(s.LateralOffset / Mathf.Max(0.1f, s.LaneWidth) + (s.LaneCount - 1) * 0.5f, inset);
+            int lane = frame.Lane(s.NearestLane, inset);
+            registry.Add(new LaneEntry
+            {
+                Id = id, Lane = lane, TargetLane = lane, Distance = s.DistanceAlong, Speed = Mathf.Max(0f, speed), Accel = accel,
+                Length = length, HalfWidth = width * 0.5f, Lateral = lateral, HeadingLateral = lateral, BrakeMs2 = brakeMs2
+            });
+            // Both frames count outwards from their own edge of the median, so the other carriageway sees the mirror image.
+            float medianEdge = -frame.Base * frame.LaneWidth;
+            float mirrored = 2f * medianEdge - lateral - Carriageway.MedianWidth(road);
+            if (mirrored + width * 0.5f <= medianEdge) return;
+            lane = Mathf.FloorToInt(mirrored / frame.LaneWidth);
+            oncomingRegistry.Add(new LaneEntry
+            {
+                Id = id, Lane = lane, TargetLane = lane, Distance = -s.DistanceAlong, Speed = -speed,
+                Length = length, HalfWidth = width * 0.5f, Lateral = mirrored, HeadingLateral = mirrored, BrakeMs2 = brakeMs2
+            });
         }
 
         /// <summary>The released rider on the road is a stopped obstacle (id −2) for the vehicles behind it; the bike itself stays registered as the player.</summary>
@@ -312,59 +362,78 @@ namespace NoHesi.Traffic
             if (ragdoll == null || !ragdoll.IsReleased || ragdoll.Pelvis == null) return;
             var pelvis = ragdoll.Pelvis;
             var s = road.Sample(pelvis.position);
-            if (!s.Valid || Mathf.Abs(s.LateralOffset) > s.LaneCount * Mathf.Max(0.1f, s.LaneWidth) * 0.5f + 1f) return;   // thrown clear of the carriageway
-            float speed = Mathf.Max(0f, Vector3.Dot(pelvis.GetPointVelocity(pelvis.worldCenterOfMass), s.Forward));
-            registry.Add(new LaneEntry { Id = -2, Lane = s.NearestLane, TargetLane = s.NearestLane, Distance = s.DistanceAlong, Speed = speed, Length = debrisLengthM });
+            if (!s.Valid) return;
+            float speed = Vector3.Dot(pelvis.GetPointVelocity(pelvis.worldCenterOfMass), s.Forward);
+            RegisterBody(road, -2, in s, speed, 0f, debrisLengthM, debrisWidthM, 0f);
         }
+
+        // ---------------------------------------------------------------- spawning
 
         void SpawnToTarget(IRoadNetwork road)
         {
-            int same = 0, oncoming = 0;
-            for (int i = 0; i < active.Count; i++) { if (active[i].IsOncoming) oncoming++; else same++; }
-            int target = policy.TargetCount(Difficulty, laneCountAtPlayer);
-            int budget = Mathf.Max(1, maxSpawnsPerStep);
-            while (same < target && budget > 0)
+            int ahead = 0, behind = 0, oncoming = 0;
+            for (int i = 0; i < active.Count; i++)
             {
-                budget--;
-                if (TrySpawnSameDirection(road)) same++;
+                var v = active[i];
+                float offset = v.DistanceAlong - playerDistance;
+                if (v.IsOncoming) oncoming++;
+                else if (offset < 0f) behind++;
+                else if (policy.CountsAhead(offset, v.SpeedMs, playerSpeed)) ahead++;
             }
-            if (oncomingEnabled && OppositeCarriageway.Available(road))
+            float meanLanes = MeanLanesAhead(road);
+            int targetAhead = policy.TargetAhead(Difficulty, meanLanes), targetBehind = policy.TargetBehind(Difficulty, playerSample.LaneCount);
+            // Only the first fill may place vehicles in view, so it is completed at once; later ones enter at the edges.
+            int budget = firstFill ? 2 * (targetAhead + targetBehind) : Mathf.Max(1, maxSpawnsPerStep);
+            for (; budget > 0; budget--)
             {
-                int targetOnc = policy.OncomingTargetCount(Difficulty, laneCountAtPlayer);
-                while (oncoming < targetOnc && budget > 0)
-                {
-                    budget--;
-                    if (TrySpawnOncoming(road)) oncoming++;
-                }
+                bool wantAhead = ahead < targetAhead, wantBehind = behind < targetBehind;
+                if (!wantAhead && !wantBehind) break;
+                bool back = wantBehind && (!wantAhead || rng.NextFloat() < spawn.spawnBehindShare);
+                if (!TrySpawnSameDirection(road, back)) continue;
+                if (back) behind++; else ahead++;
             }
+            firstFill = false;
+            if (!oncomingEnabled || !Carriageway.HasOppositeLanes(road)) return;
+            int targetOncoming = policy.OncomingTargetCount(Difficulty, playerSample.LaneCount);
+            for (budget = Mathf.Max(1, maxSpawnsPerStep); oncoming < targetOncoming && budget > 0; budget--)
+                if (TrySpawnOncoming(road)) oncoming++;
         }
 
-        bool TrySpawnSameDirection(IRoadNetwork road)
+        /// <summary>Average lane count of the road the ahead target is sized for, so that a drop or gain in it changes the number of vehicles in time.</summary>
+        float MeanLanesAhead(IRoadNetwork road)
         {
-            var a = VehicleCatalog.Pick(ref rng, Difficulty, laneCountAtPlayer);
-            float cruise = policy.SampleCruiseSpeed(a, Difficulty, ref rng);
-            bool allowBehind = cruise > playerSpeed * 1.05f;
+            const int Samples = 5;
+            int sum = 0;
+            for (int i = 0; i < Samples; i++)
+            {
+                var s = road.SampleAt(playerDistance + policy.AheadWindowM * (i + 0.5f) / Samples);
+                sum += s.Valid ? s.LaneCount : playerSample.LaneCount;
+            }
+            return sum / (float)Samples;
+        }
+
+        bool TrySpawnSameDirection(IRoadNetwork road, bool behind)
+        {
             for (int attempt = 0; attempt < Mathf.Max(1, spawnAttempts); attempt++)
             {
-                float offset = policy.SampleSpawnOffset(ref rng, allowBehind);
+                float offset = policy.SampleSpawnOffset(ref rng, behind, firstFill);
                 if (policy.InsidePlayerExclusion(offset)) continue;
                 float d = playerDistance + offset;
                 var s = road.SampleAt(d);
                 if (!s.Valid) continue;
+                var a = VehicleCatalog.Pick(ref rng, Difficulty, s.LaneCount, Carriageway.IsStreet(road, d) || Carriageway.IsStreet(road, d + semiStreetLookaheadM));
+                float cruise = policy.SampleCruiseSpeed(a, Difficulty, ref rng);
+                if (behind && cruise < playerSpeed * 1.05f) continue;   // it would never catch up
                 int lane = VehicleCatalog.PickSpawnLane(a, s.LaneCount, ref rng);
                 // Never drop a vehicle into a lane that ends within its merge lookahead.
-                if (LaneEndsAhead(d, lane, s.LaneCount, a.MergeLookaheadM)) lane = s.LaneDropsOnLeft ? Mathf.Min(lane + 1, s.LaneCount - 1) : Mathf.Max(lane - 1, 0);
-                if (LaneEndsAhead(d, lane, s.LaneCount, a.MergeLookaheadM)) continue;
-                // Traffic ahead of the player should not be faster than what it would run into; spawn speed is the cruise speed capped by the leader.
-                float speed = cruise;
-                if (!registry.IsGapFree(lane, d, a.LengthM, policy.RequiredSpawnGap(speed), out _, out _)) continue;
-                var v = Acquire(a);
-                if (v == null) return false;
-                v.Spawn(d, lane, speed, cruise, s.LaneCount, false, rng.NextSeed());
-                active.Add(v);
-                v.RegistryIndex = registry.Add(new LaneEntry { Id = v.Id, Lane = lane, TargetLane = lane, Distance = d, Speed = speed, Length = a.LengthM });
-                registry.Build();
-                return true;
+                if (LaneEndsAhead(d, lane, s.LaneCount, a.MergeLookaheadM, out bool onLeft))
+                {
+                    lane += onLeft ? 1 : -1;
+                    if (lane < 0 || lane >= s.LaneCount) continue;
+                }
+                var gaps = registry.GapsAt(frame.Lane(lane, Carriageway.InsetLanes(road, d)), d, a.LengthM);
+                if (!policy.TryFitSpeed(in gaps, a, cruise, out float speed)) continue;
+                if (Place(a, d, lane, speed, cruise, s.LaneCount, false)) return true;
             }
             return false;
         }
@@ -373,26 +442,31 @@ namespace NoHesi.Traffic
         {
             float d = playerDistance + spawn.oncomingSpawnAheadM + rng.Range(0f, 120f);
             // Design §9.2: oncoming traffic belongs to city streets and boulevards; a highway's other carriageway is behind the median barrier.
-            if (oncomingOnStreetsOnly && !OppositeCarriageway.HasOncomingTraffic(road, d)) return false;
-            int laneCount = OppositeCarriageway.LaneCount(road, d);
-            if (laneCount < 1) return false;
-            var a = VehicleCatalog.Pick(ref rng, Difficulty, laneCount);
+            if (oncomingOnStreetsOnly && !Carriageway.HasOncomingTraffic(road, d)) return false;
+            var s = Carriageway.Sample(road, d, true);
+            if (!s.Valid) return false;
+            var a = VehicleCatalog.Pick(ref rng, Difficulty, s.LaneCount, Carriageway.IsStreet(road, d));
             float cruise = policy.SampleCruiseSpeed(a, Difficulty, ref rng);
-            int lane = VehicleCatalog.PickSpawnLane(a, laneCount, ref rng);
-            if (!oncomingRegistry.IsGapFree(lane, -d, a.LengthM, policy.RequiredSpawnGap(cruise), out _, out _)) return false;
+            int lane = VehicleCatalog.PickSpawnLane(a, s.LaneCount, ref rng);
+            var gaps = oncomingRegistry.GapsAt(frame.Lane(lane, Carriageway.InsetLanes(road, d)), -d, a.LengthM);
+            return policy.TryFitSpeed(in gaps, a, cruise, out float speed) && Place(a, d, lane, speed, cruise, s.LaneCount, true);
+        }
+
+        /// <summary>Takes a vehicle from the pool to the road and into the registry. False when the pool is exhausted.</summary>
+        bool Place(VehicleArchetype a, float distance, int lane, float speed, float cruise, int laneCount, bool oncoming)
+        {
             var v = Acquire(a);
             if (v == null) return false;
-            v.Spawn(d, lane, cruise, cruise, laneCount, true, rng.NextSeed());
+            v.Spawn(distance, lane, speed, cruise, laneCount, oncoming, rng.NextSeed());
             active.Add(v);
-            v.RegistryIndex = oncomingRegistry.Add(new LaneEntry { Id = v.Id, Lane = lane, TargetLane = lane, Distance = -d, Speed = cruise, Length = a.LengthM });
-            oncomingRegistry.Build();
+            Register(v);
+            (oncoming ? oncomingRegistry : registry).Build();
             return true;
         }
 
-        bool LaneEndsAhead(float d, int lane, int laneCount, float lookahead)
+        bool LaneEndsAhead(float d, int lane, int laneCount, float lookahead, out bool onLeft)
         {
-            if (!NextDrop(d, out float distance, out bool onLeft)) return false;
-            if (distance > lookahead) return false;
+            if (!NextDrop(d, out float distance, out onLeft) || distance > lookahead) return false;
             return onLeft ? lane == 0 : lane == laneCount - 1;
         }
 
@@ -400,7 +474,6 @@ namespace NoHesi.Traffic
         bool NextDrop(float d, out float distance, out bool onLeft)
         {
             distance = float.PositiveInfinity; onLeft = false;
-            float halfTaper = laneDropTaperM * 0.5f;
             for (int i = 0; i < dropCount; i++)
             {
                 float rel = dropStarts[i] - d;
@@ -417,8 +490,6 @@ namespace NoHesi.Traffic
                 var v = active[i];
                 if (!v.IsActive) continue;
                 var reg = v.IsOncoming ? oncomingRegistry : registry;
-                int idx = v.RegistryIndex;
-                int lane = v.Brain.Lane;
                 int laneCount = v.LaneCountHere;
                 var inp = new BrainInputs
                 {
@@ -426,20 +497,9 @@ namespace NoHesi.Traffic
                     LaneCount = laneCount,
                     LaneWidthM = v.LaneWidthHere,
                     Difficulty01 = Difficulty,
-                    LaneDropDistanceM = float.PositiveInfinity,
-                    Left = LaneGaps.Missing,
-                    Right = LaneGaps.Missing,
-                    GapAhead = float.PositiveInfinity
+                    LaneDropDistanceM = float.PositiveInfinity
                 };
-                if (idx >= 0)
-                {
-                    var own = reg.QueryOwnLane(idx);
-                    inp.GapAhead = own.GapAhead;
-                    inp.LeaderSpeed = own.AheadSpeed;
-                    if (lane > 0) inp.Left = reg.Query(idx, lane - 1);
-                    if (lane < laneCount - 1) inp.Right = reg.Query(idx, lane + 1);
-                    inp.NeighbourSignallingIn = reg.SignallingInto(idx, lane, courtesyLookBehindM, courtesyLookAheadM);
-                }
+                reg.Sense(v.RegistryIndex, v.Brain.Lane, laneCount, courtesyLookBehindM, courtesyLookAheadM, ref inp);
                 if (!v.IsOncoming)
                 {
                     if (road != null)

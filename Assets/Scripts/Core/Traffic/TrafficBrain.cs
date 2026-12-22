@@ -223,7 +223,8 @@ namespace NoHesi.Core.Traffic
         int laneSplitCount;
 
         float manoeuvreOffset;            // metres, + = right: drift mistake or lane split, limited by how fast we drive
-        float residual, residualVelocity; // lanes, + = right: what is left to ease away when the lane we were in ceases to exist
+        float residual;                   // lanes, + = right: what is left to steer back when the lane we were in ceased to exist
+        float residualFrom, residualProgress;
         float laneWidth = 3.6f;
 
         BrainOutput last;
@@ -251,7 +252,7 @@ namespace NoHesi.Core.Traffic
             mistakeCount = 0; mistakeStartedThisStep = false;
             startleTimer = 0f; startleCooldown = 0f; startleCount = 0;
             splitting = false; splitEnding = false; splitTimer = 0f; splitEnvelope = 0f; splitSign = 1f; laneSplitCount = 0;
-            manoeuvreOffset = 0f; residual = 0f; residualVelocity = 0f;
+            manoeuvreOffset = 0f; residual = 0f; residualFrom = 0f; residualProgress = 0f;
             last = default;
             last.Lane = this.lane; last.TargetLane = targetLane;
         }
@@ -316,7 +317,7 @@ namespace NoHesi.Core.Traffic
             float before = LateralLanes;
             BeginChange(newTargetLane, TrafficState.ChangingLane, s.SignalTimeS, true);
             forced = force;
-            residual += before - LateralLanes;   // interrupting a change that was under way: carry on from here
+            KeepPosition(before);   // interrupting a change that was under way: carry on from here
             return true;
         }
 
@@ -332,10 +333,20 @@ namespace NoHesi.Core.Traffic
             lane = MathUtil.Clamp(lane + delta, 0, laneCount - 1);
             targetLane = MathUtil.Clamp(targetLane + delta, 0, laneCount - 1);
             if (IsChangingLane && (targetLane == lane || phase == Phase.None)) CompleteChange();
-            residual += before - LateralLanes;
+            KeepPosition(before);
             last.Lane = lane; last.TargetLane = targetLane;
             last.LateralBlend = MathUtil.SmoothStep(blend);
             last.LateralDriftM = manoeuvreOffset + residual * laneWidth;
+        }
+
+        /// <summary>After the lane bookkeeping changed: hold the lateral position the vehicle had, and ease from there.</summary>
+        void KeepPosition(float lateralLanes)
+        {
+            float gap = lateralLanes - LateralLanes;
+            if (MathUtil.Abs(gap) < 1e-4f) return;
+            residual += gap;
+            residualFrom = residual;
+            residualProgress = 0f;
         }
 
         // ------------------------------------------------------------------ step
@@ -473,10 +484,10 @@ namespace NoHesi.Core.Traffic
             // A lane change out of a split starts from the line: the split offset fades with the blend.
             if (splitting) offset += splitSign * s.LaneSplitLaneFraction * laneWidth * MathUtil.SmoothStep(splitEnvelope) * (1f - MathUtil.SmoothStep(blend));
             manoeuvreOffset = MathUtil.MoveTowards(manoeuvreOffset, offset, maxLateralMs * dt);
-            if (residual != 0f && maxLateralMs > 0.01f)
+            if (residual != 0f)
             {
-                residual = MathUtil.SmoothDamp(residual, 0f, ref residualVelocity, archetype.LaneChangeDurationS * 0.35f, dt, maxLateralMs / laneWidth);
-                if (MathUtil.Abs(residual) < 1e-4f) { residual = 0f; residualVelocity = 0f; }
+                residualProgress += dt * blendRate;   // the same eased move as a lane change
+                residual = residualProgress >= 1f ? 0f : residualFrom * (1f - MathUtil.SmoothStep(residualProgress));
             }
 
             last = new BrainOutput

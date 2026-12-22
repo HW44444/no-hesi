@@ -53,6 +53,7 @@ namespace NoHesi.Tests.PlayMode.Traffic
             manager.prewarmVehicles = 8;
             manager.difficultyOverride = 0.3f;
             manager.oncomingEnabled = false;
+            manager.brain.mistakeRateAtMin = manager.brain.mistakeRateAtMax = 0f;
             managerGo.SetActive(true);
         }
 
@@ -113,6 +114,52 @@ namespace NoHesi.Tests.PlayMode.Traffic
                 Assert.AreEqual(2, s.LaneCount);
                 float lateral = Vector3.Dot(droppers[i].Body.position - s.Center, s.Right);
                 Assert.Less(Mathf.Abs(lateral), s.LaneWidth, "dropper " + i + " sits inside the two remaining lanes");
+            }
+        }
+
+        [UnityTest]
+        public IEnumerator NobodyJumpsOrTwistsWhereTheLaneCountChanges()
+        {
+            // 3 lanes, a Left drop, a Left gain, a Right gain, a Right drop: every way the lane indices can shift, in both directions of travel.
+            road.SetPlan(new[]
+            {
+                RoadSegmentPlan.Straight(300f, 3),
+                RoadSegmentPlan.LaneDrop(200f, 3, LaneSide.Left),
+                RoadSegmentPlan.LaneGain(200f, 2, LaneSide.Left),
+                RoadSegmentPlan.LaneGain(200f, 3, LaneSide.Right),
+                RoadSegmentPlan.LaneDrop(200f, 4, LaneSide.Right),
+                RoadSegmentPlan.Straight(600f, 3)
+            });
+            road.EnsureGenerated(1500f);
+            var start = road.SampleAt(300f);
+            player.ResetTo(start.Center + start.Right * 30f, Quaternion.LookRotation(start.Forward, start.Up), 0.01f);   // parked beside the road in the middle of the window
+            yield return new WaitForFixedUpdate();
+
+            var vehicles = new List<TrafficVehicle>
+            {
+                manager.SpawnSpecific(VehicleArchetypeId.Sedan, 100f, 1, 30f),
+                manager.SpawnSpecific(VehicleArchetypeId.SemiTruck, 60f, 2, 25f),
+                manager.SpawnSpecific(VehicleArchetypeId.Sedan, 840f, 1, 30f, true),
+                manager.SpawnSpecific(VehicleArchetypeId.SportsCar, 860f, 0, 30f, true)
+            };
+            var last = new Vector3[vehicles.Count];
+            for (int i = 0; i < vehicles.Count; i++) { Assert.IsNotNull(vehicles[i]); last[i] = vehicles[i].Body.position; }
+            int steps = Mathf.CeilToInt(24f / Time.fixedDeltaTime);
+            for (int step = 0; step < steps; step++)
+            {
+                yield return new WaitForFixedUpdate();
+                for (int i = 0; i < vehicles.Count; i++)
+                {
+                    var v = vehicles[i];
+                    if (!v.IsActive) continue;
+                    var p = v.Body.position;
+                    float across = Mathf.Abs(Vector3.Dot(p - last[i], v.Right));
+                    Assert.Less(across, 0.1f, v.Archetype.Name + " moved " + across.ToString("F2") + " m sideways in one step at " + v.DistanceAlong.ToString("F0") + " m");
+                    float yaw = Vector3.Angle(Vector3.ProjectOnPlane(v.Body.rotation * Vector3.forward, Vector3.up), Vector3.ProjectOnPlane(v.Forward, Vector3.up));
+                    Assert.Less(yaw, 10f, v.Archetype.Name + " turned " + yaw.ToString("F1") + " degrees off the road at " + v.DistanceAlong.ToString("F0") + " m");
+                    if (!v.Brain.IsChangingLane && Mathf.Abs(v.LastOutput.LateralDriftM) < 1e-3f && Mathf.Abs(v.Velocity.x) < 0.05f) Assert.Less(yaw, 5f, v.Archetype.Name + " drives straight but does not point straight");
+                    last[i] = p;
+                }
             }
         }
 

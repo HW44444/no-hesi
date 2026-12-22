@@ -7,7 +7,7 @@ namespace NoHesi.Traffic
     /// <summary>
     /// Watches the player's bike against every active traffic vehicle with an oriented-box test in the
     /// vehicle's road frame (vehicle box vs bike width) and credits near misses through the Core
-    /// <see cref="NearMissTracker"/>: a pass with lateral gap under 0.9 m at closing speed over 8 m/s,
+    /// <see cref="NearMissTracker"/>, the lean of the bike included: a pass with lateral gap under 0.9 m at closing speed over 8 m/s,
     /// without contact, pays once per vehicle (cooldown) with the Economy formula and raises RunEvents.NearMiss.
     /// </summary>
     public sealed class NearMissDetector : MonoBehaviour
@@ -16,6 +16,7 @@ namespace NoHesi.Traffic
         public ProximityTuning rules = new ProximityTuning();
         [Tooltip("Vehicles further than this from the bike are not tested (m).")] public float checkRadiusM = 40f;
         [Tooltip("Half length of the bike for the alongside test (m).")] public float bikeHalfLengthM = 1.05f;
+        [Tooltip("Height of the handlebars and the rider's shoulders above the road (m): with the bike leaned over, this is what comes closest to a car, up to the car's own height.")] public float bikeBarHeightM = 1.1f;
         [Tooltip("Vehicles more than this far above/below the bike (overpasses) are ignored (m).")] public float maxHeightDifferenceM = 3f;
         [Tooltip("A physical contact within this many seconds voids the encounter (s).")] public float contactMemoryS = 0.5f;
         [Tooltip("Encounter slots (simultaneous vehicles alongside).")] public int trackerCapacity = 48;
@@ -90,9 +91,9 @@ namespace NoHesi.Traffic
                 if (!v.IsActive) continue;
                 Vector3 delta = bikePos - v.Body.position;
                 if (delta.sqrMagnitude > radiusSq) continue;
-                v.LocalOffsetOf(bikePos, out float lateral, out float longitudinal);
+                v.LocalOffsetOf(bikePos, out _, out float longitudinal);
                 bool alongside = Mathf.Abs(longitudinal) < v.Archetype.HalfLength + bikeHalfLengthM && Mathf.Abs(delta.y) < maxHeightDifferenceM;
-                float gap = Mathf.Abs(lateral) - v.Archetype.HalfWidth - bikeHalfWidth;
+                float gap = v.SideGapTo(bikePos, player.Transform.up, bikeHalfWidth, bikeBarHeightM);
                 float closing = Mathf.Abs(Vector3.Dot(bikeVel - v.Velocity, v.Forward));
                 bool contact = crashed || now - v.LastPlayerContactTime < contactMemoryS;
                 // Startle: the brain rolls its chance once per pass (cooldown), so calling every step while alongside is fine.

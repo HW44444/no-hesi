@@ -9,7 +9,8 @@ namespace NoHesi.Traffic
         public Transform Root;
         public Transform[] Wheels;
         public float WheelRadius;
-        public Transform RearWheel;
+        /// <summary>Behind the rear axle at road level; unlike a wheel it does not turn, so tyre spray attached to it trails behind.</summary>
+        public Transform SprayAnchor;
         public MeshRenderer[] LeftSignals;
         public MeshRenderer[] RightSignals;
         public MeshRenderer[] TailLights;
@@ -17,7 +18,7 @@ namespace NoHesi.Traffic
         public Material SignalOn, SignalOff, TailDim, TailBright, HeadOn, HeadOff;
         public LODGroup Lod;
 
-        bool leftOn, rightOn, brakeOn = true, headOn = true;
+        bool leftOn, rightOn, brakeOn, headOn = true;   // as VehicleBuilder leaves the lamps
         float spin;
 
         /// <summary>Applies the blink state for a signal (hazard = both).</summary>
@@ -76,6 +77,10 @@ namespace NoHesi.Traffic
         static readonly Color GlassColor = new Color(0.15f, 0.2f, 0.26f);
         static readonly Color TyreColor = new Color(0.08f, 0.08f, 0.08f);
 
+        /// <summary>Distance at which vehicles switch to the box LOD (design §15) and at which they are culled, at the reference field of view (m).</summary>
+        public const float DefaultLodDistanceM = 150f, DefaultCullDistanceM = 900f;
+        const float LodReferenceFovDeg = 60f;
+
         public static Color ToColor(VehicleColor c) => new Color(c.R, c.G, c.B);
 
         /// <summary>Adds the box collider sized to the archetype (centre at half height) on the given object.</summary>
@@ -87,7 +92,7 @@ namespace NoHesi.Traffic
             return box;
         }
 
-        public static VehicleVisuals Build(VehicleArchetype a, Transform root, Color bodyColor, float lod0ScreenHeight = 0.03f, float lod1ScreenHeight = 0.004f)
+        public static VehicleVisuals Build(VehicleArchetype a, Transform root, Color bodyColor, float lodDistanceM = DefaultLodDistanceM, float cullDistanceM = DefaultCullDistanceM)
         {
             var v = new VehicleVisuals
             {
@@ -109,6 +114,9 @@ namespace NoHesi.Traffic
             lodDetail.SetParent(visualRoot, false);
             var lodCoarse = new GameObject("Coarse").transform;
             lodCoarse.SetParent(visualRoot, false);
+            // The lamps show in both LODs: at night they are all there is to see of a vehicle, and signals warn of a merge from afar.
+            var lamps = new GameObject("Lamps").transform;
+            lamps.SetParent(visualRoot, false);
 
             float L = a.LengthM, W = a.WidthM, H = a.HeightM, r = a.WheelRadiusM;
             float bodyBottom = r * 0.7f;
@@ -120,15 +128,14 @@ namespace NoHesi.Traffic
                     float bh = H * 0.42f;
                     bodyRenderer = Box("Body", lodDetail, new Vector3(0f, bodyBottom + bh * 0.5f, 0f), new Vector3(W * 0.6f, bh, L * 0.75f), body);
                     Box("Tank", lodDetail, new Vector3(0f, bodyBottom + bh + 0.1f, 0.15f), new Vector3(W * 0.5f, 0.2f, 0.5f), body);
-                    var rider = PrimitiveFactory.Capsule("Rider", lodDetail, new Vector3(0f, bodyBottom + bh + 0.45f, -0.2f), Quaternion.Euler(15f, 0f, 0f), 0.2f, 0.9f, PrimitiveFactory.Lit(new Color(0.12f, 0.12f, 0.13f)));
-                    PrimitiveFactory.Sphere("Helmet", rider.transform, new Vector3(0f, 0.55f, 0f), 0.16f, PrimitiveFactory.Lit(bodyColor, 0.8f));
+                    PrimitiveFactory.Capsule("Rider", lodDetail, new Vector3(0f, bodyBottom + bh + 0.45f, -0.2f), Quaternion.Euler(15f, 0f, 0f), 0.2f, 0.9f, PrimitiveFactory.Lit(new Color(0.12f, 0.12f, 0.13f)));
+                    PrimitiveFactory.Sphere("Helmet", lodDetail, new Vector3(0f, bodyBottom + bh + 0.96f, -0.06f), 0.14f, PrimitiveFactory.Lit(bodyColor, 0.8f));   // on top of the leaning torso
                     v.Wheels = new[] { Wheel("WheelF", lodDetail, new Vector3(0f, r, L * 0.33f), r, 0.12f, tyre), Wheel("WheelR", lodDetail, new Vector3(0f, r, -L * 0.33f), r, 0.14f, tyre) };
-                    v.RearWheel = v.Wheels[1];
-                    v.HeadLights = new[] { Light("HeadL", lodDetail, new Vector3(0f, bodyBottom + bh + 0.25f, L * 0.5f), new Vector3(0.14f, 0.1f, 0.05f), v.HeadOn) };
-                    v.TailLights = new[] { Light("TailL", lodDetail, new Vector3(0f, bodyBottom + bh * 0.9f, -L * 0.5f), new Vector3(0.12f, 0.08f, 0.05f), v.TailDim) };
-                    v.LeftSignals = new[] { Light("SigFL", lodDetail, new Vector3(-W * 0.45f, bodyBottom + bh + 0.2f, L * 0.42f), new Vector3(0.08f, 0.06f, 0.05f), v.SignalOff), Light("SigRL", lodDetail, new Vector3(-W * 0.4f, bodyBottom + bh * 0.9f, -L * 0.45f), new Vector3(0.08f, 0.06f, 0.05f), v.SignalOff) };
-                    v.RightSignals = new[] { Light("SigFR", lodDetail, new Vector3(W * 0.45f, bodyBottom + bh + 0.2f, L * 0.42f), new Vector3(0.08f, 0.06f, 0.05f), v.SignalOff), Light("SigRR", lodDetail, new Vector3(W * 0.4f, bodyBottom + bh * 0.9f, -L * 0.45f), new Vector3(0.08f, 0.06f, 0.05f), v.SignalOff) };
-                    Box("Coarse", lodCoarse, new Vector3(0f, H * 0.5f, 0f), new Vector3(W, H, L), body);
+                    v.HeadLights = new[] { Light("HeadL", lamps, new Vector3(0f, bodyBottom + bh + 0.25f, L * 0.5f), new Vector3(0.14f, 0.1f, 0.05f), v.HeadOn) };
+                    v.TailLights = new[] { Light("TailL", lamps, new Vector3(0f, bodyBottom + bh * 0.9f, -L * 0.5f), new Vector3(0.12f, 0.08f, 0.05f), v.TailDim) };
+                    v.LeftSignals = new[] { Light("SigFL", lamps, new Vector3(-W * 0.45f, bodyBottom + bh + 0.2f, L * 0.42f), new Vector3(0.08f, 0.06f, 0.05f), v.SignalOff), Light("SigRL", lamps, new Vector3(-W * 0.4f, bodyBottom + bh * 0.9f, -L * 0.45f), new Vector3(0.08f, 0.06f, 0.05f), v.SignalOff) };
+                    v.RightSignals = new[] { Light("SigFR", lamps, new Vector3(W * 0.45f, bodyBottom + bh + 0.2f, L * 0.42f), new Vector3(0.08f, 0.06f, 0.05f), v.SignalOff), Light("SigRR", lamps, new Vector3(W * 0.4f, bodyBottom + bh * 0.9f, -L * 0.45f), new Vector3(0.08f, 0.06f, 0.05f), v.SignalOff) };
+                    Box("Coarse", lodCoarse, new Vector3(0f, H * 0.6f, 0f), new Vector3(W * 0.6f, H * 1.1f, L * 0.8f), body);   // narrow enough to leave the lamps outside
                     break;
                 }
                 case VehicleClass.Truck:
@@ -157,8 +164,7 @@ namespace NoHesi.Traffic
                             Wheel("WheelRL", lodDetail, new Vector3(-(W * 0.5f - 0.2f), r, -L * 0.3f), r, wheelWidth, tyre), Wheel("WheelRR", lodDetail, new Vector3(W * 0.5f - 0.2f, r, -L * 0.3f), r, wheelWidth, tyre)
                         };
                     }
-                    v.RearWheel = v.Wheels[v.Wheels.Length - 1];
-                    AddLights(v, lodDetail, W, L, bodyBottom + cabH * 0.35f, bodyBottom + cargoH * 0.25f, 0.28f, 0.14f);
+                    AddLights(v, lamps, W, L, bodyBottom + cabH * 0.35f, bodyBottom + cargoH * 0.25f, 0.28f, 0.14f);
                     Box("Coarse", lodCoarse, new Vector3(0f, H * 0.5f, 0f), new Vector3(W, H, L), body);
                     break;
                 }
@@ -181,22 +187,41 @@ namespace NoHesi.Traffic
                         Wheel("WheelFL", lodDetail, new Vector3(-(W * 0.5f - 0.14f), r, L * axle), r, wheelWidth, tyre), Wheel("WheelFR", lodDetail, new Vector3(W * 0.5f - 0.14f, r, L * axle), r, wheelWidth, tyre),
                         Wheel("WheelRL", lodDetail, new Vector3(-(W * 0.5f - 0.14f), r, -L * axle), r, wheelWidth, tyre), Wheel("WheelRR", lodDetail, new Vector3(W * 0.5f - 0.14f, r, -L * axle), r, wheelWidth, tyre)
                     };
-                    v.RearWheel = v.Wheels[3];
-                    AddLights(v, lodDetail, W, L, bodyBottom + lowerH * 0.65f, bodyBottom + lowerH * 0.7f, 0.26f, 0.12f);
+                    AddLights(v, lamps, W, L, bodyBottom + lowerH * 0.65f, bodyBottom + lowerH * 0.7f, 0.26f, 0.12f);
                     Box("Coarse", lodCoarse, new Vector3(0f, H * 0.5f, 0f), new Vector3(W, H, L), body);
                     break;
                 }
             }
 
-            // Two LODs: full detail near, the single coarse box far away, culled beyond.
+            v.SprayAnchor = new GameObject("SprayAnchor").transform;
+            v.SprayAnchor.SetParent(visualRoot, false);
+            v.SprayAnchor.localPosition = new Vector3(0f, 0.1f, v.Wheels[v.Wheels.Length - 1].localPosition.z - r);
+
+            // Two LODs: full detail near, the single coarse box far away, culled beyond. The switch is a screen height, so it
+            // is worked out from the vehicle's size: a motorcycle turns into a box at the same distance as a truck.
             var lod = visualRoot.gameObject.AddComponent<LODGroup>();
-            var detailRenderers = lodDetail.GetComponentsInChildren<Renderer>(true);
-            var coarseRenderers = lodCoarse.GetComponentsInChildren<Renderer>(true);
-            lod.SetLODs(new[] { new LOD(lod0ScreenHeight, detailRenderers), new LOD(lod1ScreenHeight, coarseRenderers) });
+            var lampRenderers = lamps.GetComponentsInChildren<Renderer>(true);
+            lod.SetLODs(new[]
+            {
+                new LOD(ScreenHeight(L, lodDistanceM), Join(lodDetail.GetComponentsInChildren<Renderer>(true), lampRenderers)),
+                new LOD(ScreenHeight(L, Mathf.Max(cullDistanceM, lodDistanceM + 1f)), Join(lodCoarse.GetComponentsInChildren<Renderer>(true), lampRenderers))
+            });
             lod.RecalculateBounds();
             v.Lod = lod;
             if (bodyRenderer != null) bodyRenderer.name = "Body";
             return v;
+        }
+
+        /// <summary>Relative screen height of an object of this size at a distance (LODGroup measures its largest dimension).</summary>
+        static float ScreenHeight(float sizeM, float distanceM)
+            => Mathf.Clamp(sizeM / (2f * Mathf.Max(1f, distanceM) * Mathf.Tan(LodReferenceFovDeg * 0.5f * Mathf.Deg2Rad)), 1e-4f, 0.9f);
+
+        static Renderer[] Join(Renderer[] a, Renderer[] b)
+        {
+            var all = new Renderer[a.Length + b.Length];
+            a.CopyTo(all, 0);
+            b.CopyTo(all, a.Length);
+            return all;
         }
 
         static void AddLights(VehicleVisuals v, Transform parent, float W, float L, float headY, float tailY, float lampW, float lampH)

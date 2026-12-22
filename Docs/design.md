@@ -552,12 +552,12 @@ and the bike is moving at least 30 km/h faster than the slower of the two. Each 
 
 A **near miss** is credited when:
 
-- The bike's collider comes within 0.6 m of a vehicle collider (checked with `Physics.ComputePenetration`-style closest-point tests against the vehicle's bounds, 30 Hz),
-- the relative speed is ≥ 40 km/h,
+- The gap between the side of the bike and the side of a vehicle drops below 0.9 m while the two are alongside (oriented-box test at 100 Hz; a leaning bike is measured at the tyres and at bar height, and the smaller gap counts),
+- the relative speed at that moment is over 8 m/s (29 km/h),
 - no collision occurs during the encounter,
-- and the encounter ends (distance exceeds 1.2 m or the vehicle is behind the bike).
+- and the encounter ends (the vehicle is no longer alongside).
 
-Money per near miss is `25 · (1 + (relSpeed − 40)/100) · proximityFactor`, where `proximityFactor` rises from 1.0 at 0.6 m to 2.0 at 0.15 m. Near misses and lane splits share the combo multiplier. A near miss during a wheelie adds a flat `$40` "no-hands" bonus.
+The gap and the relative speed that count are those of the same instant, the one that pays most. Money per near miss is `25 · (1 + (relSpeed − 40)/100) · proximityFactor`, where the speed term never falls below 1 and `proximityFactor` rises from 1.0 at 0.6 m (and beyond, up to the 0.9 m limit) to 2.0 at 0.15 m. Near misses and lane splits share the combo multiplier. A near miss during a wheelie adds a flat `$40` "no-hands" bonus.
 
 ### 9.7 Spawning and density
 
@@ -861,7 +861,7 @@ Three layers:
 | 9 | `Traffic_FollowKeepsHeadway` | Core | A follower behind a leader at constant speed settles at a gap within 5% of `t_follow · v`; when the leader brakes at 2.5 m/s² the gap never goes below 0.5 s. |
 | 10 | `Traffic_LaneChangeSignalsBeforeMoving` | Core | `TrafficBrain` emits `signal` at least 1.0 s before the lateral offset leaves zero, and aborts if the target gap closes during the signal phase. |
 | 11 | `Traffic_MergeCompletesBeforeTaperEnd` | Core | Ten vehicles in a closing lane with alternating merge tokens all reach the surviving lane before the taper end, with no two vehicles closer than 0.8 s headway. |
-| 12 | `NearMiss_CreditedOnlyWithoutContact` | Core | Encounters within 0.6 m and ≥ 40 km/h relative are credited exactly once; an encounter that includes a collision is not; money follows the §9.6 formula. |
+| 12 | `NearMiss_CreditedOnlyWithoutContact` | Core | Encounters within 0.9 m and over 8 m/s relative are credited exactly once; an encounter that includes a collision is not; money follows the §9.6 formula. |
 | 13 | `Police_MinimumSpeedAndThreatCurves` | Core | `v_min(t)` is monotonic, equals `v_base` at `t=0`, is within 1 km/h of 128 at 120 s; threat reaches 1.0 in 8 s ± 0.1 at 40 km/h below `v_min`, and decays to 0 in 4 s. |
 | 14 | `Economy_RunPayoutMatchesWorkedExample` | Core | The §12.1 example run yields $3,995; upgrades resolve to the §12.4 multipliers; buying with insufficient funds is rejected. |
 | 15 | `SaveData_RoundTripAndMigration` | Core | Serialise → deserialise preserves every field; a `version: 0` document migrates to the current schema with defaults; corrupt JSON throws a typed exception. |
@@ -899,7 +899,7 @@ Scenarios 1–15 run under `dotnet test` in seconds; scenario 16 runs in Unity's
 | **Highside** | Crash in which a sliding rear tyre suddenly regrips and flings the rider over the bike. |
 | **Stoppie** | Lifting the rear wheel under hard front braking. |
 | **Lane split** | Riding between two vehicles in adjacent lanes. |
-| **Near miss** | Passing within 0.6 m of a vehicle at ≥ 40 km/h relative speed without contact. |
+| **Near miss** | Passing within 0.9 m of a vehicle at over 8 m/s (29 km/h) relative speed without contact. |
 | **Headway** | Time gap between a vehicle and the one ahead, `gap / speed`. |
 | **Zip merge** | Alternating merge from a closing lane into the surviving lane. |
 | **Wetness `W`** | Road surface water level in [0,1] driving the grip multiplier. |

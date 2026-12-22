@@ -7,8 +7,7 @@ namespace NoHesi.Traffic
     /// Shared reward plumbing for the proximity detectors: the Progression area's <see cref="Economy"/>
     /// formulas (design §9.5/§9.6/§12.1) and one combo chain shared by near misses and lane splits.
     /// The combo resets when a run starts: the detectors call <see cref="ResetCombo"/> from their own
-    /// RunStarted handlers, which are subscribed per scene (a static subscription here would be dropped
-    /// by RunEvents.ClearAll on scene teardown and never come back).
+    /// RunStarted handlers, so it only happens where something can earn money.
     /// </summary>
     public static class TrafficRewards
     {

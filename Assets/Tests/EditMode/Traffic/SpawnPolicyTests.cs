@@ -156,6 +156,7 @@ namespace NoHesi.Tests.Traffic
                 }
         }
 
+        [TestCase(30f, 0.5f)]
         [TestCase(45f, 0f)]
         [TestCase(45f, 0.5f)]
         [TestCase(45f, 1f)]
@@ -163,7 +164,7 @@ namespace NoHesi.Tests.Traffic
         [TestCase(75f, 1f)]
         public void DensityAheadMatchesTheDesignAndNothingPopsUpInView(float playerSpeed, float difficulty)
         {
-            // The runtime's spawn loop over the real policy, three lanes, player faster than the traffic.
+            // The runtime's spawn loop over the real policy, three lanes.
             const int lanes = 3;
             const float dt = 0.02f;
             var sim = new TrafficSimHarness { LanesBefore = lanes, LanesAfter = lanes, Difficulty = difficulty };

@@ -140,6 +140,18 @@ namespace NoHesi.Tests.Traffic
         }
 
         [Test]
+        public void CarsRollOutOfATurnAndMotorcyclesLeanIntoIt()
+        {
+            // Right-hand bend, 36 m/s on 1/300 m: 4.3 m/s². Positive roll tips the body to the left.
+            float lateral = 36f * 36f / 300f;
+            Assert.AreEqual(lateral * 0.45f, VehicleAttitude.RollDeg(VehicleClass.Car, lateral, 0.45f, 4f, 45f), 1e-3f);
+            Assert.AreEqual(4f, VehicleAttitude.RollDeg(VehicleClass.Truck, 20f, 0.45f, 4f, 45f), "clamped");
+            Assert.AreEqual(-23.8f, VehicleAttitude.RollDeg(VehicleClass.Bike, lateral, 0.45f, 4f, 45f), 0.2f, "into the bend by the balancing angle");
+            Assert.AreEqual(23.8f, VehicleAttitude.RollDeg(VehicleClass.Bike, -lateral, 0.45f, 4f, 45f), 0.2f);
+            Assert.AreEqual(-45f, VehicleAttitude.RollDeg(VehicleClass.Bike, 50f, 0.45f, 4f, 45f), 1e-3f);
+        }
+
+        [Test]
         public void FindByNameIsCaseInsensitive()
         {
             Assert.AreEqual(VehicleArchetypeId.BoxTruck, VehicleCatalog.Find("boxtruck").Id);
