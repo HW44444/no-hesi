@@ -41,5 +41,6 @@ namespace NoHesi.Core
         public float RevLimiterCut;       // 0..1 of throttle removed by limiter
         public float DistanceM;           // odometer for the run
         public float AltitudeM;
+        public float FrontWheelSpeedMs;   // rim speed of the front wheel, always positive (equals the road speed while it rolls; decays in a wheelie)
     }
 }

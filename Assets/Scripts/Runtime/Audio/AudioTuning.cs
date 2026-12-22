@@ -28,8 +28,11 @@ namespace NoHesi.Audio
         [Tooltip("Engine low-pass cutoff at closed throttle and idle (Hz).")] public float lowpassClosedHz = D.LowpassClosedHz;
         [Tooltip("Engine low-pass cutoff at full throttle and redline (Hz).")] public float lowpassOpenHz = D.LowpassOpenHz;
         [Header("Shifts, pops, limiter")]
-        [Tooltip("Gain multiplier during a gear change.")] public float shiftDipGain = D.ShiftDipGain;
-        [Tooltip("How quickly the gain recovers after a shift (1/s).")] public float shiftRecoveryRate = D.ShiftRecoveryRate;
+        [Tooltip("Gain multiplier during the ignition cut of a gear change (design: silence).")] public float shiftDipGain = D.ShiftDipGain;
+        [Tooltip("Length of that cut without a quickshifter (s; design: 0.05).")] public float shiftCutS = D.ShiftCutS;
+        [Tooltip("Fraction of the cut a full quickshifter saves (0..1).")] [Range(0f, 1f)] public float quickshiftCutReduction = D.QuickshiftCutReduction;
+        [Tooltip("Exhaust pops of a quickshifted full-throttle upshift at high rpm (0 = none).")] [Range(0, 3)] public int quickshiftPops = D.QuickshiftPops;
+        [Tooltip("How quickly the gain recovers after the cut (1/s).")] public float shiftRecoveryRate = D.ShiftRecoveryRate;
         [Tooltip("Throttle must have been above this…")] public float popThrottleFrom = D.PopThrottleFrom;
         [Tooltip("…and fall below this…")] public float popThrottleTo = D.PopThrottleTo;
         [Tooltip("…within this many seconds to arm exhaust pops.")] public float popWindowS = D.PopWindowS;
@@ -58,6 +61,7 @@ namespace NoHesi.Audio
             s.IntakeGainMax = intakeGainMax; s.IntakePitchSpread = intakePitchSpread; s.PitchScale = pitchScale;
             s.LowpassClosedHz = lowpassClosedHz;
             s.ShiftDipGain = shiftDipGain; s.ShiftRecoveryRate = shiftRecoveryRate;
+            s.ShiftCutS = shiftCutS; s.QuickshiftCutReduction = quickshiftCutReduction; s.QuickshiftPops = quickshiftPops;
             s.PopThrottleFrom = popThrottleFrom; s.PopThrottleTo = popThrottleTo; s.PopWindowS = popWindowS; s.PopMinRpmFraction = popMinRpmFraction;
             s.PopCountMin = popCountMin; s.PopCountMax = popCountMax; s.PopGainMin = popGainMin; s.PopGainMax = popGainMax;
             s.StutterHz = stutterHz; s.StutterDepth = stutterDepth; s.GainSmoothing = gainSmoothing;
@@ -74,7 +78,8 @@ namespace NoHesi.Audio
         [Tooltip("Gain multiplier in first person (helmet cam).")] public float firstPersonBoost = D.FirstPersonBoost;
         [Tooltip("Wind low-pass cutoff at rest (Hz).")] public float cutoffMinHz = D.CutoffMinHz;
         [Tooltip("Wind low-pass cutoff at full-gain speed (Hz).")] public float cutoffMaxHz = D.CutoffMaxHz;
-        [Tooltip("Helmet muffling: the first-person cutoff never exceeds this (Hz).")] public float helmetCutoffHz = D.HelmetCutoffHz;
+        [Tooltip("Helmet muffling: wind low-pass cutoff at full-gain speed in first person (Hz).")] public float helmetCutoffHz = D.HelmetCutoffHz;
+        [Tooltip("Helmet resonance: level of the 180 Hz boom relative to the wind, in first person only.")] [Range(0f, 1.5f)] public float helmetResonance = D.HelmetResonance;
         [Tooltip("Speed (m/s) above which the stereo flutter starts (design: 150 km/h).")] public float flutterStartMs = D.FlutterStartMs;
         [Tooltip("Speed (m/s) at which the flutter is fully developed.")] public float flutterFullMs = D.FlutterFullMs;
         [Tooltip("Flutter rate (Hz).")] public float flutterHz = D.FlutterHz;
@@ -87,7 +92,7 @@ namespace NoHesi.Audio
         public WindModel.Settings ToSettings() => new WindModel.Settings
         {
             FullGainSpeedMs = fullGainSpeedMs, FirstPersonBoost = firstPersonBoost,
-            CutoffMinHz = cutoffMinHz, CutoffMaxHz = cutoffMaxHz, HelmetCutoffHz = helmetCutoffHz,
+            CutoffMinHz = cutoffMinHz, CutoffMaxHz = cutoffMaxHz, HelmetCutoffHz = helmetCutoffHz, HelmetResonance = helmetResonance,
             FlutterStartMs = flutterStartMs, FlutterFullMs = flutterFullMs, FlutterHz = flutterHz, FlutterDepth = flutterDepth,
             PitchMin = pitchMin, PitchMax = pitchMax, TuckReduction = tuckReduction, Smoothing = smoothing,
         };
@@ -103,8 +108,9 @@ namespace NoHesi.Audio
         [Tooltip("Rolling loop pitch at rest.")] public float rollPitchMin = D.RollPitchMin;
         [Tooltip("Rolling loop pitch at full speed.")] public float rollPitchMax = D.RollPitchMax;
         [Tooltip("Extra rolling gain at full road wetness (spray).")] public float wetRollBoost = D.WetRollBoost;
-        [Tooltip("Combined slip ratio below which there is no squeal (design: 0.2 dry).")] public float squealSlipThreshold = D.SquealSlipThreshold;
-        [Tooltip("Slip ratio at which the squeal reaches full gain at nominal load.")] public float squealSlipFull = D.SquealSlipFull;
+        [Tooltip("Share of the rolling noise made by the front wheel; it drops out in a wheelie.")] [Range(0f, 1f)] public float frontRollShare = D.FrontRollShare;
+        [Tooltip("Normalised slip below which there is no squeal: 1 = the tyre's friction peak (about 20 % real slip, the design's threshold); 0.85 is 98 % of the grip, a last warning.")] public float squealSlipThreshold = D.SquealSlipThreshold;
+        [Tooltip("Normalised slip (1 = friction peak) at which the squeal reaches full gain at nominal load: the tyre slides.")] public float squealSlipFull = D.SquealSlipFull;
         [Tooltip("Nominal single-wheel load (N); squeal scales with load / nominal.")] public float nominalLoadN = D.NominalLoadN;
         [Tooltip("Minimum ground speed for a squeal (m/s).")] public float squealMinSpeedMs = D.SquealMinSpeedMs;
         [Tooltip("Squeal pitch at the slip threshold.")] public float squealPitchMin = D.SquealPitchMin;
@@ -115,13 +121,23 @@ namespace NoHesi.Audio
         [Tooltip("Suspension compression rate (travel fraction / s) that triggers a bump thud.")] public float bumpRateThreshold = D.BumpRateThreshold;
         [Tooltip("Compression rate at which the bump is at full gain.")] public float bumpRateFull = D.BumpRateFull;
         [Tooltip("Minimum seconds between bumps on one wheel.")] public float bumpCooldownS = D.BumpCooldownS;
+        [Header("Front wheel in the air")]
+        [Tooltip("Gain of the free front wheel's whirr at spinFullSpeedMs.")] [Range(0f, 1f)] public float spinMaxGain = D.SpinMaxGain;
+        [Tooltip("Rim speed (m/s) at which the whirr is loudest and highest.")] public float spinFullSpeedMs = D.SpinFullSpeedMs;
+        [Tooltip("Whirr pitch as the wheel comes to rest.")] public float spinPitchMin = D.SpinPitchMin;
+        [Tooltip("Whirr pitch at spinFullSpeedMs.")] public float spinPitchMax = D.SpinPitchMax;
+        [Tooltip("Seconds off the ground before the wheel counts as airborne.")] public float airborneMinS = D.AirborneMinS;
+        [Tooltip("Touchdown chirp: difference between road and wheel speed (m/s) from which it is heard.")] public float chirpMinMismatchMs = D.ChirpMinMismatchMs;
+        [Tooltip("Speed difference (m/s) at which the chirp is loudest.")] public float chirpFullMismatchMs = D.ChirpFullMismatchMs;
 
         public TyreSoundModel.Settings ToSettings() => new TyreSoundModel.Settings
         {
-            RollFullSpeedMs = rollFullSpeedMs, RollExponent = rollExponent, RollPitchMin = rollPitchMin, RollPitchMax = rollPitchMax, WetRollBoost = wetRollBoost,
+            RollFullSpeedMs = rollFullSpeedMs, RollExponent = rollExponent, RollPitchMin = rollPitchMin, RollPitchMax = rollPitchMax, WetRollBoost = wetRollBoost, FrontRollShare = frontRollShare,
             SquealSlipThreshold = squealSlipThreshold, SquealSlipFull = squealSlipFull, NominalLoadN = nominalLoadN, SquealMinSpeedMs = squealMinSpeedMs,
             SquealPitchMin = squealPitchMin, SquealPitchMax = squealPitchMax, WetCrossfadeStart = wetCrossfadeStart,
             AttackRate = attackRate, ReleaseRate = releaseRate, BumpRateThreshold = bumpRateThreshold, BumpRateFull = bumpRateFull, BumpCooldownS = bumpCooldownS,
+            SpinMaxGain = spinMaxGain, SpinFullSpeedMs = spinFullSpeedMs, SpinPitchMin = spinPitchMin, SpinPitchMax = spinPitchMax,
+            AirborneMinS = airborneMinS, ChirpMinMismatchMs = chirpMinMismatchMs, ChirpFullMismatchMs = chirpFullMismatchMs,
         };
     }
 
@@ -130,9 +146,11 @@ namespace NoHesi.Audio
     public sealed class SirenTuning
     {
         static readonly SirenModel.Settings D = SirenModel.Settings.Default;
-        [Tooltip("Threat at which the distant siren starts (tier 1).")] public float distantStartThreat = D.DistantStartThreat;
+        [Tooltip("Threat at which the distant siren starts (design §10.4: 0.4).")] public float distantStartThreat = D.DistantStartThreat;
         [Tooltip("Threat at which the distant siren is at full gain.")] public float distantFullThreat = D.DistantFullThreat;
         [Tooltip("Distant siren maximum gain.")] public float distantMaxGain = D.DistantMaxGain;
+        [Tooltip("Gain the siren swells to while the threat meter is full and the rider is being caught (design §2.4: siren crescendo).")] public float caughtGain = D.CaughtGain;
+        [Tooltip("Seconds that crescendo takes; keep it inside the RunDirector's caughtDelayS (2 s).")] public float caughtRampS = D.CaughtRampS;
         [Tooltip("Pursuit vehicle siren gain before 3D attenuation.")] public float pursuitGain = D.PursuitGain;
         [Tooltip("Emitter intensity above which wail becomes yelp.")] public float yelpIntensity = D.YelpIntensity;
         [Tooltip("Hysteresis on the yelp switch.")] public float yelpHysteresis = D.YelpHysteresis;
@@ -145,7 +163,7 @@ namespace NoHesi.Audio
 
         public SirenModel.Settings ToSettings() => new SirenModel.Settings
         {
-            DistantStartThreat = distantStartThreat, DistantFullThreat = distantFullThreat, DistantMaxGain = distantMaxGain, PursuitGain = pursuitGain,
+            DistantStartThreat = distantStartThreat, DistantFullThreat = distantFullThreat, DistantMaxGain = distantMaxGain, CaughtGain = caughtGain, CaughtRampS = caughtRampS, PursuitGain = pursuitGain,
             YelpIntensity = yelpIntensity, YelpHysteresis = yelpHysteresis, MuffleStartThreat = muffleStartThreat, MuffleFullThreat = muffleFullThreat,
             MuffleCutoffHz = muffleCutoffHz, Smoothing = smoothing, DistantPitchWobble = distantPitchWobble, DistantWobbleHz = distantWobbleHz,
         };
@@ -174,6 +192,8 @@ namespace NoHesi.Audio
         [Tooltip("Pass-by whoosh: lateral window around the bike (m).")] public float passLateralM = D.PassLateralM;
         [Tooltip("Pass-by whoosh: minimum relative speed (m/s).")] public float passMinRelativeMs = D.PassMinRelativeMs;
         [Tooltip("Pass-by whoosh: relative speed at full gain (m/s).")] public float passFullRelativeMs = D.PassFullRelativeMs;
+        [Tooltip("Pass-by whoosh: centre-to-centre lateral distance (m) at and below which it is at full gain.")] public float passNearLateralM = D.PassNearLateralM;
+        [Tooltip("Pass-by whoosh: gain left at the edge of the lateral window (0..1).")] [Range(0f, 1f)] public float passEdgeGain = D.PassEdgeGain;
         [Tooltip("Seconds before the same vehicle can whoosh again.")] public float passCooldownS = D.PassCooldownS;
         [Tooltip("Hum smoothing (1/s).")] public float smoothing = D.Smoothing;
 
@@ -182,7 +202,7 @@ namespace NoHesi.Audio
             HumRadiusM = humRadiusM, HumFullCount = humFullCount, HumMaxGain = humMaxGain, HumFullSpeedMs = humFullSpeedMs, HumPitchMin = humPitchMin, HumPitchMax = humPitchMax,
             DronePitchMin = dronePitchMin, DronePitchMax = dronePitchMax, DroneFullSpeedMs = droneFullSpeedMs,
             BikePitch = bikePitch, CarPitch = carPitch, TruckPitch = truckPitch, BikeGain = bikeGain, CarGain = carGain, TruckGain = truckGain,
-            PassLateralM = passLateralM, PassMinRelativeMs = passMinRelativeMs, PassFullRelativeMs = passFullRelativeMs, PassCooldownS = passCooldownS, Smoothing = smoothing,
+            PassLateralM = passLateralM, PassMinRelativeMs = passMinRelativeMs, PassFullRelativeMs = passFullRelativeMs, PassNearLateralM = passNearLateralM, PassEdgeGain = passEdgeGain, PassCooldownS = passCooldownS, Smoothing = smoothing,
         };
     }
 
@@ -198,6 +218,7 @@ namespace NoHesi.Audio
         [Tooltip("Collision impulse (N·s) below which secondary impacts are silent.")] public float impulseMinNs = D.ImpulseMinNs;
         [Tooltip("Collision impulse (N·s) at which secondary impacts are at full gain.")] public float impulseFullNs = D.ImpulseFullNs;
         [Tooltip("Minimum seconds between secondary impact sounds.")] public float impactCooldownS = D.ImpactCooldownS;
+        [Tooltip("Physics steps a collision waits before it sounds: the crash event of the same hit follows one step later and replaces it. At least 2.")] [Range(2, 10)] public int impactHoldSteps = D.ImpactHoldSteps;
         [Tooltip("Slide speed (m/s) below which the scrape is silent (design: 2).")] public float scrapeMinSpeedMs = D.ScrapeMinSpeedMs;
         [Tooltip("Slide speed (m/s) at which the scrape is at full gain.")] public float scrapeFullSpeedMs = D.ScrapeFullSpeedMs;
         [Tooltip("Scrape loop maximum gain.")] public float scrapeMaxGain = D.ScrapeMaxGain;
@@ -212,7 +233,7 @@ namespace NoHesi.Audio
         public ImpactAudioModel.Settings ToSettings() => new ImpactAudioModel.Settings
         {
             CrashGainMin = crashGainMin, CrashGainMax = crashGainMax, CrashPitchHeavy = crashPitchHeavy, CrashPitchLight = crashPitchLight,
-            ImpulseMinNs = impulseMinNs, ImpulseFullNs = impulseFullNs, ImpactCooldownS = impactCooldownS,
+            ImpulseMinNs = impulseMinNs, ImpulseFullNs = impulseFullNs, ImpactCooldownS = impactCooldownS, ImpactHoldSteps = impactHoldSteps,
             ScrapeMinSpeedMs = scrapeMinSpeedMs, ScrapeFullSpeedMs = scrapeFullSpeedMs, ScrapeMaxGain = scrapeMaxGain, ScrapePitchMin = scrapePitchMin, ScrapePitchMax = scrapePitchMax,
             ThudDeltaVMin = thudDeltaVMin, ThudDeltaVFull = thudDeltaVFull, ThudCooldownS = thudCooldownS, ThudGlobalCooldownS = thudGlobalCooldownS, Smoothing = smoothing,
         };

@@ -9,19 +9,23 @@ namespace NoHesi.Audio
     /// <summary>
     /// Traffic soundscape: a 2D hum bed from how many vehicles are near and how fast they go, a pool of
     /// 3D engine drones (doppler on) assigned to the nearest vehicles, pass-by whooshes when a vehicle crosses
-    /// the bike within a lateral window at high relative speed (also fired by RunEvents.NearMiss), and an
-    /// occasional horn on a near miss. Works without a TrafficManager (silent bed). Model: <see cref="TrafficAudioModel"/>.
+    /// the bike within a lateral window at high relative speed, and an occasional horn from the driver on
+    /// RunEvents.NearMiss (which names the vehicle, and whooshes itself only if its crossing did not already).
+    /// Works without a TrafficManager (silent bed). Model: <see cref="TrafficAudioModel"/>.
     /// </summary>
     public sealed class WorldAudio : MonoBehaviour
     {
         [Header("Levels")]
-        [Tooltip("Traffic hum bed level before the Environment channel.")] public float humGain = 0.8f;
-        [Tooltip("Per-vehicle drone level before 3D attenuation.")] public float droneGain = 0.7f;
+        [Tooltip("Traffic hum bed level before the Environment channel.")] public float humGain = 0.6f;
+        [Tooltip("Per-vehicle drone level before 3D attenuation.")] public float droneGain = 0.45f;
         [Tooltip("Pass-by whoosh level.")] public float whooshGain = 0.8f;
         [Tooltip("Horn level (3D, at the vehicle).")] public float hornGain = 0.7f;
         [Tooltip("Chance (0..1) a near miss makes the other driver honk.")] [Range(0f, 1f)] public float hornChance = 0.35f;
         [Tooltip("Minimum seconds between horns.")] public float hornCooldownS = 2.5f;
-        [Tooltip("Minimum seconds between whooshes (near-miss and pass-by share it).")] public float whooshCooldownS = 0.25f;
+        [Tooltip("Doppler level on the horn, which stays with the vehicle that honks.")] public float hornDoppler = 1f;
+        [Tooltip("Minimum seconds between whooshes of different vehicles (one vehicle has its own passCooldownS). Short: splitting lanes passes one on each side almost at once.")] public float whooshCooldownS = 0.05f;
+        [Tooltip("Whooshes that can overlap, each with its own side and pitch.")] [Range(1, 8)] public int whooshVoices = 4;
+        [Tooltip("Seconds a whoosh takes to sweep from near the centre out to the side of the passed vehicle (design §14: stereo sweep).")] public float whooshSweepS = 0.2f;
 
         [Header("Drones")]
         [Tooltip("Number of pooled 3D drone sources (design: the 8 nearest vehicles).")] public int dronePoolSize = 8;
@@ -39,10 +43,15 @@ namespace NoHesi.Audio
         TrafficManager traffic;
         IPlayerMotorcycle player;
         TrafficAudioModel model;
-        AudioSource humSrc, whooshSrc, hornSrc;
+        AudioSource humSrc, hornSrc;
+        OneShotPool whooshes;
+        float[] whooshPan, whooshAge;
+        TrafficVehicle hornVehicle;
+        int hornSettle;
+        float hornLeft;
         AudioClip whooshClip, hornClip;
         AudioSource[] drones;
-        int[] droneVehicleId;
+        int[] droneVehicleId, droneSettle;
         float[] droneTargetGain;
         int[] nearestIndex;
         float[] nearestDist;
@@ -53,6 +62,10 @@ namespace NoHesi.Audio
         public TrafficAudioModel Model => model;
         public AudioSource HumSource => humSrc;
         public float LastWhooshGain { get; private set; }
+        public int WhooshesPlayed { get; private set; }
+        public int HornsPlayed { get; private set; }
+        public AudioSource HornSource => hornSrc;
+        public OneShotPool Whooshes => whooshes;
         public int ActiveDrones { get; private set; }
 
         void Awake() { Build(); }
@@ -60,14 +73,25 @@ namespace NoHesi.Audio
         void OnEnable()
         {
             RunEvents.NearMiss += OnNearMiss;
+            ProceduralAudio.ClipsRestored += FetchAndPlay;
             Resolve();
-            AudioSourceFactory.EnsurePlaying(humSrc);
-            if (drones != null) for (int i = 0; i < drones.Length; i++) AudioSourceFactory.EnsurePlaying(drones[i]);
+            FetchAndPlay();
+        }
+
+        void FetchAndPlay()
+        {
+            whooshClip = ProceduralAudio.Whoosh();
+            hornClip = ProceduralAudio.Horn();
+            AudioSourceFactory.PlayLoop(humSrc, ProceduralAudio.TrafficHum());
+            var drone = ProceduralAudio.VehicleDrone();
+            for (int i = 0; i < drones.Length; i++) AudioSourceFactory.PlayLoop(drones[i], drone);
         }
 
         void OnDisable()
         {
             RunEvents.NearMiss -= OnNearMiss;
+            ProceduralAudio.ClipsRestored -= FetchAndPlay;
+            hornVehicle = null;
             AudioSourceFactory.Stop(humSrc);
             if (drones != null) for (int i = 0; i < drones.Length; i++) AudioSourceFactory.Stop(drones[i]);
         }
@@ -77,21 +101,21 @@ namespace NoHesi.Audio
             if (built) return;
             built = true;
             model = new TrafficAudioModel(MaxTracked, tuning.ToSettings());
-            humSrc = AudioSourceFactory.Create(transform, "TrafficHum", ProceduralAudio.TrafficHum(), true, 0f);
-            whooshSrc = AudioSourceFactory.Create(transform, "PassBy", null, false, 0f);
-            hornSrc = AudioSourceFactory.Create(transform, "Horn", null, false, 1f, 3f, 80f, 1f);
-            whooshClip = ProceduralAudio.Whoosh();
-            hornClip = ProceduralAudio.Horn();
+            humSrc = MuffledSource.Attach(AudioSourceFactory.Create(transform, "TrafficHum", null, true, 0f, priority: AudioSourceFactory.PriorityBed));
+            whooshes = new OneShotPool(transform, "PassBy", whooshVoices);
+            whooshPan = new float[whooshes.Count];
+            whooshAge = new float[whooshes.Count];
+            hornSrc = MuffledSource.Attach(AudioSourceFactory.Create(transform, "Horn", null, false, 1f, 3f, 80f, 0f));
             int n = Mathf.Clamp(dronePoolSize, 1, 32);
             drones = new AudioSource[n];
             droneVehicleId = new int[n];
+            droneSettle = new int[n];
             droneTargetGain = new float[n];
             nearestIndex = new int[n];
             nearestDist = new float[n];
-            var droneClip = ProceduralAudio.VehicleDrone();
             for (int i = 0; i < n; i++)
             {
-                drones[i] = AudioSourceFactory.Create(transform, "Drone" + i, droneClip, true, 1f, droneMinDistanceM, droneMaxDistanceM, droneDoppler);
+                drones[i] = MuffledSource.Attach(AudioSourceFactory.Create(transform, "Drone" + i, null, true, 1f, droneMinDistanceM, droneMaxDistanceM, droneDoppler, AudioSourceFactory.PriorityTraffic));
                 droneVehicleId[i] = -1;
             }
         }
@@ -104,39 +128,65 @@ namespace NoHesi.Audio
 
         void OnNearMiss(NearMissInfo info)
         {
-            float rel = Mathf.Abs(info.ClosingSpeedMs);
-            float gain = Mathf.Clamp01(0.4f + 0.6f * Mathf.InverseLerp(5f, 40f, rel));
-            float pan = 0f;
-            Vector3 hornPos = Vector3.zero;
-            bool hasVehicle = false;
-            if (traffic != null && player != null && player.Transform != null)
+            // The event comes when the bike has cleared the vehicle, a third of a second after it drew level with a car at
+            // 10 m/s: by then another one may be nearer, so the vehicle is taken from the event and not looked for.
+            TrafficVehicle v = info.SideSign != 0f ? FindVehicle(info.VehicleId) : null;
+            if (v == null || !model.PassedRecently(v.Id))
             {
-                var v = traffic.FindNearest(player.Transform.position, 12f);
-                if (v != null)
-                {
-                    hasVehicle = true;
-                    hornPos = v.transform.position;
-                    pan = Mathf.Clamp(Vector3.Dot(hornPos - player.Transform.position, player.Transform.right) / 3f, -1f, 1f);
-                }
+                float rel = Mathf.InverseLerp(5f, 40f, Mathf.Abs(info.ClosingSpeedMs));
+                PlayWhoosh(0.4f + 0.6f * rel, info.SideSign * 0.7f, Mathf.Lerp(0.9f, 1.25f, rel));
+                if (v != null) model.MarkPassed(v.Id);
             }
-            PlayWhoosh(gain, pan, Mathf.Lerp(0.9f, 1.25f, Mathf.InverseLerp(5f, 40f, rel)));
-            if (hasVehicle && hornCooldown <= 0f && rng.Next01() < hornChance && hornClip != null)
-            {
-                hornCooldown = hornCooldownS;
-                hornSrc.transform.position = hornPos;
-                hornSrc.pitch = rng.Range(0.9f, 1.1f);
-                hornSrc.PlayOneShot(hornClip, hornGain * AudioMix.Level(AudioChannel.Effects));
-            }
+            if (v != null && hornCooldown <= 0f && hornClip != null && rng.Next01() < hornChance) Honk(v);
+        }
+
+        void Honk(TrafficVehicle v)
+        {
+            hornCooldown = hornCooldownS;
+            hornVehicle = v;
+            hornSettle = 2;
+            AudioSourceFactory.Follow(hornSrc, v.transform.position, hornDoppler, ref hornSettle);
+            hornSrc.pitch = rng.Range(0.9f, 1.1f);
+            hornLeft = hornClip.length / hornSrc.pitch;
+            hornSrc.PlayOneShot(hornClip, hornGain * AudioMix.Level(AudioChannel.Effects));
+            HornsPlayed++;
+        }
+
+        TrafficVehicle FindVehicle(int id)
+        {
+            if (traffic == null) return null;
+            var active = traffic.Active;
+            for (int i = 0; i < active.Count; i++) if (active[i] != null && active[i].Id == id && active[i].IsActive) return active[i];
+            return null;
         }
 
         void PlayWhoosh(float gain, float pan, float pitch)
         {
             if (whooshCooldown > 0f || whooshClip == null) return;
             whooshCooldown = whooshCooldownS;
-            whooshSrc.panStereo = pan;
-            whooshSrc.pitch = pitch;
-            LastWhooshGain = gain * whooshGain;
-            whooshSrc.PlayOneShot(whooshClip, LastWhooshGain * AudioMix.Level(AudioChannel.Effects));
+            LastWhooshGain = Mathf.Clamp01(gain) * whooshGain;
+            whooshes.Play(whooshClip, LastWhooshGain * AudioMix.Level(AudioChannel.Effects), pitch, pan * SweepFrom);
+            whooshPan[whooshes.LastIndex] = pan;
+            whooshAge[whooshes.LastIndex] = 0f;
+            WhooshesPlayed++;
+        }
+
+        /// <summary>Fraction of its final pan a whoosh starts at.</summary>
+        const float SweepFrom = 0.25f;
+
+        /// <summary>One-shots that move: whooshes sweep out to their side, the horn rides on with the vehicle that sounds it.</summary>
+        void StepOneShots(float dt)
+        {
+            for (int i = 0; i < whooshAge.Length; i++)
+            {
+                if (whooshAge[i] >= whooshSweepS) continue;
+                whooshAge[i] += dt;
+                whooshes.Voice(i).panStereo = whooshPan[i] * Mathf.Lerp(SweepFrom, 1f, whooshAge[i] / Mathf.Max(0.01f, whooshSweepS));
+            }
+            if (hornVehicle == null) return;
+            hornLeft -= dt;
+            if (hornLeft <= 0f || !hornVehicle.IsActive) { hornVehicle = null; return; }
+            AudioSourceFactory.Follow(hornSrc, hornVehicle.transform.position, hornDoppler, ref hornSettle);
         }
 
         void LateUpdate()
@@ -144,6 +194,7 @@ namespace NoHesi.Audio
             float dt = Time.deltaTime;
             if (whooshCooldown > 0f) whooshCooldown -= dt;
             if (hornCooldown > 0f) hornCooldown -= dt;
+            StepOneShots(dt);
             Resolve();
             float env = AudioMix.EnvironmentLevel;
 
@@ -159,7 +210,10 @@ namespace NoHesi.Audio
 
             var active = traffic.Active;
             Vector3 bikePos = player.Transform.position;
-            Vector3 fwd = player.Transform.forward, right = player.Transform.right;
+            // Level axes: the bike's own lean and pitch would shorten the lateral distance and mix height into it.
+            Vector3 fwd = Vector3.ProjectOnPlane(player.Transform.forward, Vector3.up);
+            fwd = fwd.sqrMagnitude > 1e-4f ? fwd.normalized : Vector3.forward;
+            Vector3 right = Vector3.Cross(Vector3.up, fwd);
             Vector3 bikeVel = player.Velocity;
             float humRadius = model.Config.HumRadiusM;
             int nearby = 0; float speedSum = 0f;
@@ -230,6 +284,7 @@ namespace NoHesi.Audio
                 {
                     if (droneVehicleId[s] >= 0 || drones[s].volume > 0.01f) continue;
                     droneVehicleId[s] = id;
+                    droneSettle[s] = 2;
                     break;
                 }
             }
@@ -248,7 +303,7 @@ namespace NoHesi.Audio
                 {
                     activeDrones++;
                     var kind = v.Archetype.Class == VehicleClass.Bike ? TrafficAudioModel.VehicleKind.Bike : (v.Archetype.Class == VehicleClass.Truck ? TrafficAudioModel.VehicleKind.Truck : TrafficAudioModel.VehicleKind.Car);
-                    src.transform.position = v.transform.position;
+                    AudioSourceFactory.Follow(src, v.transform.position, droneDoppler, ref droneSettle[s]);
                     src.pitch = Mathf.Clamp(model.DronePitch(v.SpeedMs, kind), 0.1f, 3f);
                     droneTargetGain[s] = model.DroneGain(kind, v.SpeedMs) * droneGain;
                 }

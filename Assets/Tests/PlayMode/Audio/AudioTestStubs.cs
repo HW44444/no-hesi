@@ -1,3 +1,4 @@
+using System.Collections.Generic;
 using NoHesi.Audio;
 using NoHesi.Core;
 using UnityEngine;
@@ -62,5 +63,22 @@ namespace NoHesi.Tests.PlayMode.Audio
         public bool IsNight => false;
         public float GripMultiplier => 1f - 0.3f * wetness;
         public SurfaceState SurfaceAt(Vector3 worldPosition) => new SurfaceState { Wetness = wetness };
+    }
+
+    /// <summary>Endless straight road that is a tunnel or not, for the tunnel acoustics.</summary>
+    public sealed class FakeRoad : IRoadNetwork
+    {
+        public bool tunnel;
+        public float GeneratedLength => 10000f;
+        public RoadSample Sample(Vector3 worldPosition) => SampleAt(worldPosition.z);
+        public RoadSample SampleAt(float distanceAlong) => new RoadSample
+        {
+            Valid = true, DistanceAlong = distanceAlong, Center = Vector3.forward * distanceAlong,
+            Forward = Vector3.forward, Right = Vector3.right, Up = Vector3.up, LaneWidth = 3.6f, LaneCount = 3, LaneCountAhead = 3, InTunnel = tunnel,
+        };
+        public void EnsureGenerated(float distanceAlong) { }
+        public void ReleaseBefore(float distanceAlong) { }
+        public void GetUpcomingEvents(float distanceAlong, float lookaheadM, List<RoadEvent> results) { results.Clear(); }
+        public void GetCenterline(float distanceAlong, float behindM, float aheadM, float stepM, List<Vector3> results) { results.Clear(); }
     }
 }

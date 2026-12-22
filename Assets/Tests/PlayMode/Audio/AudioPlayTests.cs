@@ -81,12 +81,43 @@ namespace NoHesi.Tests.PlayMode.Audio
         {
             ProceduralAudio.WarmAll();
             int count = ProceduralAudio.CachedCount;
-            Assert.GreaterOrEqual(count, 22);
+            Assert.GreaterOrEqual(count, 34, "every named clip, the engine layers at three references");
             ProceduralAudio.WarmAll();
             Assert.AreEqual(count, ProceduralAudio.CachedCount, "warming twice generates nothing new");
             Assert.IsNotNull(ProceduralAudio.Get(AudioClipNames.EngineLow));
             Assert.IsNotNull(ProceduralAudio.Get(AudioClipNames.SirenWail));
             yield return null;
+        }
+
+        [UnityTest]
+        public IEnumerator ProceduralAudio_RefillsClipsAndRestartsThePlayersAfterADeviceChange()
+        {
+            var bike = audioGo.AddComponent<BikeAudio>();
+            yield return null;
+            var clip = ProceduralAudio.Wind();
+            Assert.AreSame(clip, bike.WindSource.clip);
+            clip.SetData(new float[clip.samples], 0);              // what Unity's audio reset can leave of a generated clip
+            bike.WindSource.Stop();
+            int restored = 0;
+            System.Action count = () => restored++;
+            ProceduralAudio.ClipsRestored += count;
+            ProceduralAudio.RestoreAfterDeviceChange();
+            ProceduralAudio.ClipsRestored -= count;
+            Assert.AreEqual(1, restored);
+            Assert.AreSame(ProceduralAudio.Wind(), bike.WindSource.clip, "the players hold the valid clip");
+            var data = new float[bike.WindSource.clip.samples];
+            bike.WindSource.clip.GetData(data, 0);
+            Assert.Greater(Synth.Peak(data), 0.3f, "and it has its samples again");
+
+            // The same path makes an override reach a component that is already built: it re-fetches on enable.
+            var authored = AudioClip.Create("authored_wind", 128, 1, 22050, false);
+            ProceduralAudio.Override(AudioClipNames.Wind, authored);
+            bike.enabled = false; bike.enabled = true;
+            Assert.AreSame(authored, bike.WindSource.clip);
+            ProceduralAudio.Override(AudioClipNames.Wind, null);
+            bike.enabled = false; bike.enabled = true;
+            Assert.AreNotSame(authored, bike.WindSource.clip);
+            Object.Destroy(authored);
         }
 
         // ------------------------------------------------------------------ engine
@@ -127,10 +158,12 @@ namespace NoHesi.Tests.PlayMode.Audio
             float before = low.volume;
             player.telemetry.IsShifting = true; player.telemetry.Gear = 3;
             yield return Frames(2);
-            Assert.Less(low.volume, before * 0.6f, "gain dips during the shift");
+            Assert.Less(low.volume, before * 0.3f, "the ignition cut is nearly silent");
             player.telemetry.IsShifting = false;
-            yield return Frames(90);
+            yield return Seconds(0.5f);
             Assert.AreEqual(before, low.volume, 0.05f, "gain recovers");
+            engine.enabled = false;
+            Assert.AreEqual(1f, AudioMix.EnvironmentDuck, 0f, "a switched-off engine does not leave the environment ducked");
         }
 
         [UnityTest]
@@ -221,16 +254,18 @@ namespace NoHesi.Tests.PlayMode.Audio
             var bike = audioGo.AddComponent<BikeAudio>();
             bike.viewMode = AudioViewMode.ThirdPerson;
             player.velocity = Vector3.zero;
-            yield return Frames(30);
+            yield return Seconds(0.3f);
             Assert.Less(bike.WindSource.volume, 0.01f);
             player.velocity = Vector3.forward * 60f;
-            yield return Frames(90);
+            yield return Seconds(1f);
             float thirdVol = bike.WindSource.volume, thirdCut = bike.WindSource.GetComponent<AudioLowPassFilter>().cutoffFrequency;
             Assert.Greater(thirdVol, 0.3f);
+            Assert.Less(bike.HelmetSource.volume, 0.001f, "no helmet around the chase camera");
             bike.viewMode = AudioViewMode.FirstPerson;
-            yield return Frames(90);
+            yield return Seconds(1f);
             Assert.IsTrue(bike.FirstPerson);
             Assert.Greater(bike.WindSource.volume, thirdVol);
+            Assert.Greater(bike.HelmetSource.volume, 0.1f, "the helmet booms with the wind");
             Assert.Less(bike.WindSource.GetComponent<AudioLowPassFilter>().cutoffFrequency, thirdCut, "helmet muffling");
             Assert.LessOrEqual(bike.WindSource.GetComponent<AudioLowPassFilter>().cutoffFrequency, bike.wind.helmetCutoffHz + 1f);
         }
@@ -254,18 +289,68 @@ namespace NoHesi.Tests.PlayMode.Audio
             player.velocity = Vector3.forward * 30f;
             player.telemetry.SpeedMs = 30f; player.telemetry.FrontGrounded = true; player.telemetry.RearGrounded = true;
             player.telemetry.FrontLoadN = 1300f; player.telemetry.RearLoadN = 1300f;
-            player.telemetry.RearSlip = 0.1f;
-            yield return Frames(60);
-            Assert.Less(bike.SquealSource.volume, 0.01f, "no squeal below threshold");
+            player.telemetry.RearSlip = 0.6f;                  // normalised: 1 = the friction peak
+            yield return Seconds(1f);
+            Assert.Less(bike.SquealSource.volume, 0.01f, "hard riding inside the grip does not squeal");
             Assert.Greater(bike.RollSource.volume, 0.05f, "rolling noise at 30 m/s");
-            player.telemetry.RearSlip = 0.6f;
-            yield return Frames(60);
-            Assert.Greater(bike.SquealSource.volume, 0.1f, "squeal above threshold");
+            player.telemetry.RearSlip = 1.8f;
+            yield return Seconds(1f);
+            Assert.Greater(bike.SquealSource.volume, 0.1f, "a sliding tyre squeals");
             Assert.Less(bike.HissSource.volume, 0.01f);
             weather.wetness = 1f;
-            yield return Frames(120);
+            yield return Seconds(1f);
+            Assert.Greater(bike.SquealSource.volume, 0.1f, "soaked weather but a dry deck under the wheels (tunnel): the tyre has dry grip and sounds dry");
+            player.telemetry.Wetness = 1f;
+            yield return Seconds(1f);
             Assert.Less(bike.SquealSource.volume, 0.05f, "wet: squeal gone");
             Assert.Greater(bike.HissSource.volume, 0.1f, "wet: hiss instead");
+        }
+
+        [UnityTest]
+        public IEnumerator BikeAudio_BumpsAreJudgedPerPhysicsStep()
+        {
+            player.telemetry.SpeedMs = 30f; player.telemetry.FrontGrounded = true; player.telemetry.RearGrounded = true; player.telemetry.FrontWheelSpeedMs = 30f;
+            player.telemetry.SuspensionFront01 = 0.1f;
+            var bike = audioGo.AddComponent<BikeAudio>();
+            yield return new WaitForFixedUpdate();
+            for (int i = 0; i < 40; i++)
+            {
+                player.telemetry.SuspensionFront01 = 0.1f + 0.015f * i;       // 1.5 travel/s: brake dive, however many frames are drawn meanwhile
+                yield return new WaitForFixedUpdate();
+            }
+            yield return Frames(2);
+            Assert.AreEqual(0, bike.BumpsPlayed);
+            player.telemetry.SuspensionFront01 = 0.2f;
+            yield return new WaitForFixedUpdate();
+            player.telemetry.SuspensionFront01 = 0.27f;                       // 7 travel/s
+            yield return new WaitForFixedUpdate();
+            yield return Frames(2);
+            Assert.AreEqual(1, bike.BumpsPlayed);
+        }
+
+        [UnityTest]
+        public IEnumerator BikeAudio_WheelieIsHeard_FrontWheelSpinsDownAndChirpsOnLanding()
+        {
+            var bike = audioGo.AddComponent<BikeAudio>();
+            player.velocity = Vector3.forward * 30f;
+            player.telemetry.SpeedMs = 30f; player.telemetry.FrontGrounded = true; player.telemetry.RearGrounded = true; player.telemetry.FrontWheelSpeedMs = 30f;
+            yield return Seconds(1f);
+            float rollBoth = bike.RollSource.volume;
+            Assert.Less(bike.WheelSpinSource.volume, 0.001f);
+            player.telemetry.FrontGrounded = false; player.telemetry.WheelieActive = true;
+            yield return Seconds(1f);
+            Assert.Less(bike.RollSource.volume, rollBoth * 0.8f, "only the rear wheel rolls");
+            float spin = bike.WheelSpinSource.volume, pitch = bike.WheelSpinSource.pitch;
+            Assert.Greater(spin, 0.05f);
+            player.telemetry.FrontWheelSpeedMs = 10f;
+            yield return Seconds(1f);
+            Assert.Less(bike.WheelSpinSource.volume, spin); Assert.Less(bike.WheelSpinSource.pitch, pitch);
+            Assert.AreEqual(0, bike.ChirpsPlayed);
+            player.telemetry.FrontGrounded = true; player.telemetry.FrontWheelSpeedMs = 30f;
+            yield return new WaitForFixedUpdate(); yield return new WaitForFixedUpdate();
+            yield return Seconds(0.8f);
+            Assert.AreEqual(1, bike.ChirpsPlayed);
+            Assert.Less(bike.WheelSpinSource.volume, 0.01f);
         }
 
         [UnityTest]
@@ -273,14 +358,50 @@ namespace NoHesi.Tests.PlayMode.Audio
         {
             var bike = audioGo.AddComponent<BikeAudio>();
             weather.rain = 0f;
-            yield return Frames(10);
+            yield return Seconds(0.2f);
             Assert.Less(bike.RainSource.volume, 0.01f);
             weather.rain = 1f;
-            yield return Frames(10);
+            yield return Seconds(1f);
             Assert.Greater(bike.RainSource.volume, 0.2f);
             weather.rain = 0f;
-            yield return Frames(10);
+            yield return null;
+            Assert.Greater(bike.RainSource.volume, 0f, "it fades, it is not cut");
+            yield return Seconds(1f);
             Assert.Less(bike.RainSource.volume, 0.01f);
+        }
+
+        [UnityTest]
+        public IEnumerator Tunnel_CutsTheRainOverThePortal_AndSwitchesTheListenersReverbOn()
+        {
+            var road = new FakeRoad();
+            GameServices.Register<IRoadNetwork>(road);
+            try
+            {
+                extraGo = new GameObject("Listener");
+                var mix = ListenerMix.Attach(extraGo.AddComponent<AudioListener>());
+                Assert.AreSame(mix, ListenerMix.Attach(extraGo.GetComponent<AudioListener>()), "one master stage per listener");
+                var order = extraGo.GetComponents<MonoBehaviour>();
+                Assert.AreEqual(1, order.Length);
+                Assert.Less(System.Array.IndexOf(extraGo.GetComponents<Component>(), mix.Reverb), System.Array.IndexOf(extraGo.GetComponents<Component>(), mix), "the limiter comes after the reverb");
+                var bike = audioGo.AddComponent<BikeAudio>();
+                weather.rain = 1f;
+                yield return Seconds(1f);
+                float open = bike.RainSource.volume;
+                Assert.IsFalse(mix.Reverb.enabled, "no reverb in the open, and no cost");
+                road.tunnel = true;
+                yield return Seconds(0.15f);
+                Assert.Greater(bike.RainSource.volume, open * 0.3f, "the portal passes over, the rain is not switched off");
+                yield return Seconds(2.5f);
+                Assert.Greater(AudioMix.Tunnel01, 0.95f);
+                Assert.Less(bike.RainSource.volume, open * 0.2f);
+                Assert.IsTrue(mix.Reverb.enabled);
+                Assert.Greater(mix.Reverb.room, -1500f);
+                road.tunnel = false;
+                yield return Seconds(3f);
+                Assert.IsFalse(mix.Reverb.enabled);
+                Assert.AreEqual(open, bike.RainSource.volume, 0.05f);
+            }
+            finally { GameServices.Unregister<IRoadNetwork>(); }
         }
 
         // ------------------------------------------------------------------ crash
@@ -295,33 +416,62 @@ namespace NoHesi.Tests.PlayMode.Audio
             Assert.AreEqual(1, crash.ImpactsPlayed);
             Assert.Greater(crash.LastImpactGain, 0.8f);
             player.crashed = true; player.telemetry.IsCrashed = true; player.velocity = Vector3.forward * 12f;
-            yield return Frames(90);
-            Assert.Greater(crash.ScrapeSource.volume, 0.1f, "scrape while sliding");
-            player.velocity = Vector3.forward * 1f;
-            yield return Frames(120);
+            yield return Seconds(1f);
+            Assert.Less(crash.ScrapeSource.volume, 0.02f, "a riderless bike still rolling on its tyres (or flying) does not scrape");
+            var relay = playerGo.GetComponent<CollisionImpulseRelay>();
+            yield return Slide(relay, 12f, 1f);
+            Assert.Greater(crash.ScrapeSource.volume, 0.1f, "scrape while the frame slides");
+            yield return Slide(relay, 1f, 1f);
             Assert.Less(crash.ScrapeSource.volume, 0.02f, "scrape stops below 2 m/s");
-            player.velocity = Vector3.forward * 12f; player.crashed = false; player.telemetry.IsCrashed = false;
-            yield return Frames(90);
+            player.crashed = false; player.telemetry.IsCrashed = false;
+            yield return Slide(relay, 12f, 0.5f);
             Assert.Less(crash.ScrapeSource.volume, 0.02f, "no scrape when not crashed");
+        }
+
+        /// <summary>The frame sliding on the road: one contact report per physics step, where OnCollisionStay makes it.</summary>
+        static IEnumerator Slide(CollisionImpulseRelay relay, float speedMs, float seconds)
+        {
+            for (float t = 0f; t < seconds; t += Time.fixedDeltaTime) { yield return new WaitForFixedUpdate(); relay.ReportContact(speedMs); }
+        }
+
+        [UnityTest]
+        public IEnumerator CrashAudio_OneHitOneImpact_InTheOrderTheGameRaisesIt()
+        {
+            var crash = audioGo.AddComponent<CrashAudio>();
+            yield return new WaitForFixedUpdate();
+            var relay = playerGo.GetComponent<CollisionImpulseRelay>();
+            Assert.IsNotNull(relay, "relay attached to the player's root");
+            // WaitForFixedUpdate resumes where the collision callbacks run: after the step. The crash system answers in the next one.
+            relay.Report(3000f, Vector3.zero, Tags.Traffic);
+            yield return new WaitForFixedUpdate();
+            RunEvents.RaiseCrashed(new CrashInfo { Severity = 0.9f });
+            relay.Report(2500f, Vector3.zero, Tags.Traffic);
+            for (int i = 0; i < 6; i++) yield return new WaitForFixedUpdate();
+            Assert.AreEqual(1, crash.ImpactsPlayed, "the crash sound only");
+            Assert.Greater(crash.LastImpactGain, 0.8f);
         }
 
         [UnityTest]
         public IEnumerator CrashAudio_RelayImpulsesPlaySecondaryImpacts_WithThresholdAndSuppression()
         {
             var crash = audioGo.AddComponent<CrashAudio>();
-            yield return Frames(3);
+            yield return new WaitForFixedUpdate();
             var relay = playerGo.GetComponent<CollisionImpulseRelay>();
-            Assert.IsNotNull(relay, "relay attached to the player's root");
             relay.Report(10f, Vector3.zero, Tags.Traffic);
+            for (int i = 0; i < 4; i++) yield return new WaitForFixedUpdate();
             Assert.AreEqual(0, crash.ImpactsPlayed, "below the impulse threshold");
             relay.Report(3000f, Vector3.zero, Tags.Traffic);
-            Assert.AreEqual(1, crash.ImpactsPlayed);
+            Assert.AreEqual(0, crash.ImpactsPlayed, "held for a possible crash event");
+            for (int i = 0; i < 4; i++) yield return new WaitForFixedUpdate();
+            Assert.AreEqual(1, crash.ImpactsPlayed, "no crash followed: a knock");
             RunEvents.RaiseCrashed(new CrashInfo { Severity = 0.5f });
             Assert.AreEqual(2, crash.ImpactsPlayed);
             relay.Report(3000f, Vector3.zero, Tags.Traffic);
+            for (int i = 0; i < 4; i++) yield return new WaitForFixedUpdate();
             Assert.AreEqual(2, crash.ImpactsPlayed, "relay suppressed right after the crash event");
             yield return new WaitForSeconds(crash.crashSuppressS + crash.tuning.impactCooldownS + 0.1f);
             relay.Report(3000f, Vector3.zero, Tags.Traffic);
+            for (int i = 0; i < 4; i++) yield return new WaitForFixedUpdate();
             Assert.AreEqual(3, crash.ImpactsPlayed);
         }
 
@@ -355,16 +505,31 @@ namespace NoHesi.Tests.PlayMode.Audio
         public IEnumerator PoliceAudio_DistantSirenFollowsThreat_AndPublishesMuffle()
         {
             var police = audioGo.AddComponent<PoliceAudio>();
+            var bike = audioGo.AddComponent<BikeAudio>();
+            var world = audioGo.AddComponent<WorldAudio>();
             yield return Frames(3);
             Assert.IsNotNull(GameServices.Get<ISirenSourceRegistry>(), "registry created when absent");
             RunEvents.RaisePoliceThreatChanged(0f);
             yield return Frames(30);
             Assert.Less(police.DistantWail.volume + police.DistantYelp.volume, 0.01f);
             Assert.Greater(AudioMix.GlobalLowpassHz, 20000f);
+            var tyreFilter = bike.HissSource.GetComponent<AudioLowPassFilter>();
+            Assert.IsFalse(tyreFilter.enabled, "open mix: the muffle filters are off");
+            RunEvents.RaisePoliceThreatChanged(0.95f);
+            yield return new WaitForSeconds(2f);
+            float pressure = police.DistantWail.volume + police.DistantYelp.volume;
+            Assert.Greater(pressure, 0.1f, "distant siren audible at high threat");
             RunEvents.RaisePoliceThreatChanged(1f);
             yield return new WaitForSeconds(2f);
-            Assert.Greater(police.DistantWail.volume + police.DistantYelp.volume, 0.1f, "distant siren audible at full threat");
+            Assert.Greater(police.DistantWail.volume + police.DistantYelp.volume, pressure * 1.4f, "caught: the siren swells over the overlay");
             Assert.Less(AudioMix.GlobalLowpassHz, 5000f, "global low-pass published above threat 0.7");
+            foreach (var src in new[] { bike.HissSource, bike.RollSource, world.HumSource, world.HornSource, world.Whooshes.Voice(0) })
+            {
+                var f = src.GetComponent<AudioLowPassFilter>();
+                Assert.IsTrue(f != null && f.enabled, src.name);
+                Assert.Less(f.cutoffFrequency, 5000f, src.name + " is dulled");
+            }
+            Assert.IsNull(police.DistantWail.GetComponent<AudioLowPassFilter>(), "only the siren stays bright");
             RunEvents.RaisePoliceThreatChanged(0f);
             yield return new WaitForSeconds(2.5f);
             Assert.Less(police.DistantWail.volume + police.DistantYelp.volume, 0.02f);
@@ -408,7 +573,53 @@ namespace NoHesi.Tests.PlayMode.Audio
             yield return Frames(2);
         }
 
-        // ------------------------------------------------------------------ settings & rig
+        [UnityTest]
+        public IEnumerator WorldAudio_PassesOnBothSidesKeepTheirOwnSide()
+        {
+            var world = audioGo.AddComponent<WorldAudio>();
+            yield return Frames(2);
+            RunEvents.RaiseNearMiss(new NearMissInfo { GapM = 0.5f, ClosingSpeedMs = 30f, SideSign = -1f, VehicleId = 1 });
+            int left = world.Whooshes.LastIndex;
+            yield return Seconds(0.1f);
+            RunEvents.RaiseNearMiss(new NearMissInfo { GapM = 0.5f, ClosingSpeedMs = 12f, SideSign = 1f, VehicleId = 2 });
+            int right = world.Whooshes.LastIndex;
+            Assert.AreEqual(2, world.WhooshesPlayed, "splitting two cars gives two whooshes");
+            Assert.AreNotEqual(left, right);
+            float leftPitch = world.Whooshes.Voice(left).pitch;
+            float early = world.Whooshes.Voice(right).panStereo;
+            yield return Seconds(0.3f);
+            Assert.Less(world.Whooshes.Voice(left).panStereo, -0.5f, "the first tail stays on its side");
+            Assert.Greater(world.Whooshes.Voice(right).panStereo, 0.5f);
+            Assert.Greater(world.Whooshes.Voice(right).panStereo, early, "and sweeps outwards");
+            Assert.AreEqual(leftPitch, world.Whooshes.Voice(left).pitch, 0f);
+        }
+
+        // ------------------------------------------------------------------ UI, settings & rig
+
+        [UnityTest]
+        public IEnumerator UiAudio_ClicksOnTheUiChannel_AlsoWhilePaused()
+        {
+            UiAudio.Click();
+            var ui = UiAudio.Instance;
+            Assert.IsNotNull(ui);
+            Assert.IsTrue(ui.Source.ignoreListenerPause, "the pause menu pauses the listener");
+            int clicks = ui.ClicksPlayed, moves = ui.FocusPlayed;
+            UiAudio.Click();
+            Assert.AreEqual(clicks, ui.ClicksPlayed, "one press sounds once");
+            float scale = Time.timeScale;
+            Time.timeScale = 0f;
+            try
+            {
+                yield return new WaitForSecondsRealtime(0.1f);
+                UiAudio.Focus();
+                yield return new WaitForSecondsRealtime(0.1f);
+                UiAudio.Click();
+            }
+            finally { Time.timeScale = scale; }
+            Assert.AreEqual(moves + 1, ui.FocusPlayed);
+            Assert.AreEqual(clicks + 1, ui.ClicksPlayed);
+            Assert.AreSame(ui, UiAudio.EnsureExists());
+        }
 
         [UnityTest]
         public IEnumerator AudioSettingsApplier_AppliesSavedVolumesLive()

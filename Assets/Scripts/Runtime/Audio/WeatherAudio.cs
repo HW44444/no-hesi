@@ -52,6 +52,8 @@ namespace NoHesi.Audio
         [Header("Levels")]
         [Tooltip("Thunder level before the Environment channel.")] public float thunderGain = 0.9f;
         [Tooltip("Visor tick level before the Environment channel.")] public float tickGain = 0.3f;
+        [Tooltip("Thunder level left inside a tunnel (0..1).")] [Range(0f, 1f)] public float thunderTunnelFactor = 0.35f;
+        [Tooltip("Thunder low-pass cutoff inside a tunnel (Hz): only the rumble gets through the rock.")] public float thunderTunnelCutoffHz = 500f;
         [Tooltip("Thunderclaps that can overlap (a new strike restarts the oldest voice).")] [Range(1, 4)] public int thunderVoices = 2;
         [Tooltip("Playback pitches of the tick voices; each tick picks one at random.")] public float[] tickPitches = { 0.85f, 1f, 1.22f };
 
@@ -67,7 +69,7 @@ namespace NoHesi.Audio
         AudioSource[] thunderSources;
         AudioLowPassFilter[] thunderFilters;
         AudioSource[] tickSources;
-        AudioClip thunderClip, tickClip;
+        AudioClip tickClip;
         int nextThunderVoice;
         bool built;
 
@@ -87,28 +89,42 @@ namespace NoHesi.Audio
             built = true;
             int variants = tickPitches != null && tickPitches.Length > 0 ? tickPitches.Length : 1;
             model = new WeatherAudioModel(tuning.ToSettings(), variants, seed);
-            thunderClip = ProceduralAudio.Thunder();
-            tickClip = ProceduralAudio.DropletTick();
             int voices = Mathf.Clamp(thunderVoices, 1, 4);
             thunderSources = new AudioSource[voices];
             thunderFilters = new AudioLowPassFilter[voices];
             for (int i = 0; i < voices; i++)
             {
-                thunderSources[i] = AudioSourceFactory.Create(transform, "Thunder" + i, thunderClip, false, 0f);
+                thunderSources[i] = AudioSourceFactory.Create(transform, "Thunder" + i, null, false, 0f);
                 thunderFilters[i] = thunderSources[i].gameObject.AddComponent<AudioLowPassFilter>();
                 thunderFilters[i].lowpassResonanceQ = 1f;
             }
             tickSources = new AudioSource[variants];
             for (int i = 0; i < variants; i++)
             {
-                tickSources[i] = AudioSourceFactory.Create(transform, "VisorTick" + i, null, false, 0f);
+                tickSources[i] = MuffledSource.Attach(AudioSourceFactory.Create(transform, "VisorTick" + i, null, false, 0f));
                 tickSources[i].pitch = tickPitches != null && i < tickPitches.Length ? Mathf.Clamp(tickPitches[i], 0.3f, 3f) : 1f;
             }
         }
 
-        void OnEnable() { Subscribe(); }
+        void OnEnable()
+        {
+            Subscribe();
+            ProceduralAudio.ClipsRestored += FetchClips;
+            FetchClips();
+        }
 
-        void OnDisable() { Unsubscribe(); }
+        void OnDisable()
+        {
+            Unsubscribe();
+            ProceduralAudio.ClipsRestored -= FetchClips;
+        }
+
+        void FetchClips()
+        {
+            tickClip = ProceduralAudio.DropletTick();
+            var thunder = ProceduralAudio.Thunder();
+            for (int i = 0; i < thunderSources.Length; i++) AudioSourceFactory.SetClip(thunderSources[i], thunder);
+        }
 
         void Subscribe()
         {
@@ -158,8 +174,9 @@ namespace NoHesi.Audio
                 var th = model.DueThunder(i);
                 int v = nextThunderVoice;
                 nextThunderVoice = (nextThunderVoice + 1) % thunderSources.Length;
-                LastThunderGain = Mathf.Clamp01(th.Gain * thunderGain);
-                LastThunderCutoffHz = Mathf.Min(th.CutoffHz, AudioMix.GlobalLowpassHz);
+                float tunnel = AudioMix.Tunnel01;
+                LastThunderGain = Mathf.Clamp01(th.Gain * thunderGain * Mathf.Lerp(1f, thunderTunnelFactor, tunnel));
+                LastThunderCutoffHz = Mathf.Min(Mathf.Lerp(th.CutoffHz, Mathf.Min(th.CutoffHz, thunderTunnelCutoffHz), tunnel), AudioMix.GlobalLowpassHz);
                 thunderFilters[v].cutoffFrequency = LastThunderCutoffHz;
                 var src = thunderSources[v];
                 src.pitch = Mathf.Clamp(th.Pitch, 0.3f, 3f);

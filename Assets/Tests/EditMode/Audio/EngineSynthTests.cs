@@ -29,6 +29,33 @@ namespace NoHesi.Tests.Audio
             return den > 0 ? (float)(num / den) : 0f;
         }
 
+        /// <summary>Energy between the harmonics of the engine cycle relative to the energy on them (dB). 'cycleHz' must be a whole number for a 1 s render.</summary>
+        static float InharmonicDb(float[] b, int cycleHz)
+        {
+            double total = 0;
+            for (int i = 0; i < b.Length; i++) total += b[i] * (double)b[i];
+            total /= b.Length;
+            double harmonic = 0;
+            for (int hz = 0; hz <= Sr / 2; hz += cycleHz)
+            {
+                double w = 2.0 * System.Math.PI * hz / Sr, c = 2.0 * System.Math.Cos(w), s1 = 0, s2 = 0;
+                for (int i = 0; i < b.Length; i++) { double s0 = b[i] + c * s1 - s2; s2 = s1; s1 = s0; }
+                double power = (s1 * s1 + s2 * s2 - c * s1 * s2) / ((double)b.Length * b.Length);
+                harmonic += hz == 0 ? power : 2.0 * power;
+            }
+            return (float)(10.0 * System.Math.Log10(System.Math.Max(1e-12, total - harmonic) / harmonic));
+        }
+
+        // The limits lie between a band-limited firing edge and a naive one, which is some 20 dB worse. A residual of the
+        // wrong size (this pulse steps by 1, the textbook polyBLEP is written for a step of 2) is as bad as a naive edge.
+        [TestCase(3120f, -40f)]
+        [TestCase(14520f, -38f)]
+        public void FiringEdge_IsBandLimited_NoInharmonicWhistle(float rpm, float maxDb)
+        {
+            var b = Render(EngineCharacter.InlineFour, rpm, 1f, 0.6f, 0f, 1f, 0.9f, 20000f);
+            Assert.Less(InharmonicDb(b, (int)(rpm / 120f + 0.5f)), maxDb);
+        }
+
         [TestCase(EngineCharacter.Twin, 2)]
         [TestCase(EngineCharacter.Triple, 3)]
         [TestCase(EngineCharacter.InlineFour, 4)]

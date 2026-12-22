@@ -105,7 +105,7 @@ namespace NoHesi.Scenes
         public static AudioListener EnsureAudioListener(Transform fallback)
         {
             var listener = AudioRig.EnsureListener();
-            if (listener == null && fallback != null) listener = fallback.gameObject.AddComponent<AudioListener>();
+            if (listener == null && fallback != null) { listener = fallback.gameObject.AddComponent<AudioListener>(); ListenerMix.Attach(listener); }
             return listener;
         }
 

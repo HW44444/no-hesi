@@ -103,18 +103,25 @@ namespace NoHesi.Audio
             var bikeHost = bike != null ? bike.gameObject : root;
             c.Engine = bikeHost.AddComponent<EngineAudio>();
             c.Bike = bikeHost.AddComponent<BikeAudio>();
-            EnsureListener();
+            EnsureListener();       // none yet when the camera is built after the audio: the bootstrap calls it again
             return c;
         }
 
-        /// <summary>Adds an AudioListener to the main camera when the scene has none (one-time lookup, allocation accepted at bootstrap).</summary>
+        /// <summary>
+        /// Adds an AudioListener to the main camera when the scene has none (one-time lookup, allocation accepted at bootstrap)
+        /// and puts the master stage (<see cref="ListenerMix"/>: tunnel reverb and limiter) on whichever listener there is.
+        /// </summary>
         public static AudioListener EnsureListener()
         {
             var existing = UnityEngine.Object.FindFirstObjectByType<AudioListener>();
-            if (existing != null) return existing;
-            var cam = Camera.main;
-            if (cam == null) return null;
-            return cam.gameObject.AddComponent<AudioListener>();
+            if (existing == null)
+            {
+                var cam = Camera.main;
+                if (cam == null) return null;
+                existing = cam.gameObject.AddComponent<AudioListener>();
+            }
+            ListenerMix.Attach(existing);
+            return existing;
         }
     }
 }

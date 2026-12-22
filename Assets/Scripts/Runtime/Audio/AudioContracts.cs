@@ -51,8 +51,9 @@ namespace NoHesi.Audio
 
     /// <summary>
     /// Process-wide mix state shared by every audio component: channel volumes (set by AudioSettingsApplier),
-    /// the environment-bed duck driven by the engine (side-chain, design §14) and the global threat low-pass
-    /// that PoliceAudio publishes and the other components apply to their own filters.
+    /// the environment-bed duck driven by the engine (side-chain, design §14), the global threat low-pass
+    /// that PoliceAudio publishes (sources without a filter of their own get it through <see cref="MuffledSource"/>)
+    /// and how far the rider is inside a tunnel.
     /// </summary>
     public static class AudioMix
     {
@@ -63,6 +64,8 @@ namespace NoHesi.Audio
         public static float EnvironmentDuck = 1f;
         /// <summary>Low-pass cutoff every non-siren component clamps its own filter to (22 kHz = none). Written by PoliceAudio.</summary>
         public static float GlobalLowpassHz = 22000f;
+        /// <summary>0 in the open .. 1 inside a tunnel, smoothed over the portal. Written by BikeAudio; the listener's reverb and the thunder read it.</summary>
+        public static float Tunnel01 = 0f;
         /// <summary>True while the master volume is applied through AudioListener.volume (so channel levels must not include it twice).</summary>
         public static bool MasterOnListener = true;
 
@@ -83,7 +86,7 @@ namespace NoHesi.Audio
         public static void Reset()
         {
             for (int i = 0; i < ChannelCount; i++) volumes[i] = 1f;
-            EnvironmentDuck = 1f; GlobalLowpassHz = 22000f; MasterOnListener = true;
+            EnvironmentDuck = 1f; GlobalLowpassHz = 22000f; Tunnel01 = 0f; MasterOnListener = true;
         }
     }
 }

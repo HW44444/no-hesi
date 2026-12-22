@@ -114,6 +114,7 @@ namespace NoHesi.UI
                 hudLayer = CreateLayer("hud-layer", root);
                 menuLayer = CreateLayer("menu-layer", root);
                 toastLayer = CreateLayer("toast-layer", root);
+                NoHesi.Audio.UiAudio.Attach(root);
             }
 
             if (createNavigation)

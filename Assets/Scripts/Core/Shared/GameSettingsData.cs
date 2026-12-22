@@ -50,9 +50,9 @@ namespace NoHesi.Core
         public bool stabilityAssist = false;
         /// <summary>Traction control switch (design §12.4). Only acts on a bike whose ECU provides TC (tier 3).</summary>
         public bool tractionControl = true;
-        /// <summary>Environment bed (wind / rain / traffic) volume 0..1 (design §14 mix).</summary>
+        /// <summary>Environment bed (wind, rain, thunder, rolling noise, traffic) volume 0..1 (design §14 mix).</summary>
         public float environmentVolume = 1f;
-        /// <summary>Effects (impacts, whooshes, thunder) volume 0..1.</summary>
+        /// <summary>Effects (tyre slip, impacts, whooshes, horns, sirens) volume 0..1.</summary>
         public float effectsVolume = 1f;
         /// <summary>UI blips volume 0..1.</summary>
         public float uiVolume = 1f;

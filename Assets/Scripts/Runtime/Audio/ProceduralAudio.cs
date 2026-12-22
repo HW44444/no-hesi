@@ -33,6 +33,10 @@ namespace NoHesi.Audio
         public const string BodyThud = "body_thud";
         public const string Horn = "horn";
         public const string UiBlip = "ui_blip";
+        public const string UiClick = "ui_click";
+        public const string HelmetBoom = "helmet_boom";
+        public const string WheelWhirr = "wheel_whirr";
+        public const string TyreChirp = "tyre_chirp";
         public const string Thunder = "thunder";
         public const string DropletTick = "droplet_tick";
         /// <summary>Silent loop that keeps the real-time engine generator's AudioSource running (never audible).</summary>
@@ -44,10 +48,14 @@ namespace NoHesi.Audio
     /// <see cref="WarmAll"/>) and reused; nothing is generated per frame. No audio assets exist in the
     /// project, so this is the asset swap point: call <see cref="Override"/> with an authored clip before the
     /// audio components start (or at any time; they re-fetch on enable) to replace a synthesised sound.
+    /// Unity restarts its audio system when the output device changes (headphones plugged in, HDMI): every source stops
+    /// and script-generated clips may lose their samples. This class then fills the clips again and raises
+    /// <see cref="ClipsRestored"/>, on which the audio components fetch their clips and start their loops.
     /// </summary>
     public static class ProceduralAudio
     {
         static readonly Dictionary<string, AudioClip> cache = new Dictionary<string, AudioClip>(32);
+        static readonly Dictionary<string, Recipe> recipes = new Dictionary<string, Recipe>(32);
         static readonly Dictionary<string, AudioClip> overrides = new Dictionary<string, AudioClip>(8);
         static int defaultSampleRate = SynthClips.DefaultSampleRate;
 
@@ -55,6 +63,53 @@ namespace NoHesi.Audio
         public static int DefaultSampleRate { get => defaultSampleRate; set => defaultSampleRate = Mathf.Clamp(value, 8000, 96000); }
 
         public static int CachedCount => cache.Count;
+
+        struct Recipe { public ClipGenerator Generator; public int Samples, SampleRate; }
+
+        /// <summary>
+        /// Raised on the main thread after the audio device was reset and the generated clips are valid again. All sources
+        /// have been stopped by then: fetch the clips and play the loops again.
+        /// </summary>
+        public static event Action ClipsRestored;
+
+        static bool deviceHooked;
+
+        static void HookDevice()
+        {
+            if (deviceHooked) return;
+            deviceHooked = true;
+            AudioSettings.OnAudioConfigurationChanged += _ => RestoreAfterDeviceChange();
+        }
+
+        /// <summary>Fills every generated clip again (Unity's audio reset can drop their samples) and tells the components to restart.</summary>
+        public static void RestoreAfterDeviceChange()
+        {
+            var names = new List<string>(cache.Keys);
+            foreach (string name in names)
+            {
+                if (!recipes.TryGetValue(name, out var recipe)) continue;
+                var data = Render(recipe);
+                var clip = cache[name];
+                // Refill in place so that whoever holds the clip keeps a valid one; a clip the reset destroyed is replaced.
+                if (clip == null || !clip.SetData(data, 0)) cache[name] = NewClip(name, recipe, data);
+            }
+            ClipsRestored?.Invoke();
+        }
+
+        static float[] Render(in Recipe recipe)
+        {
+            var data = new float[recipe.Samples];
+            recipe.Generator(data, recipe.SampleRate);
+            Synth.Clamp(data);
+            return data;
+        }
+
+        static AudioClip NewClip(string name, in Recipe recipe, float[] data)
+        {
+            var clip = AudioClip.Create(name, recipe.Samples, 1, recipe.SampleRate, false);
+            clip.SetData(data, 0);
+            return clip;
+        }
 
         /// <summary>Returns the cached clip for 'name', generating a looping mono clip of 'seconds' when missing.</summary>
         public static AudioClip CreateLoop(string name, ClipGenerator generator, float seconds, int sampleRate) => Create(name, generator, seconds, sampleRate);
@@ -70,11 +125,10 @@ namespace NoHesi.Audio
             if (generator == null) throw new ArgumentNullException(nameof(generator));
             sampleRate = Mathf.Clamp(sampleRate, 8000, 96000);
             int samples = Mathf.Max(64, Mathf.RoundToInt(Mathf.Max(0.002f, seconds) * sampleRate));
-            var data = new float[samples];
-            generator(data, sampleRate);
-            Synth.Clamp(data);
-            clip = AudioClip.Create(name, samples, 1, sampleRate, false);
-            clip.SetData(data, 0);
+            HookDevice();
+            var recipe = new Recipe { Generator = generator, Samples = samples, SampleRate = sampleRate };
+            clip = NewClip(name, recipe, Render(recipe));
+            recipes[name] = recipe;
             cache[name] = clip;
             return clip;
         }
@@ -99,6 +153,7 @@ namespace NoHesi.Audio
         {
             foreach (var kv in cache) if (kv.Value != null) UnityEngine.Object.Destroy(kv.Value);
             cache.Clear();
+            recipes.Clear();
         }
 
         // ------------------------------------------------------------------ standard set
@@ -133,6 +188,10 @@ namespace NoHesi.Audio
         public static AudioClip BodyThud() => CreateOneShot(AudioClipNames.BodyThud, (b, sr) => SynthClips.BodyThud(b, sr), 0.25f, defaultSampleRate);
         public static AudioClip Horn() => CreateOneShot(AudioClipNames.Horn, SynthClips.Horn, 0.4f, defaultSampleRate);
         public static AudioClip UiBlip() => CreateOneShot(AudioClipNames.UiBlip, SynthClips.UiBlip, 0.06f, defaultSampleRate);
+        public static AudioClip UiClick() => CreateOneShot(AudioClipNames.UiClick, SynthClips.UiClick, 0.04f, defaultSampleRate);
+        public static AudioClip HelmetBoom() => CreateLoop(AudioClipNames.HelmetBoom, (b, sr) => SynthClips.HelmetBoomLoop(b, sr), 2f, defaultSampleRate);
+        public static AudioClip WheelWhirr() => CreateLoop(AudioClipNames.WheelWhirr, (b, sr) => SynthClips.WheelWhirrLoop(b, sr), 1.5f, defaultSampleRate);
+        public static AudioClip TyreChirp() => CreateOneShot(AudioClipNames.TyreChirp, (b, sr) => SynthClips.TyreChirp(b, sr), 0.14f, defaultSampleRate);
         public static AudioClip Thunder() => CreateOneShot(AudioClipNames.Thunder, (b, sr) => SynthClips.Thunder(b, sr), 4.5f, defaultSampleRate);
         public static AudioClip DropletTick() => CreateOneShot(AudioClipNames.DropletTick, (b, sr) => SynthClips.DropletTick(b, sr), 0.03f, defaultSampleRate);
         public static AudioClip EngineSynthCarrier() => CreateLoop(AudioClipNames.EngineSynthCarrier, (b, sr) => Synth.Fill(b, 0f), 0.25f, defaultSampleRate);
@@ -145,7 +204,8 @@ namespace NoHesi.Audio
             EngineLow(180f); EngineMid(180f); ExhaustRumble(180f);
             Wind(); TyreRoll(); Squeal(); Hiss(); Rain();
             TrafficHum(); VehicleDrone(); SirenWail(); SirenYelp(); Scrape();
-            Whoosh(); Impact(); GearClack(); ExhaustPop(); SuspensionBump(); BodyThud(); Horn(); UiBlip();
+            Whoosh(); Impact(); GearClack(); ExhaustPop(); SuspensionBump(); BodyThud(); Horn(); UiBlip(); UiClick();
+            HelmetBoom(); WheelWhirr(); TyreChirp();
             Thunder(); DropletTick(); EngineSynthCarrier();
         }
     }
@@ -153,17 +213,26 @@ namespace NoHesi.Audio
     /// <summary>Creates AudioSources with the project's conventions (no play-on-awake, explicit rolloff, no doppler unless asked).</summary>
     public static class AudioSourceFactory
     {
-        public static AudioSource Create(Transform parent, string name, AudioClip clip, bool loop, float spatialBlend, float minDistance = 2f, float maxDistance = 80f, float doppler = 0f)
+        // Unity mixes 32 real voices by default and silences the rest by priority (0 = keep, 256 = drop first). With eight
+        // drones, the siren pairs and the one-shots the budget can run out; the rider's own bike must never be what is dropped.
+        public const int PriorityBike = 0;
+        public const int PrioritySiren = 40;
+        public const int PriorityBed = 64;
+        public const int PriorityEffect = 96;
+        public const int PriorityTraffic = 160;
+
+        public static AudioSource Create(Transform parent, string name, AudioClip clip, bool loop, float spatialBlend, float minDistance = 2f, float maxDistance = 80f, float doppler = 0f, int priority = PriorityEffect)
         {
             var go = new GameObject(name);
             if (parent != null) go.transform.SetParent(parent, false);
-            return Add(go, clip, loop, spatialBlend, minDistance, maxDistance, doppler);
+            return Add(go, clip, loop, spatialBlend, minDistance, maxDistance, doppler, priority);
         }
 
         /// <summary>Adds a source to an existing object (several sources on one object share that object's filters).</summary>
-        public static AudioSource Add(GameObject go, AudioClip clip, bool loop, float spatialBlend, float minDistance = 2f, float maxDistance = 80f, float doppler = 0f)
+        public static AudioSource Add(GameObject go, AudioClip clip, bool loop, float spatialBlend, float minDistance = 2f, float maxDistance = 80f, float doppler = 0f, int priority = PriorityEffect)
         {
             var src = go.AddComponent<AudioSource>();
+            src.priority = Mathf.Clamp(priority, 0, 256);
             src.clip = clip;
             src.loop = loop;
             src.playOnAwake = false;
@@ -177,6 +246,32 @@ namespace NoHesi.Audio
             src.volume = loop ? 0f : 1f;
             src.pitch = 1f;
             return src;
+        }
+
+        /// <summary>Gives a looping source its clip (when it is not the one it has) and makes sure it plays.</summary>
+        public static void PlayLoop(AudioSource src, AudioClip clip)
+        {
+            SetClip(src, clip);
+            EnsurePlaying(src);
+        }
+
+        /// <summary>Changes a source's clip only when it differs (assigning stops the source).</summary>
+        public static void SetClip(AudioSource src, AudioClip clip)
+        {
+            if (src != null && src.clip != clip) src.clip = clip;
+        }
+
+        /// <summary>
+        /// Moves a 3D source to its emitter. Unity takes the doppler velocity from the distance a source moved between two
+        /// updates, so a source that has just been handed to another emitter (<paramref name="settle"/> above 0, set by the
+        /// caller) is moved with the doppler off for that many frames; otherwise the jump itself is heard as a pitch glitch.
+        /// </summary>
+        public static void Follow(AudioSource src, Vector3 position, float doppler, ref int settle)
+        {
+            src.transform.position = position;
+            float level = settle > 0 ? 0f : Mathf.Max(0f, doppler);
+            if (settle > 0) settle--;
+            if (src.dopplerLevel != level) src.dopplerLevel = level;
         }
 
         /// <summary>Ensures a looping source is playing (idempotent; safe when the clip is null).</summary>

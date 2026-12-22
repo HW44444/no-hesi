@@ -41,6 +41,9 @@ namespace NoHesi.Audio
         [Tooltip("Multiplier on the intake noise layer.")] public float intakeLayerGain = 0.6f;
         [Tooltip("Gear clack one-shot level.")] public float clackGain = 0.5f;
         [Tooltip("Exhaust pop one-shot level.")] public float popGain = 0.6f;
+        [Tooltip("Clutch chirp level on a gear change without a quickshifter.")] public float clutchChirpGain = 0.18f;
+        [Tooltip("Pitch of the clutch chirp (the touchdown chirp of a tyre, played lower).")] [Range(0.3f, 2f)] public float clutchChirpPitch = 0.75f;
+        [Tooltip("Sources the clacks, chirps and pops take in turn, so overlapping ones keep their own pitch.")] [Range(1, 8)] public int oneShotVoices = 4;
         [Tooltip("Spatial blend of the engine sources (0 = player's own bike).")] [Range(0f, 1f)] public float spatialBlend = 0f;
         [Tooltip("Side-chain: how much the environment bed is ducked at full throttle and redline (0.3 ≈ −3 dB).")] [Range(0f, 1f)] public float environmentDuck = 0.3f;
         [Tooltip("Play the engine even while the bike reports crashed (it keeps idling until the run ends).")] public bool runWhileCrashed = true;
@@ -52,9 +55,9 @@ namespace NoHesi.Audio
         IPlayerMotorcycle player;
         EngineSoundModel model;
         AudioSource[] layers;
-        AudioSource oneShots;
+        OneShotPool oneShots;
         AudioLowPassFilter lowpass;
-        AudioClip clackClip, popClip;
+        AudioClip clackClip, popClip, chirpClip;
         EngineSynthFilter synthFilter;
         AudioSource synthSource;
         bool usingSynth;
@@ -77,13 +80,28 @@ namespace NoHesi.Audio
 
         void OnEnable()
         {
+            ProceduralAudio.ClipsRestored += FetchAndPlay;
             Resolve();
             usingSynth = WantsRealTime();
+            FetchAndPlay();
+        }
+
+        /// <summary>Takes the current clips (an override may have replaced one, a device change may have rebuilt them) and starts the active path.</summary>
+        void FetchAndPlay()
+        {
+            clackClip = ProceduralAudio.GearClack();
+            popClip = ProceduralAudio.ExhaustPop();
+            chirpClip = ProceduralAudio.TyreChirp();
+            AudioSourceFactory.SetClip(layers[EngineSoundModel.LayerIntake], ProceduralAudio.Intake());
+            AudioSourceFactory.SetClip(synthSource, ProceduralAudio.EngineSynthCarrier());
+            FetchTonalLayers();
             StartPath();
         }
 
         void OnDisable()
         {
+            ProceduralAudio.ClipsRestored -= FetchAndPlay;
+            AudioMix.EnvironmentDuck = 1f;          // no engine, nothing to duck the environment under
             if (layers != null) for (int i = 0; i < layers.Length; i++) AudioSourceFactory.Stop(layers[i]);
             if (synthFilter != null) synthFilter.Mute();
             AudioSourceFactory.Stop(synthSource);
@@ -122,19 +140,17 @@ namespace NoHesi.Audio
             var engineGo = new GameObject("EngineSources");
             engineGo.transform.SetParent(transform, false);
             layers = new AudioSource[EngineSoundModel.LayerCount];
-            layers[EngineSoundModel.LayerLow] = AudioSourceFactory.Add(engineGo, null, true, spatialBlend, 2f, 60f);
-            layers[EngineSoundModel.LayerMid] = AudioSourceFactory.Add(engineGo, null, true, spatialBlend, 2f, 60f);
-            layers[EngineSoundModel.LayerRumble] = AudioSourceFactory.Add(engineGo, null, true, spatialBlend, 2f, 60f);
-            layers[EngineSoundModel.LayerIntake] = AudioSourceFactory.Add(engineGo, ProceduralAudio.Intake(), true, spatialBlend, 2f, 60f);
+            layers[EngineSoundModel.LayerLow] = AudioSourceFactory.Add(engineGo, null, true, spatialBlend, 2f, 60f, 0f, AudioSourceFactory.PriorityBike);
+            layers[EngineSoundModel.LayerMid] = AudioSourceFactory.Add(engineGo, null, true, spatialBlend, 2f, 60f, 0f, AudioSourceFactory.PriorityBike);
+            layers[EngineSoundModel.LayerRumble] = AudioSourceFactory.Add(engineGo, null, true, spatialBlend, 2f, 60f, 0f, AudioSourceFactory.PriorityBike);
+            layers[EngineSoundModel.LayerIntake] = AudioSourceFactory.Add(engineGo, ProceduralAudio.Intake(), true, spatialBlend, 2f, 60f, 0f, AudioSourceFactory.PriorityBike);
             lowpass = engineGo.AddComponent<AudioLowPassFilter>();
             lowpass.cutoffFrequency = 1000f;
             lowpass.lowpassResonanceQ = 1f;
-            synthSource = AudioSourceFactory.Create(transform, "EngineSynth", ProceduralAudio.EngineSynthCarrier(), true, spatialBlend, 2f, 60f);
+            synthSource = AudioSourceFactory.Create(transform, "EngineSynth", ProceduralAudio.EngineSynthCarrier(), true, spatialBlend, 2f, 60f, 0f, AudioSourceFactory.PriorityBike);
             synthSource.volume = 1f;                 // the generator applies every gain itself
             synthFilter = synthSource.gameObject.AddComponent<EngineSynthFilter>();
-            oneShots = AudioSourceFactory.Create(transform, "EngineOneShots", null, false, spatialBlend, 2f, 60f);
-            clackClip = ProceduralAudio.GearClack();
-            popClip = ProceduralAudio.ExhaustPop();
+            oneShots = new OneShotPool(transform, "EngineOneShot", oneShotVoices, spatialBlend, 2f, 60f);
             RebuildModel(null);
         }
 
@@ -146,7 +162,12 @@ namespace NoHesi.Audio
             model = new EngineSoundModel(idleRpm, redlineRpm, tuning.ToSettings(character));
             builtForStyle = style ?? string.Empty;
             synthFilter.SetCharacter(character);
-            // The tonal layers are rendered at the character's reference fundamental (cached per reference).
+            FetchTonalLayers();
+        }
+
+        /// <summary>The tonal layers are rendered at the character's reference fundamental (cached per reference).</summary>
+        void FetchTonalLayers()
+        {
             float refHz = model.Config.ReferenceHz;
             AssignClip(layers[EngineSoundModel.LayerLow], ProceduralAudio.EngineLow(refHz));
             AssignClip(layers[EngineSoundModel.LayerMid], ProceduralAudio.EngineMid(refHz));
@@ -182,6 +203,7 @@ namespace NoHesi.Audio
                 IsShifting = t.IsShifting,
                 Gear = t.Gear,
                 RevLimiterCut = t.RevLimiterCut,
+                Quickshifter01 = player.Spec != null ? player.Spec.quickshifter : 0f,
             };
             float dt = Time.deltaTime;
             model.Step(input, dt);
@@ -206,16 +228,12 @@ namespace NoHesi.Audio
             }
 
             var ev = model.LastEvents;
-            if (ev.ShiftClack && clackClip != null)
+            if (ev.ShiftClack)
             {
-                oneShots.pitch = 1f;
-                oneShots.PlayOneShot(clackClip, clackGain * channel);
+                oneShots.Play(clackClip, clackGain * channel);
+                if (ev.ClutchChirp > 0f) oneShots.Play(chirpClip, ev.ClutchChirp * clutchChirpGain * channel, clutchChirpPitch);
             }
-            if (ev.Pop && popClip != null)
-            {
-                oneShots.pitch = Mathf.Lerp(0.9f, 1.15f, ev.PopGain);
-                oneShots.PlayOneShot(popClip, ev.PopGain * popGain * channel);
-            }
+            if (ev.Pop) oneShots.Play(popClip, ev.PopGain * popGain * channel, Mathf.Lerp(0.9f, 1.15f, ev.PopGain));
 
             // Side-chain: the environment bed ducks under a screaming engine.
             float r = model.RpmFraction(input.Rpm);

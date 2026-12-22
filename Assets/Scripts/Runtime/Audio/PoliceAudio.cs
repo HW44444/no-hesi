@@ -8,8 +8,10 @@ namespace NoHesi.Audio
     /// Sirens. A distant 2D siren fades in with the police threat (tier 1 and up, read from
     /// RunEvents.PoliceThreatChanged and IRunClock.PoliceThreat), and a pool of 3D wail/yelp pairs follows the
     /// pursuit vehicles that the Police area registers in <see cref="ISirenSourceRegistry"/> (created here
-    /// when absent). Also publishes the global threat low-pass (<see cref="AudioMix.GlobalLowpassHz"/>) that
-    /// the other components clamp their filters to, so at threat > 0.7 everything but the sirens dulls.
+    /// when absent). While the rider is being caught (threat held at 1) the distant siren swells to a crescendo.
+    /// Also publishes the global threat low-pass (<see cref="AudioMix.GlobalLowpassHz"/>): the components with their own
+    /// filter clamp it to that, every other source gets it through <see cref="MuffledSource"/>, so at threat > 0.7
+    /// everything but the sirens dulls.
     /// Model: <see cref="SirenModel"/>.
     /// </summary>
     public sealed class PoliceAudio : MonoBehaviour
@@ -33,6 +35,7 @@ namespace NoHesi.Audio
         AudioSource[] slotWail, slotYelp;
         ISirenSource[] slotSource;
         bool[] slotYelping;
+        int[] slotSettle;
         float eventThreat;
         bool built;
 
@@ -55,24 +58,40 @@ namespace NoHesi.Audio
         void OnDestroy()
         {
             if (ownRegistry != null && ReferenceEquals(GameServices.Get<ISirenSourceRegistry>(), ownRegistry)) GameServices.Unregister<ISirenSourceRegistry>();
-            if (publishGlobalLowpass) AudioMix.GlobalLowpassHz = 22000f;
+            if (publishGlobalLowpass) PublishLowpass(22000f);
         }
 
         void OnEnable()
         {
             RunEvents.PoliceThreatChanged += OnThreat;
             RunEvents.RunStarted += OnRunStarted;
-            AudioSourceFactory.EnsurePlaying(distantWail); AudioSourceFactory.EnsurePlaying(distantYelp);
-            for (int i = 0; i < slotWail.Length; i++) { AudioSourceFactory.EnsurePlaying(slotWail[i]); AudioSourceFactory.EnsurePlaying(slotYelp[i]); }
+            ProceduralAudio.ClipsRestored += FetchAndPlay;
+            FetchAndPlay();
+        }
+
+        void FetchAndPlay()
+        {
+            var wail = ProceduralAudio.SirenWail();
+            var yelp = ProceduralAudio.SirenYelp();
+            AudioSourceFactory.PlayLoop(distantWail, wail); AudioSourceFactory.PlayLoop(distantYelp, yelp);
+            for (int i = 0; i < slotWail.Length; i++) { AudioSourceFactory.PlayLoop(slotWail[i], wail); AudioSourceFactory.PlayLoop(slotYelp[i], yelp); }
+        }
+
+        static void PublishLowpass(float cutoffHz)
+        {
+            if (AudioMix.GlobalLowpassHz == cutoffHz) return;
+            AudioMix.GlobalLowpassHz = cutoffHz;
+            MuffledSource.ApplyAll(cutoffHz);
         }
 
         void OnDisable()
         {
             RunEvents.PoliceThreatChanged -= OnThreat;
             RunEvents.RunStarted -= OnRunStarted;
+            ProceduralAudio.ClipsRestored -= FetchAndPlay;
             AudioSourceFactory.Stop(distantWail); AudioSourceFactory.Stop(distantYelp);
             for (int i = 0; i < slotWail.Length; i++) { AudioSourceFactory.Stop(slotWail[i]); AudioSourceFactory.Stop(slotYelp[i]); }
-            if (publishGlobalLowpass) AudioMix.GlobalLowpassHz = 22000f;
+            if (publishGlobalLowpass) PublishLowpass(22000f);
         }
 
         void Build()
@@ -80,20 +99,18 @@ namespace NoHesi.Audio
             if (built) return;
             built = true;
             model = new SirenModel(tuning.ToSettings());
-            var wail = ProceduralAudio.SirenWail();
-            var yelp = ProceduralAudio.SirenYelp();
             var distantGo = new GameObject("DistantSiren");
             distantGo.transform.SetParent(transform, false);
-            distantWail = AudioSourceFactory.Add(distantGo, wail, true, 0f);
-            distantYelp = AudioSourceFactory.Add(distantGo, yelp, true, 0f);
+            distantWail = AudioSourceFactory.Add(distantGo, null, true, 0f, priority: AudioSourceFactory.PrioritySiren);
+            distantYelp = AudioSourceFactory.Add(distantGo, null, true, 0f, priority: AudioSourceFactory.PrioritySiren);
             int n = Mathf.Clamp(pursuitPoolSize, 1, 16);
-            slotWail = new AudioSource[n]; slotYelp = new AudioSource[n]; slotSource = new ISirenSource[n]; slotYelping = new bool[n];
+            slotWail = new AudioSource[n]; slotYelp = new AudioSource[n]; slotSource = new ISirenSource[n]; slotYelping = new bool[n]; slotSettle = new int[n];
             for (int i = 0; i < n; i++)
             {
                 var go = new GameObject("PursuitSiren" + i);
                 go.transform.SetParent(transform, false);
-                slotWail[i] = AudioSourceFactory.Add(go, wail, true, 1f, sirenMinDistanceM, sirenMaxDistanceM, sirenDoppler);
-                slotYelp[i] = AudioSourceFactory.Add(go, yelp, true, 1f, sirenMinDistanceM, sirenMaxDistanceM, sirenDoppler);
+                slotWail[i] = AudioSourceFactory.Add(go, null, true, 1f, sirenMinDistanceM, sirenMaxDistanceM, sirenDoppler, AudioSourceFactory.PrioritySiren);
+                slotYelp[i] = AudioSourceFactory.Add(go, null, true, 1f, sirenMinDistanceM, sirenMaxDistanceM, sirenDoppler, AudioSourceFactory.PrioritySiren);
             }
         }
 
@@ -147,7 +164,7 @@ namespace NoHesi.Audio
                     bool has = false;
                     for (int s = 0; s < n; s++) if (ReferenceEquals(slotSource[s], src)) { has = true; break; }
                     if (has) continue;
-                    for (int s = 0; s < n; s++) if (slotSource[s] == null) { slotSource[s] = src; slotYelping[s] = false; break; }
+                    for (int s = 0; s < n; s++) if (slotSource[s] == null) { slotSource[s] = src; slotYelping[s] = false; slotSettle[s] = 2; break; }
                 }
             }
             for (int s = 0; s < n; s++)
@@ -157,7 +174,8 @@ namespace NoHesi.Audio
                 if (src != null)
                 {
                     gain = model.PursuitGainFor(src.SirenOn, src.Intensity) * pursuitGain * fx;
-                    slotWail[s].transform.position = src.Transform.position;
+                    AudioSourceFactory.Follow(slotWail[s], src.Transform.position, sirenDoppler, ref slotSettle[s]);
+                    slotYelp[s].dopplerLevel = slotWail[s].dopplerLevel;       // same object, same motion
                     slotYelping[s] = model.PatternFor(src.Intensity, slotYelping[s]) == SirenModel.Pattern.Yelp;
                     if (gain > 0.001f) active++;
                 }
@@ -166,7 +184,7 @@ namespace NoHesi.Audio
             }
             ActivePursuitSirens = active;
 
-            if (publishGlobalLowpass) AudioMix.GlobalLowpassHz = model.GlobalCutoffHz;
+            if (publishGlobalLowpass) PublishLowpass(model.GlobalCutoffHz);
         }
     }
 }

@@ -179,7 +179,6 @@ namespace NoHesi.UI
             SliderRow("Environment volume (wind, rain, traffic)", 0f, 1f, s.environmentVolume, v => { var d = CurrentSettings(); d.environmentVolume = SettingsMath.Snap(v, 0f, 1f, volumeStep); Commit(d); });
             SliderRow("Effects volume", 0f, 1f, s.effectsVolume, v => { var d = CurrentSettings(); d.effectsVolume = SettingsMath.Snap(v, 0f, 1f, volumeStep); Commit(d); });
             SliderRow("UI volume", 0f, 1f, s.uiVolume, v => { var d = CurrentSettings(); d.uiVolume = SettingsMath.Snap(v, 0f, 1f, volumeStep); Commit(d); });
-            SliderRow("Music / ambience volume", 0f, 1f, s.musicVolume, v => { var d = CurrentSettings(); d.musicVolume = SettingsMath.Snap(v, 0f, 1f, volumeStep); Commit(d); });
 
             // ---- Controls ----
             Section("CONTROLS");

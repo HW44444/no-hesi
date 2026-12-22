@@ -627,6 +627,7 @@ namespace NoHesi
             telemetry.RearLoadN = rearLoad;
             telemetry.FrontSlip = gripF.CombinedSlip;
             telemetry.RearSlip = gripR.CombinedSlip;
+            telemetry.FrontWheelSpeedMs = Mathf.Abs(frontWheel.rpm) * Units.RpmToRadS * spec.wheelRadiusM;
             telemetry.SurfaceGrip = gripR.Mu;
             telemetry.Wetness = wetness;
             telemetry.WheelieActive = wheelieActive;

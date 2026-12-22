@@ -29,10 +29,31 @@ namespace NoHesi.Tests.Audio
             Assert.Less(s.DistantGain, s.Config.DistantMaxGain * 0.5f, "gain ramps, it does not jump");
             float minP = 2f, maxP = 0f;
             for (int i = 0; i < 600; i++) { s.Step(Dt); minP = MathUtil.Min(minP, s.DistantPitch); maxP = MathUtil.Max(maxP, s.DistantPitch); }
-            Assert.AreEqual(s.Config.DistantMaxGain, s.DistantGain, 0.01f);
+            Assert.AreEqual(s.Config.CaughtGain, s.DistantGain, 0.01f);
             Assert.IsTrue(s.DistantAudible);
             Assert.Less(minP, 1f); Assert.Greater(maxP, 1f);
             Assert.LessOrEqual(maxP, 1f + s.Config.DistantPitchWobble + 1e-4f);
+        }
+
+        [Test]
+        public void Caught_SwellsTheSirenOverTheOverlay_AndFallsBack()
+        {
+            var s = new SirenModel();
+            Assert.AreEqual(0f, s.TargetDistantGain(0.4f), 1e-6f, "design §10.4: the siren layer starts above threat 0.4");
+            Assert.Greater(s.TargetDistantGain(0.5f), 0.005f);
+            s.SetThreat(0.95f);
+            for (int i = 0; i < 600; i++) s.Step(Dt);
+            float pressure = s.DistantGain;
+            Assert.AreEqual(s.Config.DistantMaxGain, pressure, 0.01f, "almost caught: still the distant siren");
+            Assert.AreEqual(0f, s.Caught01, 0f);
+            s.SetThreat(1f);
+            float prev = pressure;
+            for (int i = 0; i < 120; i++) { s.Step(Dt); Assert.GreaterOrEqual(s.DistantGain, prev - 1e-4f); prev = s.DistantGain; }   // the 2 s CAUGHT overlay
+            Assert.Greater(s.DistantGain, pressure * 1.7f, "a climax by the end of the overlay");
+            Assert.LessOrEqual(s.DistantGain, s.Config.CaughtGain + 1e-4f);
+            s.SetThreat(0f);
+            for (int i = 0; i < 300; i++) s.Step(Dt);
+            Assert.AreEqual(0f, s.DistantGain, 0.01f);
         }
 
         [Test]
@@ -149,6 +170,38 @@ namespace NoHesi.Tests.Audio
         }
 
         [Test]
+        public void PassBy_IsLouderTheCloserTheVehicle()
+        {
+            var m = new TrafficAudioModel(8);
+            m.BeginFrame(Dt); m.Track(V(1, 2f, 1.2f, -25f)); m.Track(V(2, 2f, -2.9f, -25f)); m.EndFrame(2, 20f, Dt);
+            m.BeginFrame(Dt);
+            var close = m.Track(V(1, -1f, 1.2f, -25f));
+            var wide = m.Track(V(2, -1f, -2.9f, -25f));
+            m.EndFrame(2, 20f, Dt);
+            Assert.IsTrue(close.Fired && wide.Fired);
+            Assert.Greater(close.Gain, wide.Gain * 1.4f);
+        }
+
+        [Test]
+        public void PassedRecently_KeepsTheNearMissEventFromSoundingThePassTwice()
+        {
+            var m = new TrafficAudioModel(8);
+            Assert.IsFalse(m.PassedRecently(1), "unknown vehicle");
+            m.BeginFrame(Dt); m.Track(V(1, 2f, 1f, -10f)); m.Track(V(2, 2f, -1f, -10f)); m.EndFrame(2, 20f, Dt);
+            Assert.IsFalse(m.PassedRecently(1), "not passed yet");
+            m.BeginFrame(Dt); Assert.IsTrue(m.Track(V(1, -0.1f, 1f, -10f)).Fired); m.Track(V(2, 1f, -1f, -10f)); m.EndFrame(2, 20f, Dt);
+            // The event arrives when the bike has cleared the car: 3.3 m at 10 m/s later.
+            for (float t = 0f; t < 0.33f; t += Dt) { m.BeginFrame(Dt); m.Track(V(1, -0.1f - t * 10f, 1f, -10f)); m.Track(V(2, 0.5f, -1f, -10f)); m.EndFrame(2, 20f, Dt); }
+            Assert.IsTrue(m.PassedRecently(1));
+            Assert.IsFalse(m.PassedRecently(2), "the other side is another vehicle");
+            // The event first (it can come in the physics step before the frame that sees the crossing).
+            m.MarkPassed(2);
+            m.BeginFrame(Dt);
+            Assert.IsFalse(m.Track(V(2, -0.5f, -1f, -10f)).Fired);
+            m.EndFrame(1, 20f, Dt);
+        }
+
+        [Test]
         public void Slots_AreRecycledForUnseenVehicles()
         {
             var m = new TrafficAudioModel(2);
@@ -207,6 +260,30 @@ namespace NoHesi.Tests.Audio
             Assert.IsFalse(m.CollisionImpact(m.Config.ImpulseFullNs).Fired, "cooldown");
             m.Step(false, 0f, m.Config.ImpactCooldownS + 0.01f);
             Assert.IsTrue(m.CollisionImpact(m.Config.ImpulseFullNs).Fired);
+        }
+
+        [Test]
+        public void HeldImpact_GivesWayToTheCrashEventOfTheSameHit()
+        {
+            // The real order: collision callback, then the next physics step (this model's step first, then the crash system).
+            var m = new ImpactAudioModel(4);
+            m.HoldImpact(3000f);
+            Assert.IsFalse(m.StepHeldImpact().Fired, "the step in which the crash system decides");
+            m.DiscardHeldImpact();
+            for (int i = 0; i < 10; i++) Assert.IsFalse(m.StepHeldImpact().Fired, "one hit, one sound");
+        }
+
+        [Test]
+        public void HeldImpact_WithoutACrash_PlaysTheStrongestOnce()
+        {
+            var m = new ImpactAudioModel(4);
+            m.HoldImpact(m.Config.ImpulseMinNs * 0.5f);
+            Assert.IsFalse(m.StepHeldImpact().Fired); Assert.IsFalse(m.StepHeldImpact().Fired, "below the threshold");
+            m.HoldImpact(500f); m.HoldImpact(m.Config.ImpulseFullNs); m.HoldImpact(800f);
+            Assert.IsFalse(m.StepHeldImpact().Fired);
+            var shot = m.StepHeldImpact();
+            Assert.IsTrue(shot.Fired); Assert.AreEqual(1f, shot.Gain, 1e-5f);
+            Assert.IsFalse(m.StepHeldImpact().Fired);
         }
 
         [Test]

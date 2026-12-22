@@ -364,6 +364,7 @@ namespace NoHesi.UI
                 float range = slider.highValue - slider.lowValue;
                 float sign = dir == NavDirection.Right ? 1f : -1f;
                 slider.value = Mathf.Clamp(slider.value + sign * range * sliderStepFraction, slider.lowValue, slider.highValue);
+                NoHesi.Audio.UiAudio.Focus();
                 return;
             }
             FillUsable(g);
@@ -374,6 +375,7 @@ namespace NoHesi.UI
             Unhighlight(g);
             g.Index = next;
             Highlight(g);
+            NoHesi.Audio.UiAudio.Focus();
         }
 
         /// <summary>
@@ -406,6 +408,7 @@ namespace NoHesi.UI
         {
             var e = Highlighted(g);
             if (!IsUsable(e)) return;
+            NoHesi.Audio.UiAudio.Click();
             if (e.userData is Action a) { a.Invoke(); return; }
             if (e is Toggle t) { t.value = !t.value; return; }
             // Any other control gets the panel's own submit event (let through the swallowing callback).

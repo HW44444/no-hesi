@@ -87,7 +87,7 @@ namespace NoHesi.Core.Audio
         volatile float tCycleHz, tThrottle, tRpm01, tGain, tIntakeGain, tLowpassHz = 9000f;
         // audio-thread state
         float cycleHz, throttle, rpm01, gain, intakeGain, lowpassHz = 9000f;
-        float phase;
+        double phase;                 // double: a float phase would wander by a fraction of a sample over a second
         float dcIn, dcOut;
         float abLow, abBand, inLow, inBand, lpState;
         uint noise = 0x9E3779B9u;
@@ -132,7 +132,7 @@ namespace NoHesi.Core.Audio
         /// <summary>Clears the oscillator and filter state (the next block starts from the targets without a glide).</summary>
         public void Reset()
         {
-            phase = 0f; dcIn = dcOut = 0f;
+            phase = 0.0; dcIn = dcOut = 0f;
             abLow = abBand = inLow = inBand = lpState = 0f;
             noise = 0x9E3779B9u;
             primed = false;
@@ -178,15 +178,16 @@ namespace NoHesi.Core.Audio
                 float inc = cycleHz / sr;
                 if (inc > 0.45f) inc = 0.45f;
                 phase += inc;
-                if (phase >= 1f) phase -= 1f;
+                if (phase >= 1.0) phase -= 1.0;
 
                 // ---- per-cylinder pulse train
+                float ph = (float)phase;
                 float width = widthClosed + (widthOpen - widthClosed) * throttle;
                 float invWidth = 1f / width;
-                float s = Pulse(phase - o0, inc, invWidth);
-                if (n > 1) s += Pulse(phase - o1, inc, invWidth) * (1f - spread);
-                if (n > 2) s += Pulse(phase - o2, inc, invWidth) * (1f + spread * 0.5f);
-                if (n > 3) s += Pulse(phase - o3, inc, invWidth) * (1f - spread * 0.5f);
+                float s = Pulse(ph - o0, inc, invWidth);
+                if (n > 1) s += Pulse(ph - o1, inc, invWidth) * (1f - spread);
+                if (n > 2) s += Pulse(ph - o2, inc, invWidth) * (1f + spread * 0.5f);
+                if (n > 3) s += Pulse(ph - o3, inc, invWidth) * (1f - spread * 0.5f);
                 s *= norm * (0.55f + 0.45f * throttle);
 
                 // ---- DC blocker (the pulses are one-sided)

@@ -78,6 +78,8 @@ namespace NoHesi.Core
         public float PlayerSpeedMs;
         public string VehicleType;
         public long Reward;
+        public int VehicleId;            // TrafficVehicle.Id of the passed vehicle; only meaningful when SideSign is not 0
+        public float SideSign;           // side it was passed on, seen from the bike: -1 left, +1 right, 0 = not known
     }
 
     public struct LaneSplitInfo

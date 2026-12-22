@@ -262,6 +262,14 @@ Checked against the code in the final pass (full `compile.sh` green with no warn
 - `RunEvents` subscriptions survive scene changes; the re-arm workaround in `BootstrapUtil` is gone. `Docs/areas/Shared.md` documents who may call `IRiderInputSource.Read`.
 - `PrimitiveFactory` disables an unwanted collider at once instead of leaving it to the deferred `Destroy`.
 
+## Resolved in the second review round (Audio)
+
+- The Audio section's "GameSettingsData has no environment/effects/UI volume fields", "the engine is pitched sample layering" and "the threat muffle is applied by each Audio component's own AudioLowPassFilter" no longer hold: the fields exist and are mapped, the engine is the `OnAudioFilterRead` generator (loops on the Low preset), and every non-siren source is dulled (`MuffledSource`).
+- Menu sounds (UI / Audio): `UiAudio` clicks and blips on the UI channel; `UiRoot` attaches the pointer clicks, `UiNavigation` reports key / pad submits and moves. The settings screen no longer shows the music slider, because no music exists; `GameSettingsData.musicVolume` stays in the save.
+- Near-miss audio (Traffic / Audio): `NearMissInfo` carries `VehicleId` and `SideSign`, set by `NearMissDetector`.
+- Wheelie audio (Physics / Audio): `MotorcycleTelemetry.FrontWheelSpeedMs` is the front wheel's rim speed.
+- Tunnel echo (Environment / Audio): `ListenerMix` on the listener fades a reverb with `WeatherSystem.Tunnel01`.
+
 ## Still open
 
 Reported gaps that the code still has (the per-area "Limitations" lists above stay valid unless named in a resolved section):

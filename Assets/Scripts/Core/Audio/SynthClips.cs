@@ -112,6 +112,8 @@ namespace NoHesi.Core.Audio
             Synth.WhiteNoise(src, seed);
             var bp = Biquad.Create(BiquadType.BandPass, 180f, 4f, sampleRate);
             bp.Process(src);
+            var skirt = Biquad.Create(BiquadType.BandPass, 180f, 4f, sampleRate);    // a second pass: one alone leaves a hiss above the band
+            skirt.Process(src);
             FinishNoiseLoop(src, buffer, 0.9f);
         }
 
@@ -151,13 +153,13 @@ namespace NoHesi.Core.Audio
             float vib = Synth.LoopFrequency(6f, seconds, sampleRate);
             Synth.Fill(buffer, 0f);
             // Vibrato by phase modulation with an integer number of vibrato cycles so the loop stays exact.
-            float ph = 0f, vph = 0f;
+            double ph = 0.0, vph = 0.0;
             for (int i = 0; i < buffer.Length; i++)
             {
-                float mod = MathUtil.Sin(vph * MathUtil.TwoPi) * 0.004f;
-                buffer[i] = 0.7f * MathUtil.Sin((ph + mod) * MathUtil.TwoPi) + 0.25f * MathUtil.Sin((ph + mod) * 2f * MathUtil.TwoPi);
-                ph += f / sampleRate; if (ph >= 1f) ph -= 1f;
-                vph += vib / sampleRate; if (vph >= 1f) vph -= 1f;
+                double angle = (ph + Math.Sin(vph * 2.0 * Math.PI) * 0.004) * 2.0 * Math.PI;
+                buffer[i] = 0.7f * (float)Math.Sin(angle) + 0.25f * (float)Math.Sin(2.0 * angle);
+                ph += f / (double)sampleRate; if (ph >= 1.0) ph -= 1.0;
+                vph += vib / (double)sampleRate; if (vph >= 1.0) vph -= 1.0;
             }
             var noiseSrc = Scratch(buffer, sampleRate, 0.03f);
             Synth.WhiteNoise(noiseSrc, seed, 0.35f);

@@ -102,6 +102,8 @@ namespace NoHesi.Traffic
                 {
                     info.PlayerSpeedMs = bikeVel.magnitude;
                     info.VehicleType = v.Archetype.Name;
+                    info.VehicleId = v.Id;
+                    info.SideSign = Vector3.Dot(delta, Vector3.Cross(player.Transform.forward, Vector3.up)) >= 0f ? 1f : -1f;   // delta points from the vehicle to the bike
                     TrafficRewards.NearMissReward(ref info, now, wheelie);
                     Count++;
                     TotalReward += info.Reward;

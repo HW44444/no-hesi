@@ -31,6 +31,9 @@ namespace NoHesi.Tests.Audio
             var m = Make();
             float[] prev = new float[EngineSoundModel.LayerCount];
             for (int i = 0; i < prev.Length; i++) prev[i] = -1f;
+            m.Step(In(Idle, 0.5f), Dt);
+            float lowIdle = m.LayerPitch(EngineSoundModel.LayerLow), midIdle = m.LayerPitch(EngineSoundModel.LayerMid);
+            float rumbleIdle = m.LayerPitch(EngineSoundModel.LayerRumble), intakeIdle = m.LayerPitch(EngineSoundModel.LayerIntake);
             for (float rpm = 0f; rpm <= Redline + 2000f; rpm += 250f)
             {
                 m.Step(In(rpm, 0.5f), Dt);
@@ -40,7 +43,13 @@ namespace NoHesi.Tests.Audio
                     prev[l] = m.LayerPitch(l);
                 }
             }
-            Assert.Greater(prev[EngineSoundModel.LayerLow], prev[EngineSoundModel.LayerLow] * 0f);
+            // Not just "never falls": the tonal layers follow the rpm in proportion, the intake opens up by its spread.
+            m.Step(In(Redline, 0.5f), Dt);
+            const float ratio = Redline / Idle;
+            Assert.AreEqual(ratio, m.LayerPitch(EngineSoundModel.LayerLow) / lowIdle, ratio * 0.01f);
+            Assert.AreEqual(ratio, m.LayerPitch(EngineSoundModel.LayerMid) / midIdle, ratio * 0.01f);
+            Assert.AreEqual(ratio, m.LayerPitch(EngineSoundModel.LayerRumble) / rumbleIdle, ratio * 0.01f);
+            Assert.AreEqual(1f + m.Config.IntakePitchSpread, m.LayerPitch(EngineSoundModel.LayerIntake) / intakeIdle, 0.01f);
         }
 
         [Test]
@@ -138,14 +147,58 @@ namespace NoHesi.Tests.Audio
             m.Step(In(9000f, 0.8f, shifting: true, gear: 2), Dt);
             Assert.IsTrue(m.LastEvents.ShiftClack);
             float dipped = m.LayerGain(EngineSoundModel.LayerLow);
-            Assert.Less(dipped, before * 0.5f);
+            Assert.Less(dipped, before * 0.1f, "design §14: the cut is a silence");
             int clacks = 0;
             for (int i = 0; i < 6; i++) { m.Step(In(9000f, 0.8f, shifting: true, gear: 2), Dt); if (m.LastEvents.ShiftClack) clacks++; }
             Assert.AreEqual(0, clacks, "clack must fire once per shift");
-            Assert.LessOrEqual(m.LayerGain(EngineSoundModel.LayerLow), dipped + 1e-4f, "gain stays dipped while shifting");
             Settle(m, In(9000f, 0.8f, gear: 2), 90);
             Assert.AreEqual(before, m.LayerGain(EngineSoundModel.LayerLow), 0.03f);
             Assert.AreEqual(1f, m.ShiftDip, 0.02f);
+        }
+
+        /// <summary>Seconds after a shift begins until the dip has recovered to 90 %, and the time it spent silent.</summary>
+        static void ShiftTiming(float quickshifter, out float silentS, out float recoveredS)
+        {
+            const float dt = 1f / 480f;
+            var m = Make();
+            var ride = In(9000f, 0.9f, gear: 2); ride.Quickshifter01 = quickshifter;
+            Settle(m, ride);
+            silentS = 0f; recoveredS = 0f;
+            var shift = In(9000f, 0.9f, shifting: true, gear: 3); shift.Quickshifter01 = quickshifter;
+            for (int i = 0; i < 480; i++)
+            {
+                shift.IsShifting = i * dt < 0.12f;            // the physics' shift time, the same for both
+                m.Step(shift, dt);
+                if (m.ShiftDip <= m.Config.ShiftDipGain + 1e-4f) silentS += dt;
+                if (m.ShiftDip < 0.9f) recoveredS = (i + 1) * dt;
+            }
+        }
+
+        [Test]
+        public void ShiftCut_IsFiftyMilliseconds_AndAQuickshifterShortensIt()
+        {
+            ShiftTiming(0f, out float clutchCut, out float clutchDone);
+            ShiftTiming(1f, out float quickCut, out float quickDone);
+            Assert.AreEqual(0.05f, clutchCut, 0.005f, "design §14: 50 ms");
+            Assert.AreEqual(0.02f, quickCut, 0.005f);
+            Assert.Less(quickDone, clutchDone - 0.02f);
+            Assert.Less(quickDone, 0.1f, "back on the power before the shift timer is even over");
+        }
+
+        [Test]
+        public void ClutchChirp_BelongsToTheClutchShift()
+        {
+            foreach (float q in new[] { 0f, 0.5f, 1f })
+            {
+                var m = Make();
+                var a = In(9000f, 0.9f, gear: 2); a.Quickshifter01 = q;
+                Settle(m, a);
+                Assert.AreEqual(0f, m.LastEvents.ClutchChirp, 0f);
+                a.IsShifting = true; a.Gear = 3;
+                m.Step(a, Dt);
+                if (q >= 1f) Assert.AreEqual(0f, m.LastEvents.ClutchChirp, 0f, "no clutch, no chirp");
+                else Assert.Greater(m.LastEvents.ClutchChirp, 0.2f * (1f - q));
+            }
         }
 
         [Test]
@@ -218,6 +271,60 @@ namespace NoHesi.Tests.Audio
             int pops = 0;
             for (int i = 0; i < 600; i++) { m.Step(In(12000f, 0f), Dt); if (m.LastEvents.Pop) pops++; }
             Assert.LessOrEqual(pops, m.Config.PopCountMax);
+        }
+
+        [Test]
+        public void ExhaustPops_AreNotArmedByTheGearboxCut()
+        {
+            // A bike without a quickshifter: the engine model cuts the applied throttle to 0 for the shift time.
+            var m = Make();
+            Settle(m, In(13000f, 1f, gear: 2));
+            int pops = 0;
+            for (int i = 0; i < 9; i++) { m.Step(In(12000f, 0f, shifting: true, gear: 3), Dt); if (m.LastEvents.Pop) pops++; }
+            for (int i = 0; i < 60; i++) { m.Step(In(11000f, 1f, gear: 3), Dt); if (m.LastEvents.Pop) pops++; }
+            Assert.AreEqual(0, pops);
+            // The rider shutting the throttle right after it still pops: the cut has not used up the window.
+            for (int i = 0; i < 60; i++) { m.Step(In(11000f, 0f, gear: 3), Dt); if (m.LastEvents.Pop) pops++; }
+            Assert.GreaterOrEqual(pops, 1);
+        }
+
+        [Test]
+        public void ExhaustPops_AreNotArmedByBouncingOffTheLimiter()
+        {
+            var m = Make();
+            Settle(m, In(Redline, 1f));
+            int pops = 0;
+            for (int i = 0; i < 300; i++)
+            {
+                bool cut = i % 6 < 3;
+                m.Step(In(Redline, cut ? 0f : 1f, cut: cut ? 1f : 0f), Dt);
+                if (m.LastEvents.Pop) pops++;
+            }
+            Assert.AreEqual(0, pops);
+        }
+
+        [Test]
+        public void QuickshiftedUpshift_PopsOnceAtHighRpm()
+        {
+            int Pops(float quickshifter, float rpm, float throttle, int toGear)
+            {
+                var m = Make();
+                var ride = In(rpm, throttle, gear: 3); ride.Quickshifter01 = quickshifter;
+                Settle(m, ride);
+                int n = 0;
+                for (int i = 0; i < 60; i++)
+                {
+                    var s = In(rpm, throttle, shifting: i < 7, gear: toGear); s.Quickshifter01 = quickshifter;
+                    m.Step(s, Dt);
+                    if (m.LastEvents.Pop) n++;
+                }
+                return n;
+            }
+            Assert.AreEqual(1, Pops(1f, 13000f, 1f, 4), "full-throttle quickshift");
+            Assert.AreEqual(0, Pops(0f, 13000f, 1f, 4), "clutch shift");
+            Assert.AreEqual(0, Pops(1f, 13000f, 1f, 2), "downshift");
+            Assert.AreEqual(0, Pops(1f, 4000f, 1f, 4), "low rpm");
+            Assert.AreEqual(0, Pops(1f, 13000f, 0.3f, 4), "part throttle");
         }
 
         [Test]

@@ -135,18 +135,20 @@ namespace NoHesi.Core.Audio
     public static class Synth
     {
         // ------------------------------------------------------------------ oscillators
+        // The phase accumulates in double precision: over a one-second loop a float phase drifts by a visible fraction of a
+        // sample, which moves the last cycle against the first one and puts a small step on every pass of the loop.
 
         /// <summary>Adds a sine of 'amp' at 'freqHz' to the buffer, starting at 'phase01'. Returns the end phase.</summary>
         public static float Sine(float[] buffer, float freqHz, float sampleRate, float amp = 1f, float phase01 = 0f)
         {
-            float inc = freqHz / sampleRate;
-            float ph = phase01 - MathUtil.Floor(phase01);
+            double inc = freqHz / (double)sampleRate;
+            double ph = phase01 - MathUtil.Floor(phase01);
             for (int i = 0; i < buffer.Length; i++)
             {
-                buffer[i] += amp * MathUtil.Sin(ph * MathUtil.TwoPi);
-                ph += inc; if (ph >= 1f) ph -= 1f;
+                buffer[i] += amp * (float)Math.Sin(ph * 2.0 * Math.PI);
+                ph += inc; if (ph >= 1.0) ph -= 1.0;
             }
-            return ph;
+            return (float)ph;
         }
 
         /// <summary>PolyBLEP residual that removes the aliasing step of a naive saw/pulse at a discontinuity.</summary>
@@ -160,33 +162,37 @@ namespace NoHesi.Core.Audio
         /// <summary>Adds a band-limited (polyBLEP) sawtooth rising from -1 to +1 per cycle. Returns the end phase.</summary>
         public static float Saw(float[] buffer, float freqHz, float sampleRate, float amp = 1f, float phase01 = 0f)
         {
-            float dt = freqHz / sampleRate;
-            float ph = phase01 - MathUtil.Floor(phase01);
+            double inc = freqHz / (double)sampleRate;
+            float dt = (float)inc;
+            double phase = phase01 - MathUtil.Floor(phase01);
             for (int i = 0; i < buffer.Length; i++)
             {
+                float ph = (float)phase;
                 float naive = 2f * ph - 1f;
                 buffer[i] += amp * (naive - PolyBlep(ph, dt));
-                ph += dt; if (ph >= 1f) ph -= 1f;
+                phase += inc; if (phase >= 1.0) phase -= 1.0;
             }
-            return ph;
+            return (float)phase;
         }
 
         /// <summary>Adds a band-limited pulse of 'duty' (0..1) built from two polyBLEP steps. Returns the end phase.</summary>
         public static float Pulse(float[] buffer, float freqHz, float sampleRate, float duty = 0.5f, float amp = 1f, float phase01 = 0f)
         {
-            float dt = freqHz / sampleRate;
+            double inc = freqHz / (double)sampleRate;
+            float dt = (float)inc;
             duty = MathUtil.Clamp(duty, 0.02f, 0.98f);
-            float ph = phase01 - MathUtil.Floor(phase01);
+            double phase = phase01 - MathUtil.Floor(phase01);
             for (int i = 0; i < buffer.Length; i++)
             {
+                float ph = (float)phase;
                 float v = ph < duty ? 1f : -1f;
                 v += PolyBlep(ph, dt);
                 float t2 = ph + 1f - duty; if (t2 >= 1f) t2 -= 1f;
                 v -= PolyBlep(t2, dt);
                 buffer[i] += amp * v;
-                ph += dt; if (ph >= 1f) ph -= 1f;
+                phase += inc; if (phase >= 1.0) phase -= 1.0;
             }
-            return ph;
+            return (float)phase;
         }
 
         /// <summary>Adds a sine whose frequency sweeps linearly from 'fromHz' to 'toHz' over the buffer (phase-continuous).</summary>
