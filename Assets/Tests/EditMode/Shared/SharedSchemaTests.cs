@@ -30,6 +30,23 @@ namespace NoHesi.Tests.Shared
         }
 
         [Test]
+        public void RunSummary_CarriesTheSpeedAndTheObjectOfTheCrash_AndANewRunForgetsThem()
+        {
+            var economy = Economy.Default;
+            var stats = new RunStats();
+            stats.Reset();
+            stats.EndReason = RunEndReason.Crashed;
+            stats.CrashSpeedMs = 65f; stats.CrashObjectTag = "Traffic";
+            var summary = economy.BuildSummary(stats);
+            Assert.AreEqual(65f, summary.crashSpeedMs);
+            Assert.AreEqual("Traffic", summary.crashObjectTag);
+            stats.Reset();
+            economy.BuildSummary(stats, summary);   // the director reuses one summary object
+            Assert.AreEqual(0f, summary.crashSpeedMs);
+            Assert.AreEqual("", summary.crashObjectTag);
+        }
+
+        [Test]
         public void PlayerStats_KeepTheBestPayoutAndTheBestCombo_AcrossRuns()
         {
             var economy = Economy.Default;

@@ -195,6 +195,7 @@ namespace NoHesi.Tests.PlayMode.Police
             Assert.IsNotNull(ended);
             Assert.AreEqual(RunEndReason.Crashed, ended.endReason);
             Assert.AreEqual(CrashCause.Collision, ended.crashCause);
+            Assert.AreEqual(Tags.Traffic, ended.crashObjectTag);
             Assert.AreEqual(1f, ended.policeThreatAtEnd, 1e-3f);
         }
     }

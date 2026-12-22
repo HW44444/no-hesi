@@ -66,6 +66,41 @@ namespace NoHesi.Tests.UI
         }
 
         [Test]
+        public void MergedToast_StaysVisible_AndHoldsAgain()
+        {
+            var q = new ToastQueue(4) { HoldS = 1f, FadeS = 0.5f, FadeInS = 0.1f, MergeWindowS = 0.6f };
+            q.Push("NEAR MISS", 0f, ToastKind.NearMiss, 30);
+            q.Step(0.5f);
+            Assert.AreEqual(1f, q.Get(0).Alpha, 1e-6f);
+            q.Push("NEAR MISS", 0.5f, ToastKind.NearMiss, 30);
+            q.Step(0.5f);
+            Assert.AreEqual(1f, q.Get(0).Alpha, 1e-6f, "a popup that is up does not blink out when another one merges into it");
+            q.Step(1.5f);
+            Assert.AreEqual(1f, q.Get(0).Alpha, 1e-5f, "a full hold from the merge");
+            q.Step(2.01f);
+            Assert.AreEqual(0, q.Count);
+
+            // Merged while still fading in: carries on from where it was, no jump.
+            q.Push("A", 10f); q.Step(10.05f);
+            q.Push("A", 10.05f); q.Step(10.05f);
+            Assert.AreEqual(1, q.Count);
+            Assert.AreEqual(0.5f, q.Get(0).Alpha, 1e-3f);
+        }
+
+        [TestCase("CAUGHT", ToastKind.Police)]
+        [TestCase("SPEED UP", ToastKind.Police)]
+        [TestCase("POLICE CLOSING", ToastKind.Police)]
+        [TestCase("10 KM  +$500", ToastKind.Milestone)]
+        [TestCase("Looped out!", ToastKind.Warning)]
+        [TestCase("Slammed the landing!", ToastKind.Warning)]
+        [TestCase("OFF THE ROAD", ToastKind.Warning)]
+        [TestCase("RIDE", ToastKind.Info)]
+        [TestCase("KM/H", ToastKind.Info)]
+        [TestCase("", ToastKind.Info)]
+        [TestCase(null, ToastKind.Info)]
+        public void NotificationKinds(string text, ToastKind expected) => Assert.AreEqual(expected, ToastKinds.ForNotification(text));
+
+        [Test]
         public void EmptyText_Ignored_And_Clear()
         {
             var q = new ToastQueue(2);

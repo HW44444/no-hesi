@@ -14,8 +14,7 @@ namespace NoHesi.Tests.PlayMode
     /// Tear-down destroys with DestroyImmediate. Object.Destroy only takes effect at the end of the frame, and the
     /// test framework runs the next SetUp in the same frame: the next fixture's SaveSystem would find the dying
     /// one still registered as SaveSystem.Instance and destroy itself, the next bootstrap would bind to the dying
-    /// instance, and the dying bootstrap's OnDestroy (RunEvents.ClearAll) would fire after the next scene had
-    /// subscribed its listeners.
+    /// instance, and the dying scene's listeners would still hear the next test's events.
     /// </para>
     /// </summary>
     public static class SceneTestUtil
@@ -45,7 +44,7 @@ namespace NoHesi.Tests.PlayMode
         }
 
         /// <summary>
-        /// Destroys, immediately, the bootstrap object (its OnDestroy clears the run events) and every root object
+        /// Destroys, immediately, the bootstrap object and every root object
         /// created since <see cref="Snapshot"/> except the save system, which stays registered: the state a scene
         /// change leaves behind, for tests that build a second scene on the same save.
         /// </summary>

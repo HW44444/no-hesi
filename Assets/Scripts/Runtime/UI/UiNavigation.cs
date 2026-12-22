@@ -75,15 +75,26 @@ namespace NoHesi.UI
         NavRect[] rects = new NavRect[64];
         bool[] usable = new bool[64];
         VisualElement hookedRoot;
-        bool pendingFocus;
+        bool pendingFocus, pendingReveal;
+        bool suspended;
         bool sendingOwnSubmit;
         readonly bool[] axisSeenAtRest = new bool[4];
 
         /// <summary>
         /// While true no navigation input is read (the Settings screen sets it during "press a key" capture so the
-        /// captured key does not also move the highlight, submit or cancel).
+        /// captured key does not also move the highlight, submit or cancel). When it goes back to false the active
+        /// group waits for every navigation control to be released, so a stick still deflected from the capture is
+        /// not a new press.
         /// </summary>
-        public bool Suspended { get; set; }
+        public bool Suspended
+        {
+            get => suspended;
+            set
+            {
+                if (suspended && !value) Active?.Gate.Close(0f);
+                suspended = value;
+            }
+        }
 
         public FocusGroup Active => stack.Count > 0 ? stack[stack.Count - 1] : null;
         public int Depth => stack.Count;
@@ -269,6 +280,7 @@ namespace NoHesi.UI
             var g = Active;
             if (g == null || Suspended) { repeat.Reset(); return; }
             if (pendingFocus) { pendingFocus = false; Highlight(g); }
+            else if (pendingReveal) Reveal(Highlighted(g));
 
             float dt = Time.unscaledDeltaTime;
             repeat.DelayS = repeatDelayS; repeat.IntervalS = repeatIntervalS;
@@ -408,23 +420,36 @@ namespace NoHesi.UI
         void Highlight(FocusGroup g)
         {
             var e = Highlighted(g);
+            pendingReveal = false;
             if (e == null) return;
             UiStyle.SetHighlight(e, true);
             // Not in the panel yet (screens add their controls before attaching the overlay): focus it next frame.
             if (e.panel == null) { pendingFocus = true; return; }
             if (e.focusController == null || e.focusController.focusedElement != e) e.Focus();
-            // Keep the highlight on screen when the screen scrolls (Settings, Shop).
+            Reveal(e);
+        }
+
+        /// <summary>
+        /// Keeps the highlight on screen when the screen scrolls (Settings, Shop, Garage). Scrolls to the largest
+        /// container of the control that still fits the view (its card or row), not just to the control: the text of
+        /// a shop card sits above its button and has nothing focusable to scroll it back into view. Before the first
+        /// layout pass the rectangles are NaN, so it is tried again on the next frames until they are known.
+        /// </summary>
+        void Reveal(VisualElement e)
+        {
+            pendingReveal = false;
+            if (e == null || e.panel == null) return;
             for (var p = e.hierarchy.parent; p != null; p = p.hierarchy.parent)
             {
-                if (p is ScrollView scroll)
-                {
-                    // Only once both have been laid out: before the first layout pass their rectangles are NaN.
-                    var view = scroll.contentViewport != null ? scroll.contentViewport.layout : default;
-                    var item = e.layout;
-                    bool laidOut = view.height > 0f && item.height > 0f && !float.IsNaN(view.height) && !float.IsNaN(item.y);
-                    if (laidOut && scroll.contentContainer != null && scroll.contentContainer.Contains(e)) scroll.ScrollTo(e);
-                    break;
-                }
+                if (!(p is ScrollView scroll)) continue;
+                var content = scroll.contentContainer;
+                if (content == null || scroll.contentViewport == null || !content.Contains(e)) return;
+                float view = scroll.contentViewport.layout.height;
+                if (!(view > 0f) || !(e.layout.height > 0f)) { pendingReveal = true; return; }   // also catches NaN
+                var target = e;
+                for (var q = e.hierarchy.parent; q != null && q != content && q.layout.height <= view; q = q.hierarchy.parent) target = q;
+                scroll.ScrollTo(target);
+                return;
             }
         }
 

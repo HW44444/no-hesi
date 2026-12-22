@@ -86,6 +86,39 @@ namespace NoHesi.Core
     }
 
     /// <summary>
+    /// A gamepad axis (one direction of it) used as a button: a press when it crosses the press threshold, a release
+    /// only once it has come back by the hysteresis, so a trigger hovering at the threshold is one gear change and
+    /// not several. The first sample of an axis (after <see cref="Reset"/>, or when the action is rebound to another
+    /// axis) only records where it is: a trigger that rests past the threshold, or a d-pad still held from the
+    /// capture that bound it, is not a press. Allocation-free value type; keep it in a field.
+    /// </summary>
+    public struct AxisButton
+    {
+        string axis;
+
+        /// <summary>True while the axis is past the threshold (also from the first sample on).</summary>
+        public bool Held { get; private set; }
+
+        /// <summary>Forgets the axis; the next sample is a first sample again.</summary>
+        public void Reset() { axis = null; Held = false; }
+
+        /// <summary>
+        /// Feeds this frame's signed value of the bound axis; call it every frame. Returns true on the frame of a
+        /// press. A null or empty name is an unbound action: never held, never pressed.
+        /// </summary>
+        public bool Step(string axisName, float value, float pressThreshold, float hysteresis)
+        {
+            if (string.IsNullOrEmpty(axisName)) { Reset(); return false; }
+            bool known = axisName == axis;
+            bool was = known && Held;
+            axis = axisName;
+            // The release level never drops below 0, so an axis at rest always releases.
+            Held = value > (was ? MathUtil.Max(0f, pressThreshold - MathUtil.Max(0f, hysteresis)) : pressThreshold);
+            return known && Held && !was;
+        }
+    }
+
+    /// <summary>
     /// Turns raw keys and gamepad axes into the rider's analogue controls (design §3.2).
     /// <para>
     /// Keys are digital, so each keyboard control has its own ramped state that only the keys drive: a tap of a

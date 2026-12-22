@@ -2,6 +2,25 @@ namespace NoHesi.Core.UI
 {
     public enum ToastKind { Info, NearMiss, LaneSplit, Wheelie, Police, Milestone, Warning }
 
+    /// <summary>Which kind (colour) a plain <see cref="RunEvents.Notification"/> text gets on the HUD.</summary>
+    public static class ToastKinds
+    {
+        /// <summary>
+        /// Police: "CAUGHT", "SPEED UP" and anything naming the police. Milestone: the "10 KM  +$500" form (a reward in
+        /// the text). Warning: the crash and landing calls, which end in '!', and leaving the road. Everything else is Info.
+        /// </summary>
+        public static ToastKind ForNotification(string text)
+        {
+            if (string.IsNullOrEmpty(text)) return ToastKind.Info;
+            if (text == "CAUGHT" || text == "SPEED UP" || Has(text, "POLICE")) return ToastKind.Police;
+            if (Has(text, "+$") || Has(text, "MILESTONE")) return ToastKind.Milestone;
+            if (text[text.Length - 1] == '!' || Has(text, "OFF THE ROAD")) return ToastKind.Warning;
+            return ToastKind.Info;
+        }
+
+        static bool Has(string text, string part) => text.IndexOf(part, System.StringComparison.OrdinalIgnoreCase) >= 0;
+    }
+
     /// <summary>One on-screen toast. Text is a reference to the string given at push time (no copy).</summary>
     public struct Toast
     {
@@ -18,8 +37,8 @@ namespace NoHesi.Core.UI
     /// <summary>
     /// Fixed-capacity queue of HUD toasts / reward popups with hold and fade timing. No allocations after
     /// construction; the oldest entry is dropped when the queue is full. Identical texts pushed within
-    /// <see cref="MergeWindowS"/> are merged (counter incremented, timer restarted) so a burst of near
-    /// misses reads as "NEAR MISS ×4" instead of four overlapping labels.
+    /// <see cref="MergeWindowS"/> are merged (counter incremented, hold restarted without a new fade-in) so a
+    /// burst of near misses reads as "NEAR MISS ×4" instead of four overlapping labels.
     /// </summary>
     public sealed class ToastQueue
     {
@@ -65,8 +84,10 @@ namespace NoHesi.Core.UI
                 {
                     n.Repeats++;
                     n.Amount += amount;
-                    n.StartTime = now;
-                    n.Age = 0f;
+                    // Hold again from here, but without a second fade-in: a merged popup that is already up stays up
+                    // (restarting at age 0 would blink it out on every near miss of a burst).
+                    n.Age = MathUtil.Min(n.Age, MathUtil.Max(0f, FadeInS));
+                    n.StartTime = now - n.Age;
                     return;
                 }
             }

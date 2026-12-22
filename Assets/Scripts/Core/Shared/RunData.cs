@@ -46,6 +46,11 @@ namespace NoHesi.Core
         /// and lane splits of the run (the ComboTracker's best streak; 0 or 1 = no chain). Filled by Economy.BuildSummary.
         /// </summary>
         public int bestCombo;
+
+        /// <summary>Appended for the summary's cause line (design §2.5 "at 236 km/h"): ground speed at the crash, m/s (0 = no crash or unknown). From CrashInfo.SpeedMs of the crash that ended the run.</summary>
+        public float crashSpeedMs;
+        /// <summary>Appended with crashSpeedMs: CrashInfo.ObjectTag of that crash ("Traffic", "Police", "Environment", ...; "" = none).</summary>
+        public string crashObjectTag = "";
     }
 
     public struct CrashInfo

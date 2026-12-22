@@ -256,6 +256,63 @@ namespace NoHesi.Tests.Shared
             Assert.AreEqual(0.5f, s.RearBrake, 1e-4f, "a trigger bound to the rear brake feathers it; it is not a thresholded button");
         }
 
+        // ------------------------------------------------------------------ axes used as buttons
+
+        [Test]
+        public void AxisButton_PressesOnce_AndNeedsARealReleaseBeforeTheNextPress()
+        {
+            var a = new AxisButton();
+            Assert.IsFalse(a.Step("JoyAxis3", 0f, 0.5f, 0.15f));
+            Assert.IsTrue(a.Step("JoyAxis3", 0.52f, 0.5f, 0.15f), "crossed the threshold");
+            Assert.IsTrue(a.Held);
+            foreach (float noise in new[] { 0.49f, 0.51f, 0.45f, 0.53f, 0.36f, 1f })
+                Assert.IsFalse(a.Step("JoyAxis3", noise, 0.5f, 0.15f), "a trigger hovering at the threshold is one gear change (" + noise + ")");
+            Assert.IsTrue(a.Held);
+            Assert.IsFalse(a.Step("JoyAxis3", 0.34f, 0.5f, 0.15f));
+            Assert.IsFalse(a.Held, "released below threshold minus hysteresis");
+            Assert.IsFalse(a.Step("JoyAxis3", 0.45f, 0.5f, 0.15f), "a new press needs the full threshold");
+            Assert.IsTrue(a.Step("JoyAxis3", 0.6f, 0.5f, 0.15f));
+        }
+
+        [Test]
+        public void AxisButton_TheFirstSampleOfAnAxis_IsItsRestingState_NotAPress()
+        {
+            var a = new AxisButton();
+            Assert.IsFalse(a.Step("JoyAxis3", 1f, 0.5f, 0.15f), "resting past the threshold");
+            Assert.IsTrue(a.Held, "but it does count as held");
+            Assert.IsFalse(a.Step("JoyAxis3", 0f, 0.5f, 0.15f));
+            Assert.IsTrue(a.Step("JoyAxis3", 1f, 0.5f, 0.15f));
+
+            // The capture screen binds the action while the d-pad is still held: that must not fire the action.
+            Assert.IsFalse(a.Step("JoyAxis3", 0f, 0.5f, 0.15f));
+            Assert.IsFalse(a.Step("-JoyAxis7", 1f, 0.5f, 0.15f), "rebound to an axis that is held");
+            Assert.IsFalse(a.Step("-JoyAxis7", 0f, 0.5f, 0.15f));
+            Assert.IsTrue(a.Step("-JoyAxis7", 1f, 0.5f, 0.15f));
+
+            a.Reset();
+            Assert.IsFalse(a.Held);
+            Assert.IsFalse(a.Step("-JoyAxis7", 1f, 0.5f, 0.15f), "first sample again");
+        }
+
+        [Test]
+        public void AxisButton_UnboundOrDegenerate_IsReleased()
+        {
+            var a = new AxisButton();
+            a.Step("JoyAxis3", 1f, 0.5f, 0.15f);
+            Assert.IsFalse(a.Step("", 1f, 0.5f, 0.15f));
+            Assert.IsFalse(a.Held, "unbinding releases");
+            Assert.IsFalse(a.Step(null, 1f, 0.5f, 0.15f));
+            Assert.IsFalse(a.Held);
+
+            a.Step("JoyAxis3", 0f, 0.2f, 0.5f);
+            Assert.IsTrue(a.Step("JoyAxis3", 0.3f, 0.2f, 0.5f));
+            a.Step("JoyAxis3", 0f, 0.2f, 0.5f);
+            Assert.IsFalse(a.Held, "a hysteresis wider than the threshold still releases at rest");
+            a.Step("JoyAxis3", 1f, 0.5f, 0.1f);
+            a.Step("JoyAxis3", float.NaN, 0.5f, 0.1f);
+            Assert.IsFalse(a.Held, "NaN reads as released");
+        }
+
         // ------------------------------------------------------------------ robustness
 
         [Test]

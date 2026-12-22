@@ -232,6 +232,8 @@ namespace NoHesi.Core
             if (target == null) target = new RunSummary();
             target.endReason = stats.EndReason;
             target.crashCause = stats.CrashCause;
+            target.crashSpeedMs = stats.CrashSpeedMs;
+            target.crashObjectTag = stats.CrashObjectTag ?? "";
             target.distanceM = stats.DistanceM;
             target.durationS = stats.DurationS;
             target.topSpeedMs = stats.TopSpeedMs;

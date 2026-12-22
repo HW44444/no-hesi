@@ -28,9 +28,8 @@ namespace NoHesi
         readonly InputShaper shaper = new InputShaper();
         RiderInput current;
         bool shiftUpLatch, shiftDownLatch, cameraLatch, assistLatch, pauseLatch, restartLatch, unitsLatch;
-        // Previous pressed state of the gamepad axes that act as buttons (edge detection).
-        bool axShiftUp, axShiftDown, axCamera, axAssist, axPause, axRestart, axUnits;
-        bool axesPrimed;
+        // Gamepad axes that act as buttons (edge detection; see Core AxisButton for the first-sample rule).
+        AxisButton axShiftUp, axShiftDown, axCamera, axAssist, axPause, axRestart, axUnits, axLookBack;
         InputBindings sourceBindings, workingCopy;
         bool sourceResolved;
 
@@ -56,7 +55,7 @@ namespace NoHesi
             workingCopy = sourceBindings != null ? Instantiate(sourceBindings) : InputBindings.CreateDefault();
             workingCopy.name = "InputBindings (working copy)";
             bindings = workingCopy;
-            axesPrimed = false;
+            ResetAxisButtons();
             if (!applySavedBindings) return;
             if (settings == null)
             {
@@ -82,8 +81,14 @@ namespace NoHesi
         {
             shaper.Reset();
             shiftUpLatch = shiftDownLatch = cameraLatch = assistLatch = pauseLatch = restartLatch = unitsLatch = false;
-            axesPrimed = false;
+            ResetAxisButtons();
             current = RiderInput.None;
+        }
+
+        void ResetAxisButtons()
+        {
+            axShiftUp.Reset(); axShiftDown.Reset(); axCamera.Reset(); axAssist.Reset();
+            axPause.Reset(); axRestart.Reset(); axUnits.Reset(); axLookBack.Reset();
         }
 
         void Update()
@@ -92,7 +97,7 @@ namespace NoHesi
             var b = bindings;
             if (b == null) { ReloadBindings(null); b = bindings; }
             float dt = Mathf.Min(Time.unscaledDeltaTime, maxFrameStepS);
-            float th = b.axisButtonThreshold;
+            float th = b.axisButtonThreshold, hy = b.axisButtonHysteresis;
 
             // ---- Analogue controls: raw device state in, shaped axes out (Core InputShaper) ----
             var raw = new RawControls
@@ -113,17 +118,11 @@ namespace NoHesi
 
             // ---- Buttons (latched until Read) ----
             // Axis-as-button edges are evaluated every frame (never short-circuited) so their held state stays current.
-            bool padShiftUp = AxisDown(b.joyShiftUpAxis, th, ref axShiftUp), padShiftDown = AxisDown(b.joyShiftDownAxis, th, ref axShiftDown);
-            bool padCamera = AxisDown(b.joyCameraToggleAxis, th, ref axCamera), padAssist = AxisDown(b.joyWheelieAssistAxis, th, ref axAssist);
-            bool padPause = AxisDown(b.joyPauseAxis, th, ref axPause), padRestart = AxisDown(b.joyRestartAxis, th, ref axRestart);
-            bool padUnits = AxisDown(b.joyUnitsToggleAxis, th, ref axUnits);
-            if (!axesPrimed)
-            {
-                // First frame with these bindings: an axis that already rests past the threshold (a trigger on some
-                // pads) is its resting state, not a press.
-                axesPrimed = true;
-                padShiftUp = padShiftDown = padCamera = padAssist = padPause = padRestart = padUnits = false;
-            }
+            bool padShiftUp = AxisDown(ref axShiftUp, b.joyShiftUpAxis, th, hy), padShiftDown = AxisDown(ref axShiftDown, b.joyShiftDownAxis, th, hy);
+            bool padCamera = AxisDown(ref axCamera, b.joyCameraToggleAxis, th, hy), padAssist = AxisDown(ref axAssist, b.joyWheelieAssistAxis, th, hy);
+            bool padPause = AxisDown(ref axPause, b.joyPauseAxis, th, hy), padRestart = AxisDown(ref axRestart, b.joyRestartAxis, th, hy);
+            bool padUnits = AxisDown(ref axUnits, b.joyUnitsToggleAxis, th, hy);
+            AxisDown(ref axLookBack, b.joyLookBackAxis, th, hy);
             if (padShiftUp || Pressed(b.shiftUp) || Pressed(b.joyShiftUp)) shiftUpLatch = true;
             if (padShiftDown || Pressed(b.shiftDown) || Pressed(b.joyShiftDown)) shiftDownLatch = true;
             if (padCamera || Pressed(b.cameraToggle) || Pressed(b.joyCameraToggle)) cameraLatch = true;
@@ -140,7 +139,7 @@ namespace NoHesi
                 RearBrake = shaper.RearBrake,
                 RiderWeight = invertRiderWeight ? -shaper.RiderWeight : shaper.RiderWeight,
                 Clutch = Held(b.clutch) ? 1f : 0f,
-                LookBack = Held(b.lookBack) || Held(b.joyLookBack) || AxisHeld(b.joyLookBackAxis, th),
+                LookBack = Held(b.lookBack) || Held(b.joyLookBack) || axLookBack.Held,
                 ShiftUp = shiftUpLatch, ShiftDown = shiftDownLatch, CameraToggle = cameraLatch,
                 WheelieAssistToggle = assistLatch, Pause = pauseLatch, Restart = restartLatch, UnitsToggle = unitsLatch
             }.Clamped();
@@ -187,17 +186,8 @@ namespace NoHesi
             return inverted ? -v : v;
         }
 
-        /// <summary>True while a signed axis is pushed past the threshold (axes bound as hold buttons).</summary>
-        static bool AxisHeld(string axis, float threshold) => !string.IsNullOrEmpty(axis) && SafeAxis(axis) > threshold;
-
-        /// <summary>True on the frame a signed axis crosses the threshold (axes bound as one-shot buttons).</summary>
-        static bool AxisDown(string axis, float threshold, ref bool wasHeld)
-        {
-            bool held = AxisHeld(axis, threshold);
-            bool down = held && !wasHeld;
-            wasHeld = held;
-            return down;
-        }
+        /// <summary>Samples an axis bound as a button; true on the frame it is pressed.</summary>
+        static bool AxisDown(ref AxisButton button, string axis, float threshold, float hysteresis) => button.Step(axis, SafeAxis(axis), threshold, hysteresis);
     }
 
     /// <summary>

@@ -530,11 +530,44 @@ namespace NoHesi.UI
             var d = CurrentSettings();
             var b = EditableBindings();
             string action = captureAction;
-            b.RebindPad(d, action, button, signedAxis);
+            RebindPadExclusive(b, d, action, button, signedAxis);
             EndCapture();
             RefreshBindingButtons();
             Commit(d);
             if (statusLabel != null) statusLabel.text = InputBindings.ActionLabel(action) + " → " + PadName(b, action);
+        }
+
+        /// <summary>
+        /// Binds a gamepad control the way keys are bound: a control drives one action, and the action that had it
+        /// takes this action's old one. Both changes are stored in the settings.
+        /// </summary>
+        public static void RebindPadExclusive(InputBindings b, GameSettingsData d, string action, KeyCode button, string signedAxis)
+        {
+            if (b == null) return;
+            string previous = b.PadToText(action);
+            b.RebindPad(d, action, button, signedAxis);
+            string bound = b.PadToText(action);
+            SwapClashingPad(b, d, InputBindings.PadButtonActions, action, bound, previous);
+            SwapClashingPad(b, d, InputBindings.PadAxisActions, action, bound, previous);
+        }
+
+        /// <summary>
+        /// Gives <paramref name="previous"/> to every listed action that is on the control just bound to
+        /// <paramref name="action"/>. An analogue action cannot take a button; it keeps its axis then, because an
+        /// unbound throttle or steering axis would be worse than a shared one.
+        /// </summary>
+        static void SwapClashingPad(InputBindings b, GameSettingsData d, string[] actions, string action, string bound, string previous)
+        {
+            for (int i = 0; i < actions.Length; i++)
+            {
+                string other = actions[i];
+                if (other == action || !PadBindingMath.Clash(action, bound, other, b.PadToText(other))) continue;
+                if (BindingText.TryParseButton(previous, out int index))
+                {
+                    if (!InputBindings.IsPadAxisAction(other)) b.RebindPad(d, other, KeyCode.JoystickButton0 + index, "");
+                }
+                else if (BindingText.TryParseAxis(previous, out string axis)) b.RebindPad(d, other, KeyCode.None, axis);
+            }
         }
 
         void CancelCapture()

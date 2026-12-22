@@ -96,6 +96,16 @@ namespace NoHesi.Core.UI
             return (int)(MathUtil.Floor(meters / stepM + 0.5f) * stepM);
         }
 
+        /// <summary>Unit suffix of the strip's distances, with the leading space (" m" / " ft").</summary>
+        public static string DistanceSuffix(SpeedUnit unit) => unit == SpeedUnit.Mph ? " ft" : " m";
+
+        /// <summary>
+        /// Distance as the strip shows it: metres rounded to <paramref name="stepM"/>, or in MPH mode feet rounded to
+        /// <paramref name="stepFt"/> (the units setting affects every distance on the HUD, design §13.1).
+        /// </summary>
+        public static int DistanceDisplay(float meters, SpeedUnit unit, float stepM = 10f, float stepFt = 50f)
+            => unit == SpeedUnit.Mph ? DistanceRounded(meters * HudFormat.FeetPerMeter, stepFt) : DistanceRounded(meters, stepM);
+
         /// <summary>Urgency 0..1 for a distance (1 at 0 m, 0 at farM and beyond) — drives the strip's highlight.</summary>
         public static float Urgency(float meters, float farM = 300f)
         {

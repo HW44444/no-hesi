@@ -81,7 +81,6 @@ namespace NoHesi.Scenes
         {
             var save = SaveSystem.EnsureExists();
             if (save != null && !save.IsLoaded) save.Load();
-            RearmPersistentListeners(save);
             return save;
         }
 
@@ -108,18 +107,6 @@ namespace NoHesi.Scenes
             var listener = AudioRig.EnsureListener();
             if (listener == null && fallback != null) listener = fallback.gameObject.AddComponent<AudioListener>();
             return listener;
-        }
-
-        /// <summary>
-        /// BootstrapBase.OnDestroy clears every RunEvents subscription when a scene unloads, which also drops the
-        /// persistent SaveSystem's RunEnded handler (it subscribes in OnEnable). Toggling the component re-runs
-        /// OnDisable/OnEnable so the run payout is credited and written in every gameplay scene that follows.
-        /// </summary>
-        public static void RearmPersistentListeners(SaveSystem save)
-        {
-            if (save == null || !save.enabled || !save.gameObject.activeInHierarchy) return;
-            save.enabled = false;
-            save.enabled = true;
         }
 
         /// <summary>Pose on the road at a distance along it; lane -1 = rightmost, -2 = centre lane.</summary>

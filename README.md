@@ -23,16 +23,16 @@ defaults are below; Settings > Controls rebinds one keyboard key and one gamepad
 
 | Action | Keyboard | Gamepad | Notes |
 |---|---|---|---|
-| Throttle | `W` / `Up` | Right trigger (`JoyThrottle`) | Keyboard ramps 0 to 1 in 0.25 s |
-| Front brake | `S` / `Down` | Left trigger (`JoyBrake`) | Strong; ABS modulated; can lift the rear |
-| Rear brake | `Space` / `Left Shift` | LB | The wheelie-control brake |
-| Steer / countersteer | `A` / `D` or `Left` / `Right` | Left stick X | Interpreted as countersteer pressure at speed |
-| Rider weight forward / back | `I` / `K` | Left stick Y (`RiderWeight`) | Back + throttle lifts the front |
+| Throttle | `W` | Right trigger (`JoyThrottle`) | Keyboard ramps 0 to 1 in 0.25 s |
+| Front brake | `Space` | Left trigger (`JoyBrake`) | Strong; ABS modulated; can lift the rear |
+| Rear brake | `S` / `Left Shift` | LB | The wheelie-control brake |
+| Steer / countersteer | `A` / `D` or `Left` / `Right` | Left stick X (`JoyAxis1`) | Interpreted as countersteer pressure at speed |
+| Rider weight forward / back | `Up` / `Down` | Left stick Y (`RiderWeight`) | Back + throttle lifts the front |
 | Shift up / down | `E` / `Q` | RB / X | Automatic gearbox is on by default |
 | Clutch | `Left Ctrl` | - | Optional |
 | Camera toggle | `C` | Y | Chase / helmet cam, works mid-run |
-| Wheelie assist toggle | `T` | D-pad up | Pays 60 % of the wheelie bonus |
-| Look back | `X` (hold) | Right stick click | Helmet cam mirror view |
+| Wheelie assist toggle | `V` | D-pad up | Pays 60 % of the wheelie bonus |
+| Look back | `Tab` (hold) | Right stick click | Helmet cam mirror view |
 | Units toggle | `U` | D-pad down | MPH / KM/H, saved |
 | Pause | `Esc` | Start | Pause menu (resume, settings, restart, quit) |
 | Restart | `R` | Back | Reloads the gameplay scene |
@@ -148,7 +148,9 @@ Unity -batchmode -quit -projectPath . -executeMethod NoHesi.EditorTools.BuildScr
 ```
 
 Output goes to `Builds/<Platform>/NoHesi(.exe|.x86_64|.app)`. The build always uses the five scenes in
-`AssetGenerator.Scenes` order (Boot first).
+`AssetGenerator.Scenes` order (Boot first). The scripting backend is Mono, so one machine can build all three targets
+once Unity's (Mono) build support module for each is installed; switching Player Settings to IL2CPP needs the IL2CPP
+module and a native toolchain, and usually the target's own operating system.
 
 Every material and the UI panel are created in code, so no scene or asset references their shaders and a player
 build would strip them. Three things keep them in, all set up by `AssetGenerator.PrepareBuild`, which
@@ -248,7 +250,7 @@ the event bus (`RunEvents`) and the layer/tag constants are described in `Docs/a
   is a generated clip (`ProceduralAudio`). Swap points: `MotorcycleBuilder` / `VehicleBuilder` / `CityGenerator` for
   meshes and prefabs, `PrimitiveFactory.Lit/Emissive` for materials, `ProceduralAudio.Override(name, clip)` for clips.
 * Input is the legacy Input Manager only (no Input System package). Rebinding covers one keyboard key and one
-  gamepad control per action; the fixed alternate keys (arrows, left shift) are not rebindable, and the legacy
+  gamepad control per action; the fixed alternate keys (Left / Right arrows, Left Shift) are not rebindable, and the legacy
   Input Manager has no vibration API, so `RumbleDriver` computes rumble that no pad receives. No touch controls,
   PC only.
 * The Editor assembly (`AssetGenerator`, `BuildScript`, `AlwaysIncludedShadersPreprocessor`) is compile-checked

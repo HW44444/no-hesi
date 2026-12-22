@@ -64,6 +64,7 @@ namespace NoHesi
         [Tooltip("Axis that acts as restart.")] public string joyRestartAxis = "";
         [Tooltip("Axis that acts as the units toggle (design: d-pad down).")] public string joyUnitsToggleAxis = InputAxes.UnitsToggle;
         [Tooltip("Axis deflection that counts as a press for the one-shot and hold axes above.")] [Range(0.2f, 0.95f)] public float axisButtonThreshold = 0.5f;
+        [Tooltip("How far below the press threshold such an axis must come back before it counts as released, so a trigger hovering at the threshold is one press.")] [Range(0f, 0.5f)] public float axisButtonHysteresis = 0.15f;
 
         [Header("Feel (design §3.2)")]
         [Tooltip("Seconds for keyboard steer to reach full deflection (design: 3.0 units/s, so a tap is a small countersteer impulse, not full lock).")] [Min(0.01f)] public float keyboardSteerRiseS = 1f / 3f;

@@ -61,6 +61,8 @@ namespace NoHesi.Core
         public float PoliceThreatAtEnd;
         public RunEndReason EndReason;
         public CrashCause CrashCause;
+        public float CrashSpeedMs;
+        public string CrashObjectTag = "";
         public string BikeId = "";
         public int RunSeed;
         public readonly ComboTracker Combo = new ComboTracker();
@@ -76,6 +78,8 @@ namespace NoHesi.Core
             PoliceThreatAtEnd = 0f;
             EndReason = RunEndReason.None;
             CrashCause = CrashCause.Collision;
+            CrashSpeedMs = 0f;
+            CrashObjectTag = "";
             BikeId = "";
             RunSeed = 0;
             Combo.Reset();

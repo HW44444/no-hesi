@@ -51,8 +51,8 @@ seats a new one.
 
 ### GameplayBootstrap order
 
-1. `BootstrapUtil.EnsureSave()` (finds/creates the persistent `SaveSystem`, loads, re-arms its RunEnded listener that
-   `BootstrapBase.OnDestroy`'s `RunEvents.ClearAll()` dropped in the previous scene), then the saved display settings.
+1. `BootstrapUtil.EnsureSave()` (finds/creates the persistent `SaveSystem`, loads; its RunEnded listener stays
+   subscribed across scenes, nothing clears `RunEvents` on a scene change), then the saved display settings.
 2. `LegacyInputSource` with the `InputBindings` from Resources (code default otherwise) and the saved sensitivity.
 3. Conditions: `SeededRoller(seed)` rolls time of day, weather and rain strength through `WeightedChoice` from the
    Inspector weights (day/sunset/night/sunrise, clear/overcast/rain) and derives per-system seeds. All three rolls are
@@ -396,7 +396,7 @@ design's own numbers is the PlayMode test below.
 * All three fixtures tear down through `SceneTestUtil.DestroyScene` with `DestroyImmediate`. `Object.Destroy` takes
   effect at the end of the frame, and the next SetUp runs in the same frame: its new `SaveSystem` would find the
   dying one registered and destroy itself, the next bootstrap would bind to the dying instance, and the dying
-  bootstrap's `OnDestroy` would clear the run events after the next scene had subscribed.
+  scene's listeners would still hear the next test's run events.
 
 ### MotionBlurVolumeBinder
 

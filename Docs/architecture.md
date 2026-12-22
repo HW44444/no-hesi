@@ -43,13 +43,13 @@ Tools/CoreTests/test.sh --filter Name~Wheelie
 * Materials: `PrimitiveFactory.Lit(color)` / `Emissive(color)`. Shader found by name (URP Lit, fallback Standard).
 * Layers/tags: use `Layers` and `Tags` constants (`Runtime/Shared/Layers.cs`). Bike=3, Rider=6, Road=7, Traffic=8, Police=9, Environment=10, Minimap=11. Slots 3, 6 and 7 are Unity's reserved "Builtin Layer" slots: the Tags & Layers inspector shows them read-only, so their names exist only in `ProjectSettings/TagManager.asset` and can only be changed by editing that YAML (`LayerMask.LayerToName` honours them). `Player` is a builtin Unity tag and is therefore not listed among the custom tags there.
 * Services: register concrete systems in `Awake` with `GameServices.Register<IFoo>(this)`; unregister in `OnDestroy`. Resolve lazily (`GameServices.Road`), and tolerate `null` (tests may run a subsystem alone).
-* Events: raise through `NoHesi.Core.RunEvents`. Subscribe in `OnEnable`, unsubscribe in `OnDisable`.
+* Events: raise through `NoHesi.Core.RunEvents`. Subscribe in `OnEnable`, unsubscribe in `OnDisable`: nothing clears the events on a scene change (lifetime and delivery rules in `Docs/areas/Shared.md`).
 * Units are SI everywhere; convert only in UI via `Units`.
 * Keep MonoBehaviours thin: decision/maths lives in a Core class that the MonoBehaviour feeds and applies. That Core class gets EditMode tests.
 
 ## 4. Shared types (already implemented in `Shared/`)
 
-Core: `MathUtil`, `Curve`, `Units`, `RiderInput`, `BikeSpec` (+`EngineTorque`, ratios), `MotorcycleTelemetry`, `RunSummary`, `CrashInfo`, `NearMissInfo`, `LaneSplitInfo`, `WheelieResult`, `RunEvents`, `SurfaceState`/`SurfaceType`, `GameSettingsData` (+`BindingOverride`, `RainQuality`), `BindingText`, `SaveData`/`LastRunData`/`BikeUpgradeState`/`PlayerStats`/`UpgradeCategory`/`GearSlot`, `ISimModel`.
+Core: `MathUtil`, `Curve`, `Units`, `RiderInput`, `BikeSpec` (+`EngineTorque`, ratios), `MotorcycleTelemetry`, `RunSummary`, `CrashInfo`, `NearMissInfo`, `LaneSplitInfo`, `WheelieResult`, `RunEvents`, `SurfaceState`/`SurfaceType`, `GameSettingsData` (+`BindingOverride`, `RainQuality`), `BindingText`, `InputShaper` (+`InputFeel`, `RawControls`, `AxisButton`, `InputAxes`), `SaveData`/`LastRunData`/`BikeUpgradeState`/`PlayerStats`/`UpgradeCategory`/`GearSlot`, `ISimModel`.
 
 Runtime: `GameServices`, `IRiderInputSource` (+`LegacyInputSource`, `ScriptedInputSource`, `InputBindings`), `IRoadNetwork`/`RoadSample`/`RoadEvent`, `IWeatherState`/`WeatherKind`/`TimeOfDayPreset`, `IPlayerMotorcycle`, `IRunClock`, `ISaveService`, `Layers`/`Tags`, `PrimitiveFactory`, `BootstrapBase`.
 
@@ -67,7 +67,7 @@ You may extend `BikeSpec`, `MotorcycleTelemetry`, `RunSummary` and the info stru
 * `void ApplyAssistInput(float rearBrake01, float throttleScale01)` – one-shot input shaping for the next step: the wheelie assist's rear brake and throttle cut (design §7.8).
 * `void ApplyLanding(float jitterS, float speedLossFraction)` – steer jitter and speed loss of a Hard/Slam wheelie landing (design §7.6), requested by the crash system.
 * `void SetBodyMass(float kg)` – rigidbody mass together with the explicit inertia tensor (crash system dropping/restoring the rider, re-spec).
-* `event Action<MotorcycleTelemetry> TelemetryUpdated` (raised every FixedUpdate after integration).
+* `event Action<MotorcycleTelemetry> TelemetryUpdated` (raised at the end of every controller FixedUpdate, before PhysX integrates the step).
 * `void SetCrashed(bool)` – disables control/driving forces when the crash system takes over.
 * `float CurrentGripMultiplier` – from `GameServices.Weather` (default 1).
 Core: `EngineModel` (rpm, torque, gears, limiter, shift logic), `LeanModel` (target lean, countersteer shaping, lean torque PD with speed-dependent gains, self-righting), `TireModel` (combined-slip friction curve → `WheelFrictionCurve` values and load sensitivity), `WeightTransferModel`.

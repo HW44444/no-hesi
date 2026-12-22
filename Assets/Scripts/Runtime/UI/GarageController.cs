@@ -22,7 +22,7 @@ namespace NoHesi.UI
     {
         [Header("Layout")]
         [Tooltip("Panel width (px at 1920×1080).")] public float panelWidth = 1500f;
-        [Tooltip("Panel height (px).")] public float panelHeight = 940f;
+        [Tooltip("Panel height (px); capped at 96 % of the screen. The part between the carousel and Back scrolls when it does not fit.")] public float panelHeight = 1030f;
         [Tooltip("Font size of body text.")] public float fontSize = 24f;
         [Tooltip("Title font size.")] public float titleFontSize = 52f;
         [Tooltip("Width of a stat bar (px).")] public float statBarWidth = 360f;
@@ -88,7 +88,8 @@ namespace NoHesi.UI
             panel.Add(statusLabel);
 
             body = UiStyle.Column();
-            body.style.flexGrow = 1;
+            body.style.flexGrow = 1; body.style.flexShrink = 1;
+            body.style.minHeight = 0;
             panel.Add(body);
 
             overlay.Add(panel);
@@ -253,7 +254,7 @@ namespace NoHesi.UI
 
             var columns = UiStyle.Row();
             columns.style.alignItems = Align.FlexStart;
-            columns.style.flexGrow = 1;
+            columns.style.flexShrink = 0;
 
             // ---- left: the bike and its nine stat bars
             var left = UiStyle.MakePanel(18f, UiStyle.PanelBg, 10f);
@@ -377,7 +378,11 @@ namespace NoHesi.UI
             else runPanel.Add(UiStyle.MakeLabel("No save service: options unavailable.", fontSize * 0.75f, UiStyle.TextDim));
             right.Add(runPanel);
             columns.Add(right);
-            body.Add(columns);
+            // The right column (upgrades, gear, next-run options) is taller than the panel on some aspect ratios:
+            // without the scroll view its last row would lie over the Back button.
+            var scroll = UiStyle.MakeScrollView();
+            scroll.contentContainer.Add(columns);
+            body.Add(scroll);
             AddFooter();
         }
 

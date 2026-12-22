@@ -1,3 +1,4 @@
+using NoHesi.Core;
 using NoHesi.Core.UI;
 using NUnit.Framework;
 
@@ -58,6 +59,17 @@ namespace NoHesi.Tests.UI
         public void DistanceRounded(float m, int expected) => Assert.AreEqual(expected, UpcomingEventFormat.DistanceRounded(m));
 
         [Test] public void DistanceRounded_CustomStep() { Assert.AreEqual(150, UpcomingEventFormat.DistanceRounded(160f, 50f)); Assert.AreEqual(7, UpcomingEventFormat.DistanceRounded(7.2f, 0f)); }
+
+        [TestCase(184f, SpeedUnit.Kmh, 180, " m")]
+        [TestCase(600f, SpeedUnit.Kmh, 600, " m")]
+        [TestCase(100f, SpeedUnit.Mph, 350, " ft")]     // 328 ft
+        [TestCase(600f, SpeedUnit.Mph, 1950, " ft")]    // 1969 ft
+        [TestCase(-3f, SpeedUnit.Mph, 0, " ft")]
+        public void DistanceDisplay_FollowsTheUnits(float m, SpeedUnit unit, int expected, string suffix)
+        {
+            Assert.AreEqual(expected, UpcomingEventFormat.DistanceDisplay(m, unit));
+            Assert.AreEqual(suffix, UpcomingEventFormat.DistanceSuffix(unit));
+        }
 
         [Test]
         public void Urgency_And_Relevance()

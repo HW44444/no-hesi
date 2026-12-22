@@ -50,13 +50,14 @@ namespace NoHesi.UI
 
         public void AddRect(float x, float y, float w, float h, Color32 color) => AddQuad(new Vector2(x, y), new Vector2(x + w, y), new Vector2(x + w, y + h), new Vector2(x, y + h), color);
 
+        /// <summary>Line segment as a quad, wound clockwise on screen (y down) like every other shape here.</summary>
         public void AddLine(Vector2 p0, Vector2 p1, float width, Color32 color)
         {
             Vector2 d = p1 - p0;
             float len = d.magnitude;
             if (len < 1e-4f) return;
             Vector2 n = new Vector2(-d.y, d.x) * (width * 0.5f / len);
-            AddQuad(p0 + n, p1 + n, p1 - n, p0 - n, color);
+            AddQuad(p0 - n, p1 - n, p1 + n, p0 + n, color);
         }
 
         /// <summary>Polyline as line quads with small bevel quads bridging the joints.</summary>
@@ -108,6 +109,20 @@ namespace NoHesi.UI
                 indices[iCount++] = (ushort)o0; indices[iCount++] = (ushort)o1; indices[iCount++] = (ushort)i1;
                 indices[iCount++] = (ushort)i1; indices[iCount++] = (ushort)i0; indices[iCount++] = (ushort)o0;
             }
+        }
+
+        /// <summary>
+        /// True when every triangle in the buffer is wound clockwise on screen (y down), the winding UI Toolkit
+        /// expects of generated geometry. For tests.
+        /// </summary>
+        public bool AllClockwise()
+        {
+            for (int i = 0; i + 2 < iCount; i += 3)
+            {
+                Vector3 a = verts[indices[i]].position, b = verts[indices[i + 1]].position, c = verts[indices[i + 2]].position;
+                if ((b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x) < -1e-3f) return false;
+            }
+            return true;
         }
 
         public void Flush(MeshGenerationContext mgc)

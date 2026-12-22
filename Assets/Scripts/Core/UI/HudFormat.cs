@@ -180,7 +180,10 @@ namespace NoHesi.Core.UI
         public static string EndReasonDescription(RunSummary s, SpeedUnit unit)
         {
             if (s == null) return "";
-            string top = FormatSpeedWithUnit(s.topSpeedMs, unit);
+            // Speed at the crash; a summary without one (older callers) quotes the top speed instead.
+            bool hasCrashSpeed = s.crashSpeedMs > 0f;
+            string at = hasCrashSpeed ? " at " + FormatSpeedWithUnit(s.crashSpeedMs, unit) : "";
+            string speedNote = hasCrashSpeed ? at : ", top speed " + FormatSpeedWithUnit(s.topSpeedMs, unit);
             switch (s.endReason)
             {
                 case RunEndReason.Caught:
@@ -190,15 +193,27 @@ namespace NoHesi.Core.UI
                 case RunEndReason.Crashed:
                     switch (s.crashCause)
                     {
-                        case CrashCause.LoopOut: return "Looped out of a wheelie at " + Degrees(s.maxWheelieAngleDeg) + " after " + FormatDistanceWithUnit(s.distanceM, unit);
-                        case CrashCause.LowSide: return "Lost the front at " + Degrees(s.maxLeanDeg) + " of lean, top speed " + top;
-                        case CrashCause.HighSide: return "High-sided under power, top speed " + top;
-                        case CrashCause.ExtremeLean: return "Leaned past the limit (" + Degrees(s.maxLeanDeg) + "), top speed " + top;
+                        case CrashCause.LoopOut: return "Looped out of a wheelie at " + Degrees(s.maxWheelieAngleDeg) + (hasCrashSpeed ? " and " + FormatSpeedWithUnit(s.crashSpeedMs, unit) : "") + " after " + FormatDistanceWithUnit(s.distanceM, unit);
+                        case CrashCause.LowSide: return "Lost the front at " + Degrees(s.maxLeanDeg) + " of lean" + (hasCrashSpeed ? " and " + FormatSpeedWithUnit(s.crashSpeedMs, unit) : speedNote);
+                        case CrashCause.HighSide: return "High-sided under power" + speedNote;
+                        case CrashCause.ExtremeLean: return "Leaned past the limit (" + Degrees(s.maxLeanDeg) + ")" + speedNote;
                         case CrashCause.Fall: return "Fell off the road after " + FormatDistanceWithUnit(s.distanceM, unit);
-                        default: return "Hit traffic after " + FormatDistanceWithUnit(s.distanceM, unit) + ", top speed " + top;
+                        default: return CollisionPhrase(s.crashObjectTag) + at + " after " + FormatDistanceWithUnit(s.distanceM, unit) + (hasCrashSpeed ? "" : speedNote);
                     }
                 default:
                     return "Run ended after " + FormatDistanceWithUnit(s.distanceM, unit);
+            }
+        }
+
+        /// <summary>What a collision hit, from CrashInfo.ObjectTag (the Runtime Tags / CrashSystem names). No tag = unknown object.</summary>
+        static string CollisionPhrase(string objectTag)
+        {
+            switch (objectTag)
+            {
+                case "Traffic": return "Hit traffic";
+                case "Police": return "Hit a police car";
+                case "Environment": return "Hit the roadside";
+                default: return "Crashed";
             }
         }
 

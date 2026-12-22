@@ -88,8 +88,29 @@ namespace NoHesi.Tests.UI
             s.endReason = RunEndReason.Caught; s.policeThreatAtEnd = 1f;
             Assert.AreEqual("Caught by the police after 12.4 km (threat 100%)", HudFormat.EndReasonDescription(s, SpeedUnit.Kmh));
             s.endReason = RunEndReason.Crashed; s.crashCause = CrashCause.Collision;
-            StringAssert.StartsWith("Hit traffic after 12.4 km", HudFormat.EndReasonDescription(s, SpeedUnit.Kmh));
+            s.crashObjectTag = "Traffic";
+            Assert.AreEqual("Hit traffic after 12.4 km, top speed 180 km/h", HudFormat.EndReasonDescription(s, SpeedUnit.Kmh).Replace("KM/H", "km/h"), "no crash speed recorded: the top speed is quoted");
             Assert.AreEqual("", HudFormat.EndReasonDescription(null, SpeedUnit.Kmh));
+        }
+
+        [Test]
+        public void EndReason_Descriptions_QuoteTheCrashSpeed_AndWhatWasHit()
+        {
+            // Design §2.5: "Rear-ended a box truck at 236 km/h", not the run's top speed.
+            var s = new RunSummary { endReason = RunEndReason.Crashed, crashCause = CrashCause.Collision, distanceM = 12400f, topSpeedMs = 80f, crashSpeedMs = 50f, maxLeanDeg = 47f, maxWheelieAngleDeg = 61f };
+            string Text() => HudFormat.EndReasonDescription(s, SpeedUnit.Kmh).ToLowerInvariant();
+            s.crashObjectTag = "Traffic";
+            Assert.AreEqual("hit traffic at 180 km/h after 12.4 km", Text());
+            s.crashObjectTag = "Police";
+            Assert.AreEqual("hit a police car at 180 km/h after 12.4 km", Text());
+            s.crashObjectTag = "Environment";
+            Assert.AreEqual("hit the roadside at 180 km/h after 12.4 km", Text(), "a barrier is not traffic");
+            s.crashObjectTag = null;
+            Assert.AreEqual("crashed at 180 km/h after 12.4 km", Text());
+            s.crashCause = CrashCause.LowSide;
+            Assert.AreEqual("lost the front at 47° of lean and 180 km/h", Text());
+            s.crashCause = CrashCause.LoopOut;
+            Assert.AreEqual("looped out of a wheelie at 61° and 180 km/h after 12.4 km", Text());
         }
 
         [Test]

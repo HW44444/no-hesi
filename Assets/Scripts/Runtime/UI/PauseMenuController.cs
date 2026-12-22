@@ -45,6 +45,14 @@ namespace NoHesi.UI
         void OnEnable()
         {
             Resolve();
+            // Paused by this component (no director) and disabled meanwhile: the game is still frozen, so the menu comes back.
+            if (director == null && selfPaused && !shown) ShowMenu();
+        }
+
+        void OnDestroy()
+        {
+            // Never leave the next scene frozen by a pause only this component could have ended.
+            if (selfPaused) { selfPaused = false; Time.timeScale = 1f; AudioListener.pause = false; }
         }
 
         void OnDisable()
@@ -86,11 +94,27 @@ namespace NoHesi.UI
                     prevPauseInput = p;
                 }
             }
+            if (shown && PauseBindingPressed()) { Resume(); return; }
             if (pendingConfirm != null)
             {
                 confirmTimer -= Time.unscaledDeltaTime;
                 if (confirmTimer <= 0f) ClearConfirm();
             }
+        }
+
+        /// <summary>
+        /// The key / button bound to Pause closes the menu it opened. UiNavigation's fixed cancel keys (Escape, B,
+        /// Start) cover the defaults only; after a rebind the player expects the new key to work both ways. Ignored
+        /// while a dialog (Settings) is on top or the menu is still in its input lock-out.
+        /// </summary>
+        bool PauseBindingPressed()
+        {
+            var ui = UiRoot.Current;
+            var nav = ui != null ? ui.Navigation : null;
+            if (nav == null || group == null || nav.Active != group || nav.Suspended || !nav.IsArmed(group)) return false;
+            if (!(GameServices.Input is LegacyInputSource source) || source.bindings == null) return false;
+            var b = source.bindings;
+            return (b.pause != KeyCode.None && Input.GetKeyDown(b.pause)) || (b.joyPause != KeyCode.None && Input.GetKeyDown(b.joyPause));
         }
 
         // ------------------------------------------------------------------ pause state

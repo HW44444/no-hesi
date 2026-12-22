@@ -1,6 +1,7 @@
 using System.Collections;
 using NoHesi.Core;
 using NoHesi.Core.UI;
+using NoHesi.Police;
 using NoHesi.UI;
 using NUnit.Framework;
 using UnityEngine;
@@ -496,6 +497,175 @@ namespace NoHesi.Tests.PlayMode.UI
                 Assert.LessOrEqual(column.yMax, screen.yMin + screen.height * 0.30f + 1f);
                 Assert.GreaterOrEqual(column.yMin, screen.yMin - 1f, "and it does not run off the top");
             }
+        }
+
+        [UnityTest]
+        public IEnumerator Hud_Upcoming_CountsInFeetInMphMode()
+        {
+            var road = new StubRoad();
+            road.features.Add(new StubRoad.Feature { Start = 100f, End = 300f, Kind = UpcomingEventFormat.KindTunnel, Magnitude = 200f });
+            GameServices.Register<IRoadNetwork>(road);
+            var hud = SpawnHud(40f);
+            hud.SetUnits(SpeedUnit.Kmh);
+            yield return null;
+            hud.ForceTextRefresh();
+            Assert.AreEqual("100 m", hud.UpcomingDistance(0));
+            hud.SetUnits(SpeedUnit.Mph);
+            hud.ForceTextRefresh();
+            Assert.AreEqual("350 ft", hud.UpcomingDistance(0));
+        }
+
+        [UnityTest]
+        public IEnumerator Hud_ADestroyedBikeIsForgotten_AndItsReplacementIsPickedUp()
+        {
+            var hud = SpawnHud(100f / 3.6f);
+            hud.SetUnits(SpeedUnit.Kmh);
+            yield return null;
+            hud.ForceTextRefresh();
+            Assert.AreEqual("100", hud.SpeedText);
+            Object.Destroy(playerGo);
+            yield return null; yield return null;       // no exception from a dead reference
+            hud.ForceTextRefresh();
+            Assert.AreEqual("0", hud.SpeedText);
+            playerGo = new GameObject("Player 2");
+            var second = playerGo.AddComponent<HudTestPlayer>();
+            second.telemetry.SpeedMs = 50f / 3.6f;
+            GameServices.Register<IPlayerMotorcycle>(second);
+            hud.ForceTextRefresh();
+            Assert.AreEqual("50", hud.SpeedText);
+        }
+
+        RunDirector SpawnDirector()
+        {
+            screenGo = new GameObject("RunDirector");
+            screenGo.SetActive(false);
+            var director = screenGo.AddComponent<RunDirector>();
+            director.autoStart = false; director.chillFromSettings = false;
+            director.handlePause = false; director.handleRestart = false;
+            director.caughtDelayS = 0.8f;
+            screenGo.SetActive(true);
+            return director;
+        }
+
+        [UnityTest]
+        public IEnumerator Hud_CaughtOverlay_ShowsFromTheVerdictToTheEndOfTheRun()
+        {
+            var director = SpawnDirector();
+            var hud = SpawnHud(30f);
+            yield return null;
+            director.StartRun();
+            yield return null; yield return null;
+            Assert.AreEqual(0f, hud.CaughtOverlayAlpha);
+            director.BeginCaught();
+            float t = 0f;
+            while (t < 0.5f) { yield return null; t += Time.unscaledDeltaTime; }
+            Assert.IsTrue(director.IsCaughtPending, "precondition: still inside the delay");
+            Assert.AreEqual(1f, hud.CaughtOverlayAlpha, 1e-3f, "the overlay is up while the verdict is pending");
+            t = 0f;
+            while (t < 1.5f) { yield return null; t += Time.unscaledDeltaTime; }
+            Assert.IsTrue(director.IsEnded);
+            Assert.AreEqual(0f, hud.CaughtOverlayAlpha, 1e-3f, "gone once the summary takes over");
+        }
+
+        [UnityTest]
+        public IEnumerator Hud_RewardPopup_ShowsWhatChillModePays_AndNothingAfterTheRun()
+        {
+            var director = SpawnDirector();
+            director.chillMode = true; director.chillMoneyScale = 0.5f;
+            var hud = SpawnHud(30f);
+            yield return null;
+            director.StartRun();
+            hud.ForceTextRefresh();
+            RunEvents.RaiseNearMiss(new NearMissInfo { Reward = 80 });
+            yield return null;
+            Assert.AreEqual(1, hud.RewardCount);
+            StringAssert.EndsWith("+$40", hud.RewardText, "half money in chill mode, like the run total");
+            director.EndRun(RunEndReason.Crashed);
+            RunEvents.RaiseLaneSplit(new LaneSplitInfo { Reward = 50 });
+            Assert.AreEqual(1, hud.RewardCount, "a trick after the end of the run is not paid and not shown");
+        }
+
+        [Test]
+        public void MeshBuffer_WindsEveryShapeClockwiseOnScreen()
+        {
+            var mesh = new UiMeshBuffer(512, 1024);
+            for (int i = 0; i < 8; i++)
+            {
+                float a = i * Mathf.PI / 4f;
+                mesh.AddLine(new Vector2(50f, 50f), new Vector2(50f + 30f * Mathf.Cos(a), 50f + 30f * Mathf.Sin(a)), 4f, Color.white);
+                Assert.IsTrue(mesh.AllClockwise(), "line in direction " + i * 45 + " degrees");
+            }
+            mesh.AddRect(0f, 0f, 10f, 5f, Color.white); Assert.IsTrue(mesh.AllClockwise(), "rect");
+            mesh.AddDisc(new Vector2(20f, 20f), 5f, Color.white); Assert.IsTrue(mesh.AllClockwise(), "disc");
+            mesh.AddArc(50f, 50f, 40f, 8f, -135f, 135f, Color.white, 30); Assert.IsTrue(mesh.AllClockwise(), "arc");
+            mesh.AddTriangle(new Vector2(0f, 0f), new Vector2(0f, 10f), new Vector2(10f, 0f), Color.white);
+            Assert.IsFalse(mesh.AllClockwise(), "the check does see a triangle wound the other way");
+        }
+
+        // ------------------------------------------------------------------ pause menu, rebinding
+
+        [UnityTest]
+        public IEnumerator PauseMenu_ComesBackWhenReEnabledWhilePaused_AndNeverLeavesTimeFrozen()
+        {
+            screenGo = new GameObject("Pause");
+            var pause = screenGo.AddComponent<PauseMenuController>();
+            pause.handleInputWithoutDirector = false;
+            yield return null;
+            pause.SetPaused(true);
+            Assert.IsTrue(pause.IsShown);
+            screenGo.SetActive(false);
+            Assert.IsFalse(pause.IsShown);
+            screenGo.SetActive(true);
+            Assert.IsTrue(pause.IsShown, "the game is still paused, so the menu is back");
+            Object.Destroy(screenGo);
+            yield return null; yield return null;
+            Assert.AreEqual(1f, Time.timeScale, "a destroyed pause menu does not leave the game frozen");
+        }
+
+        [UnityTest]
+        public IEnumerator EndOfARebindingCapture_WaitsForReleaseBeforeNavigating()
+        {
+            yield return null;
+            var nav = ui.Navigation;
+            var button = UiStyle.MakeButton("A", () => { });
+            ui.MenuLayer.Add(button);
+            var group = nav.Push("capture", null, 0, 0f);
+            nav.Add(group, button);
+            yield return null; yield return null;
+            Assert.IsTrue(nav.IsArmed(group));
+            nav.Suspended = true;
+            nav.Suspended = false;
+            Assert.IsFalse(nav.IsArmed(group), "a stick still deflected from the capture is not a new press");
+            yield return null; yield return null;
+            Assert.IsTrue(nav.IsArmed(group), "armed again once everything is released");
+            nav.Pop(group);
+            button.RemoveFromHierarchy();
+        }
+
+        [Test]
+        public void RebindingAPadControl_SwapsItWithTheActionThatHadIt()
+        {
+            var b = InputBindings.CreateDefault();
+            var d = new GameSettingsData();
+            // RB (shift up by default) goes to the camera: shift up gets the camera's old button.
+            KeyCode oldCamera = b.GetPadButton("CameraToggle"), rb = b.GetPadButton("ShiftUp");
+            SettingsController.RebindPadExclusive(b, d, "CameraToggle", rb, "");
+            Assert.AreEqual(rb, b.GetPadButton("CameraToggle"));
+            Assert.AreEqual(oldCamera, b.GetPadButton("ShiftUp"));
+            // Both sides are in the save.
+            var reloaded = InputBindings.CreateDefault();
+            reloaded.ApplyOverrides(d);
+            Assert.AreEqual(rb, reloaded.GetPadButton("CameraToggle"));
+            Assert.AreEqual(oldCamera, reloaded.GetPadButton("ShiftUp"));
+            // D-pad up (wheelie assist) to pause: the assist gets Start; d-pad down (units) is another control and stays.
+            KeyCode start = b.GetPadButton("Pause");
+            SettingsController.RebindPadExclusive(b, d, "Pause", KeyCode.None, InputAxes.WheelieAssist);
+            Assert.AreEqual(start, b.GetPadButton("WheelieAssist"));
+            Assert.AreEqual(InputAxes.UnitsToggle, b.GetPadAxis("UnitsToggle"));
+            // The throttle trigger given to a button action: the throttle cannot take a button and keeps its axis.
+            SettingsController.RebindPadExclusive(b, d, "ShiftDown", KeyCode.None, "JoyAxis10");
+            Assert.AreEqual(InputAxes.Throttle, b.GetPadAxis("Throttle"));
+            Object.DestroyImmediate(b); Object.DestroyImmediate(reloaded);
         }
 
         // ------------------------------------------------------------------ run summary

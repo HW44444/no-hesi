@@ -165,6 +165,7 @@ namespace NoHesi.Tests.PlayMode.Police
             Assert.IsNotNull(ended, "a crash ends the run");
             Assert.AreEqual(RunEndReason.Crashed, ended.endReason);
             Assert.AreEqual(CrashCause.LoopOut, ended.crashCause);
+            Assert.AreEqual(20f, ended.crashSpeedMs, 1e-3f, "the summary quotes the speed of the crash event");
             Assert.AreEqual(crashDelay, endedAt - crashAt, 0.1f, "after the crash resolution delay");
             Assert.AreEqual(1, endedCount);
             Assert.AreEqual(RunEndReason.Crashed, director.EndReason);

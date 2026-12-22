@@ -130,7 +130,7 @@ All bindings are configurable in the Settings menu. Input is read through the **
 
 ### 3.2 Input shaping
 
-- **Dead zones:** stick 0.12 radial, triggers 0.05.
+- **Dead zones:** stick 0.12 per axis (steering and rider weight share the left stick; a radial zone would let one leak into the other), triggers 0.05.
 - **Steer response curve:** `steerShaped = sign(s) · |s|^1.6` for sticks; keyboard steer ramps at 3.0 units/s and returns at 6.0 units/s so a tap produces a small countersteer impulse rather than full lock.
 - **Throttle on keyboard:** ramps up in 0.25 s and releases in 0.1 s, so that a short tap gives a measured blip, which matters for wheelie control.
 - **Rumble (gamepad):** low-frequency motor tied to engine RPM load, high-frequency motor to tyre slip and surface noise; a short pulse on gear change and on near miss. Rumble is optional and has an intensity slider.

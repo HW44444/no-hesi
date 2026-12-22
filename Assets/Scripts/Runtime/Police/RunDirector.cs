@@ -358,7 +358,7 @@ namespace NoHesi.Police
                 if (Mathf.Abs(speed) < 1e-4f && player.Transform != null) speed = Vector3.Dot(player.Velocity, player.Transform.forward);
                 lean = t.LeanDeg;
                 crashedFlag = player.IsCrashed || t.IsCrashed;
-                if (crashedFlag && !runRules.HasCrashed) { stats.CrashCause = CrashCause.Collision; runRules.NotifyCrashed(); }
+                if (crashedFlag && !runRules.HasCrashed) { stats.CrashCause = CrashCause.Collision; stats.CrashSpeedMs = speed; runRules.NotifyCrashed(); }
             }
             else speed = 0f;
             float forward = Mathf.Max(0f, speed);
@@ -466,7 +466,7 @@ namespace NoHesi.Police
         void OnCrashed(CrashInfo c)
         {
             if (!IsRunning) return;
-            if (!runRules.HasCrashed) stats.CrashCause = c.Cause;
+            if (!runRules.HasCrashed) { stats.CrashCause = c.Cause; stats.CrashSpeedMs = c.SpeedMs; stats.CrashObjectTag = c.ObjectTag; }
             runRules.NotifyCrashed();
         }
 

@@ -12,8 +12,8 @@ namespace NoHesi.UI
     /// Shop (design §13.2): three tabs driven by <see cref="ShopService"/>. Motorcycles: cards with rating
     /// bars, a numeric comparison against the selected bike (power, torque, mass, 0–100, top speed, braking,
     /// lean response; green = better, red = worse), price and Buy / Select; buying a bike needs a second press
-    /// on the same button within <see cref="confirmTimeoutS"/> (purchase confirmation). Upgrades: six tracks for the inspected bike with level pips, the next
-    /// tier's physical effect text, price and Buy. Rider gear: a card grid per slot with Buy / Equip. The
+    /// on the same button within <see cref="confirmTimeoutS"/> (purchase confirmation). Upgrades: six tracks for
+    /// the inspected bike with level pips, the next tier's physical effect text, price and Buy. Rider gear: a card grid per slot with Buy / Equip. The
     /// wallet header, status line and Back button are always visible. Rebuilds the open tab whenever the
     /// service reports a change, keeping the highlight where it was. Everything is keyboard / gamepad navigable
     /// through <see cref="UiNavigation"/>: the tab buttons and Back belong to the focus group, and the shoulder
@@ -49,6 +49,7 @@ namespace NoHesi.UI
 
         ShopService service;
         VisualElement overlay, content;
+        ScrollView scroll;
         Label walletLabel, statusLabel, tabTitle;
         Button[] tabButtons;
         Button backButton;
@@ -141,7 +142,7 @@ namespace NoHesi.UI
             overlay.Add(header);
 
             var tabs = UiStyle.Row();
-            tabButtons = new Button[3];
+            tabButtons = new Button[TabCount];
             tabButtons[0] = UiStyle.MakeButton("Motorcycles", () => SetTab(Tab.Motorcycles), fontSize + 2f, 220f);
             tabButtons[1] = UiStyle.MakeButton("Upgrades", () => SetTab(Tab.Upgrades), fontSize + 2f, 220f);
             tabButtons[2] = UiStyle.MakeButton("Rider gear", () => SetTab(Tab.Gear), fontSize + 2f, 220f);
@@ -161,7 +162,7 @@ namespace NoHesi.UI
             tabTitle.style.marginTop = 10;
             overlay.Add(tabTitle);
 
-            var scroll = UiStyle.MakeScrollView();
+            scroll = UiStyle.MakeScrollView();
             scroll.style.marginTop = 8;
             content = scroll.contentContainer;
             overlay.Add(scroll);
@@ -177,7 +178,7 @@ namespace NoHesi.UI
             visible = false;
             PopGroup();
             if (overlay != null) overlay.RemoveFromHierarchy();
-            overlay = null; content = null;
+            overlay = null; content = null; scroll = null;
         }
 
         void Back()
@@ -238,6 +239,7 @@ namespace NoHesi.UI
             var nav = Navigation();
             int keep = group != null ? group.Index : -1;
             content.Clear();
+            if (contentChanged && scroll != null) scroll.scrollOffset = Vector2.zero;   // another tab starts at its top; a rebuild after a purchase stays put
             confirm.Clear();
             buyButtons.Clear();
             if (nav != null)

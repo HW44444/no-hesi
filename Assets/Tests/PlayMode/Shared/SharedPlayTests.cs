@@ -539,7 +539,9 @@ namespace NoHesi.Tests.PlayMode.SharedArea
             Assert.IsFalse(Physics.CheckSphere(root.transform.position, 0.05f), "nothing solid where the visuals are");
 
             yield return null;
-            foreach (var v in visuals) Assert.IsNull(v.GetComponent<Collider>(), v.name + ": the collider is gone after the frame");
+            // TryGetComponent, not Assert.IsNull(GetComponent): in the Editor a missing component comes back as a
+            // placeholder object that only Unity's == calls null, and NUnit compares references.
+            foreach (var v in visuals) Assert.IsFalse(v.TryGetComponent<Collider>(out _), v.name + ": the collider is gone after the frame");
         }
 
         [Test]
@@ -615,7 +617,7 @@ namespace NoHesi.Tests.PlayMode.SharedArea
 
             var root = Track(new GameObject("Root"));
             var visual = PrimitiveFactory.MeshObject("Visual", root.transform, mesh, null, false, Layers.Minimap);
-            Assert.IsNull(visual.GetComponent<Collider>());
+            Assert.IsFalse(visual.TryGetComponent<Collider>(out _));
             Assert.AreEqual(Layers.Minimap, visual.layer);
             Assert.AreSame(mesh, visual.GetComponent<MeshFilter>().sharedMesh);
             var solid = PrimitiveFactory.MeshObject("Solid", root.transform, mesh, null, true, Layers.Road);

@@ -38,7 +38,7 @@ namespace NoHesi.UI
         [Tooltip("Toast the new unit when it is toggled in-run.")] public bool toastUnitsToggle = true;
 
         [Header("Tachometer")]
-        [Tooltip("Diameter of the tachometer arc (px).")] public float tachSizePx = 300f;
+        [Tooltip("Diameter of the tachometer arc (px). 280 on a 36 px margin keeps the dial just below the central 40 % of the screen (which ends 324 px above the bottom edge).")] public float tachSizePx = 280f;
         [Tooltip("Ring thickness (px).")] public float tachThicknessPx = 10f;
         [Tooltip("Angle of 0 rpm, degrees clockwise from 12 o'clock.")] public float tachStartDeg = -135f;
         [Tooltip("Sweep of the dial (degrees).")] public float tachSweepDeg = 270f;
@@ -59,6 +59,7 @@ namespace NoHesi.UI
         [Header("Upcoming events")]
         [Tooltip("Lookahead for the upcoming strip (m).")] public float upcomingLookaheadM = 600f;
         [Tooltip("Distance readout rounding (m).")] public float upcomingDistanceStepM = 10f;
+        [Tooltip("Distance readout rounding in MPH mode, where the strip counts in feet (ft).")] public float upcomingDistanceStepFt = 50f;
         [Tooltip("Distance at which the next event is drawn at full brightness (m).")] public float upcomingUrgentM = 300f;
         [Tooltip("A strip row asks the road for the lane-drop side again when its event has moved by more than this (m), i.e. when the row shows another taper.")] public float upcomingDropResampleM = 5f;
         [Tooltip("Events nearer than this (m) are no longer listed or marked on the minimap: the road reports the curve / tunnel / taper the bike is already in at 0 m for its whole length.")] public float upcomingMinAheadM = 5f;
@@ -69,6 +70,14 @@ namespace NoHesi.UI
         [Tooltip("Pulse rate of the border and SPEED UP text (Hz).")] public float policePulseHz = 1.5f;
         [Tooltip("Strobe rate at high threat (Hz).")] public float policeStrobeHz = 4f;
         [Tooltip("Border width (px).")] public float policeBorderPx = 12f;
+
+        [Header("Caught overlay (design §10.4)")]
+        [Tooltip("Show the full-screen CAUGHT overlay between the police verdict and the run summary (RunDirector.caughtDelayS). The run is decided by then, so it may cover the road.")] public bool showCaughtOverlay = true;
+        [Tooltip("Text of the overlay.")] public string caughtText = "CAUGHT";
+        [Tooltip("Font size of the overlay text.")] public float caughtFontSize = 170f;
+        [Tooltip("Opacity of the dark tint behind the text.")] [Range(0f, 1f)] public float caughtTintAlpha = 0.55f;
+        [Tooltip("Fade-in of the overlay (s, unscaled).")] public float caughtFadeInS = 0.25f;
+        [Tooltip("Fade-out of the overlay once the run has ended and the summary takes over (s, unscaled).")] public float caughtFadeOutS = 0.4f;
 
         [Header("Wheelie gauge")]
         [Tooltip("Gauge height (px). Design: 80.")] public float gaugeHeightPx = 80f;
@@ -119,10 +128,10 @@ namespace NoHesi.UI
         float serviceTimer;
 
         // ---- elements ----
-        VisualElement root, topLeft, topLeftColumn, topRight, bottomCenter, bottomLeft, policeWidget, policeBorder, visor, toastColumn;
+        VisualElement root, topLeft, topLeftColumn, topRight, bottomCenter, bottomLeft, policeWidget, policeBorder, visor, toastColumn, caughtOverlay;
         Label walletLabel, runMoneyLabel, comboLabel;
         Label speedLabel, unitLabel, gearLabel, rpmLabel, minLabel, minCaption, runDistLabel, runDistUnit, odoLabel, odoUnit;
-        Label policeTag, speedUpLabel;
+        Label policeTag, speedUpLabel, caughtLabel;
         VisualElement threatBar;
         Label[] upGlyph, upText, upDist, upUnit;
         VisualElement[] upRows;
@@ -151,7 +160,7 @@ namespace NoHesi.UI
         BikeSpec lastSpec;
         float dialMaxRpm = 16000f;
         float textTimer, minimapTimer;
-        float gaugeAlpha;
+        float gaugeAlpha, caughtAlpha;
         int lastSpeed = -1, lastGear = -1, lastRpmHundreds = -1, lastMin = -1, lastRunTenths = -1, lastOdoTenths = -1, lastComboTenths = -1;
         long lastWallet = long.MinValue, lastRunMoneyShown = long.MinValue;
         SpeedUnit lastUnits = (SpeedUnit)(-1);
@@ -186,6 +195,20 @@ namespace NoHesi.UI
         /// <summary>Reward popups (near miss / lane split / wheelie) alive right now.</summary>
         public int RewardCount => rewards != null ? rewards.Count : 0;
         public bool IsBuilt => built;
+        /// <summary>Opacity of the CAUGHT overlay (0 = hidden).</summary>
+        public float CaughtOverlayAlpha => caughtAlpha;
+        /// <summary>Text of the newest reward popup label on screen, with repeats and amount ("" = none).</summary>
+        public string RewardText
+        {
+            get
+            {
+                if (rewardView == null) return "";
+                for (int i = rewardView.Labels.Length - 1; i >= 0; i--) if (rewardView.Text[i] != null) return rewardView.Labels[i].text;
+                return "";
+            }
+        }
+        /// <summary>Distance text of an upcoming-strip row with its unit ("" while the row is hidden).</summary>
+        public string UpcomingDistance(int row) => upRows != null && row >= 0 && row < upRows.Length && upRowShown[row] ? upDist[row].text + upUnit[row].text : "";
         /// <summary>Glyph of an upcoming-strip row ("" while the row is hidden).</summary>
         public string UpcomingGlyph(int row) => upRows != null && row >= 0 && row < upRows.Length && upRowShown[row] ? upGlyph[row].text : "";
         /// <summary>Label of an upcoming-strip row ("" while the row is hidden).</summary>
@@ -195,11 +218,19 @@ namespace NoHesi.UI
 
         void Awake()
         {
-            toasts = new ToastQueue(Mathf.Max(1, toastCapacity)) { HoldS = toastHoldS, FadeS = toastFadeS };
-            rewards = new ToastQueue(Mathf.Max(1, toastCapacity)) { HoldS = toastHoldS, FadeS = toastFadeS };
+            toasts = new ToastQueue(Mathf.Max(1, toastCapacity));
+            rewards = new ToastQueue(Mathf.Max(1, toastCapacity));
+            ApplyTimings();
+            intCache.Prewarm();
+        }
+
+        /// <summary>Hands the timing fields to the models. Every frame, so edits in the Inspector (or right after AddComponent) take effect.</summary>
+        void ApplyTimings()
+        {
+            toasts.HoldS = rewards.HoldS = toastHoldS;
+            toasts.FadeS = rewards.FadeS = toastFadeS;
             moneyAnim.FractionPerSecond = moneyCountFraction;
             moneyAnim.MinUnitsPerSecond = moneyMinRate;
-            intCache.Prewarm();
         }
 
         void OnEnable()
@@ -382,7 +413,7 @@ namespace NoHesi.UI
             policeTag = UiStyle.MakeLabel("POLICE", 34f, UiStyle.Danger, FontStyle.Bold);
             threatBar = UiStyle.MakeBar(220f, 14f, UiStyle.Danger, UiStyle.BarTrack);
             threatBar.style.marginTop = 6;
-            speedUpLabel = UiStyle.MakeLabel("SPEED UP", 30f, UiStyle.Amber, FontStyle.Bold);
+            speedUpLabel = UiStyle.MakeLabel("▲ SPEED UP ▲", 30f, UiStyle.Amber, FontStyle.Bold);
             speedUpLabel.style.marginTop = 6;
             policeWidget.Add(policeTag); policeWidget.Add(threatBar); policeWidget.Add(speedUpLabel);
             UiStyle.SetVisible(policeWidget, false);
@@ -394,6 +425,18 @@ namespace NoHesi.UI
             gauge.style.width = gaugeWidthPx; gauge.style.height = gaugeHeightPx;
             gauge.style.opacity = 0f;
             root.Add(gauge);
+
+            // --- CAUGHT overlay (above the rest of the HUD, below the menus) ---
+            caughtOverlay = new VisualElement { pickingMode = PickingMode.Ignore };
+            UiStyle.Absolute(caughtOverlay, 0, 0, 0, 0);
+            caughtOverlay.style.backgroundColor = new Color(0f, 0.01f, 0.06f, caughtTintAlpha);
+            caughtOverlay.style.alignItems = Align.Center; caughtOverlay.style.justifyContent = Justify.Center;
+            caughtLabel = UiStyle.MakeLabel(caughtText, caughtFontSize, UiStyle.Danger, FontStyle.Bold, TextAnchor.MiddleCenter);
+            caughtLabel.style.letterSpacing = caughtFontSize * 0.08f;
+            caughtOverlay.Add(caughtLabel);
+            caughtAlpha = 0f;
+            UiStyle.SetVisible(caughtOverlay, false);
+            root.Add(caughtOverlay);
 
             // --- toasts (top layer): a column whose bottom edge is fixed above the screen centre and that grows upward ---
             if (toastColumn != null) toastColumn.RemoveFromHierarchy();
@@ -466,8 +509,24 @@ namespace NoHesi.UI
 
         // ------------------------------------------------------------------ services
 
+        static bool Destroyed(object service) => service is Object o && o == null;
+
+        /// <summary>
+        /// Lets go of services whose Unity object is gone. Held through an interface they do not compare equal to
+        /// null, so a bike that was destroyed and rebuilt would throw here every frame and never be replaced.
+        /// </summary>
+        void ForgetDestroyedServices()
+        {
+            if (Destroyed(player)) { player = null; lastSpec = null; }
+            if (Destroyed(run)) run = null;
+            if (Destroyed(road)) road = null;
+            if (Destroyed(weather)) weather = null;
+            if (Destroyed(save)) save = null;
+        }
+
         void ResolveServices()
         {
+            ForgetDestroyedServices();
             if (player == null) player = GameServices.Player;
             if (run == null) run = GameServices.Run;
             if (director == null) director = GameServices.Get<RunDirector>();
@@ -586,6 +645,8 @@ namespace NoHesi.UI
             if (!built) { Build(); if (!built) return; }
             float dt = Time.unscaledDeltaTime;
             float now = Time.unscaledTime;
+            ForgetDestroyedServices();
+            ApplyTimings();
             serviceTimer += dt;
             if (serviceTimer >= serviceRetryS) { serviceTimer = 0f; ResolveServices(); }
 
@@ -597,6 +658,7 @@ namespace NoHesi.UI
             UpdateTachometer(in tel, now);
             UpdateWheelieGauge(in tel, dt);
             UpdatePolice(speed, now);
+            UpdateCaughtOverlay(dt, now);
             UpdateMinimap(speed, dt);
             UpdateVisor(speed);
             UpdateToasts(now);
@@ -663,6 +725,20 @@ namespace NoHesi.UI
                 lastDigitsAmber = s.DigitsAmber;
                 speedLabel.style.color = s.DigitsAmber ? UiStyle.Amber : UiStyle.Text;
             }
+        }
+
+        /// <summary>Design §10.4: the CAUGHT overlay from the verdict until the run ends and the summary takes over; the text strobes red / blue.</summary>
+        void UpdateCaughtOverlay(float dt, float now)
+        {
+            if (caughtOverlay == null) return;
+            bool active = showCaughtOverlay && director != null && director.IsCaughtPending;
+            if (!active && caughtAlpha <= 0f) return;
+            bool wasHidden = caughtAlpha <= 0f;
+            caughtAlpha = WheelieGaugeMath.StepVisibility(caughtAlpha, active, dt, caughtFadeInS, caughtFadeOutS);
+            caughtOverlay.style.opacity = caughtAlpha;
+            float phase = now * policeStrobeHz * 0.5f;
+            caughtLabel.style.color = phase - Mathf.Floor(phase) < 0.5f ? UiStyle.Danger : UiStyle.PoliceBlue;
+            if (wasHidden != caughtAlpha <= 0f) UiStyle.SetVisible(caughtOverlay, caughtAlpha > 0f);
         }
 
         void UpdateMinimap(float speed, float dt)
@@ -820,6 +896,7 @@ namespace NoHesi.UI
                 string dl = units == SpeedUnit.Mph ? " mi" : " km";
                 runDistUnit.text = dl; odoUnit.text = dl;
                 lastSpeed = -1; lastMin = -1; lastRunTenths = -1; lastOdoTenths = -1;
+                for (int i = 0; i < UpcomingRows; i++) { lastUpDist[i] = -1; upUnit[i].text = UpcomingEventFormat.DistanceSuffix(units); }
             }
 
             MotorcycleTelemetry tel = player != null ? player.Telemetry : default;
@@ -905,7 +982,7 @@ namespace NoHesi.UI
                             if (!ReferenceEquals(lastUpLabel[shown], label)) { lastUpLabel[shown] = label; upText[shown].text = label; }
                             int tint = laneDrop ? 1 : 0;
                             if (tint != lastUpTint[shown]) { lastUpTint[shown] = tint; upGlyph[shown].style.color = laneDrop ? UiStyle.Amber : UiStyle.Cyan; }
-                            int d = UpcomingEventFormat.DistanceRounded(ev.DistanceAheadM, upcomingDistanceStepM);
+                            int d = UpcomingEventFormat.DistanceDisplay(ev.DistanceAheadM, units, upcomingDistanceStepM, upcomingDistanceStepFt);
                             if (d != lastUpDist[shown]) { lastUpDist[shown] = d; upDist[shown].text = intCache.Get(d); }
                             upRows[shown].style.opacity = 0.55f + 0.45f * UpcomingEventFormat.Urgency(ev.DistanceAheadM, upcomingUrgentM);
                             if (!upRowShown[shown]) { upRowShown[shown] = true; UiStyle.SetVisible(upRows[shown], true); }
@@ -951,24 +1028,28 @@ namespace NoHesi.UI
         void OnNotification(string text)
         {
             if (string.IsNullOrEmpty(text)) return;
-            ToastKind kind = ToastKind.Info;
-            if (text == "CAUGHT" || text == "SPEED UP" || text.Contains("POLICE")) kind = ToastKind.Police;
-            else if (text.Contains("KM") || text.Contains("MI ") || text.Contains("MILESTONE")) kind = ToastKind.Milestone;
-            toasts.Push(text, Time.unscaledTime, kind);
+            // The verdict has its own full-screen overlay; the same word as a toast on top of it would only repeat it.
+            if (showCaughtOverlay && director != null && director.IsCaughtPending && text == director.caughtMessage) return;
+            toasts.Push(text, Time.unscaledTime, ToastKinds.ForNotification(text));
         }
 
         // Rewards go beside the money readout (design §13.1), not into the centre column: in dense traffic they
         // come several a second, exactly when the middle of the screen has to stay readable.
-        void OnNearMiss(NearMissInfo n) { if (showRewardPopups) rewards.Push("NEAR MISS", Time.unscaledTime, ToastKind.NearMiss, n.Reward); }
-        void OnLaneSplit(LaneSplitInfo l) { if (showRewardPopups) rewards.Push("LANE SPLIT", Time.unscaledTime, ToastKind.LaneSplit, l.Reward); }
+        void OnNearMiss(NearMissInfo n) { if (RewardsCount) rewards.Push("NEAR MISS", Time.unscaledTime, ToastKind.NearMiss, Paid(n.Reward)); }
+        void OnLaneSplit(LaneSplitInfo l) { if (RewardsCount) rewards.Push("LANE SPLIT", Time.unscaledTime, ToastKind.LaneSplit, Paid(l.Reward)); }
 
         void OnWheelieEnded(WheelieResult w)
         {
-            if (!showRewardPopups) return;
-            if (w.LoopedOut) toasts.Push("LOOP OUT", Time.unscaledTime, ToastKind.Warning);
-            else if (w.Crashed) return;     // ended by a crash: nothing was landed, nothing is paid
-            else rewards.Push("WHEELIE", Time.unscaledTime, ToastKind.Wheelie, w.Reward);
+            // Ended by a crash or a loop-out: nothing was landed, nothing is paid, and the crash system announces it.
+            if (!RewardsCount || w.Crashed || w.LoopedOut) return;
+            rewards.Push("WHEELIE", Time.unscaledTime, ToastKind.Wheelie, Paid(w.Reward));
         }
+
+        /// <summary>Popups on, and the run (when a director keeps one) still pays: tricks after its end are not credited.</summary>
+        bool RewardsCount => showRewardPopups && (director == null || !director.IsEnded);
+
+        /// <summary>What the player really gets: in chill mode the director scales the run money, and the popup has to add up with it.</summary>
+        long Paid(long reward) => director != null && director.chillMode ? (long)System.Math.Round(reward * (double)director.chillMoneyScale) : reward;
 
         /// <summary>Pushes a notification toast (top centre) from code (tests, other systems without RunEvents).</summary>
         public void Toast(string text, ToastKind kind = ToastKind.Info, long amount = 0) => toasts.Push(text, Time.unscaledTime, kind, amount);

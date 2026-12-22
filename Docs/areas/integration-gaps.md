@@ -271,6 +271,13 @@ Checked against the code in the final pass (full `compile.sh` green with no warn
 - Compile check (Wheelie / Scenes / Tools): `compile.sh` builds several areas in one call (`compile.sh Physics Wheelie`), and compiles `NoHesi.Scenes` and `NoHesi.Editor` as their own projects against the URP shim and a `UnityEditor.dll` reference. The Editor assembly and the URP branches are no longer outside the check.
 - Meta files (Traffic / Tools): every asset has a `.meta`; `python3 Tools/gen-meta.py` creates none.
 
+## Resolved in the second review round (Shared)
+
+- `RunSummary` carries `crashSpeedMs` / `crashObjectTag` (filled by `RunDirector`, shown in the summary's cause line) and `bestCombo`; `PlayerStats` carries `bestMoney` and `bestNearMissCombo`.
+- The default bindings are the design §3.1 table; gamepad steering no longer uses the `Horizontal` axis that is also A/D.
+- `RunEvents` subscriptions survive scene changes; the re-arm workaround in `BootstrapUtil` is gone. `Docs/areas/Shared.md` documents who may call `IRiderInputSource.Read`.
+- `PrimitiveFactory` disables an unwanted collider at once instead of leaving it to the deferred `Destroy`.
+
 ## Still open
 
 Reported gaps that the code still has (the per-area "Limitations" lists above stay valid unless named in a resolved section):
@@ -279,7 +286,6 @@ Reported gaps that the code still has (the per-area "Limitations" lists above st
 - Police / Traffic / Environment: `DifficultyApplier` pushes nothing into other areas. The ramp reaches traffic, road and weather only through `IRunClock.Difficulty01`, and civilian traffic does not yield to pursuit cars.
 - Physics / UI: Expert steering (`lean.expertInvertSteer`) and the rumble intensity have no `GameSettingsData` field or settings row, and no input backend sends `RumbleDriver`'s motor values to a pad.
 - UI / Progression: Minimal HUD is an Inspector / runtime toggle, not a saved setting. The Ultra preset shares the High quality level.
-- UI / Police: `RunSummary` has no speed-at-end or crash-object field, so the failure text quotes top speed, not impact speed.
 - UI: minimap lane drops are orange markers at the taper start, not drawn tapers.
 - Progression / Scenes: no `CatalogAsset`, bike assets or `InputBindings` asset is committed; **No Hesi > Generate Catalog Assets** creates them and the runtime uses the identical in-code data until then.
 - Tools: `compile.sh Crash` on its own fails because the area references `MotorcycleController` and `WheelieSystem`; build it with `compile.sh Physics Wheelie Crash` or the full build.

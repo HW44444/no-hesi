@@ -206,7 +206,7 @@ and a capture suspends navigation; the units action flips the saved unit.
 * Minimap traffic dots come from `TrafficManager.Active` (the pooled civilian list) and police dots from
   `PoliceSystem`'s pool; vehicles from other sources are not shown. Lane-drop tapers are marked at the taper start
   as orange dots rather than drawn as tapers.
-* `RunSummary` carries no speed-at-crash, so the description quotes top speed / max angle / distance instead of
-  "rear-ended a box truck at 236 km/h".
+* The cause line quotes the crash speed and what was hit by layer (traffic, police car, roadside) from
+  `RunSummary.crashSpeedMs` / `crashObjectTag`; the vehicle type ("a box truck") is not recorded.
 * Scene names default to `MainMenu` / `Gameplay` / `Shop`; a scene missing from the build settings is reported in
   the console and the menu stays where it is (the shop then opens as an overlay).
