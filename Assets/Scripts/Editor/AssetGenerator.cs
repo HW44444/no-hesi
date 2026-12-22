@@ -347,7 +347,7 @@ namespace NoHesi.EditorTools
             var particles = Shader.Find(UrpParticlesUnlit);
             if (particles != null)
             {
-                // RainEffects.ParticleMaterial: blend state through properties, no keyword enabled.
+                // RainEffects.MakeParticleMaterial (rain and spray): blend state through properties, no keyword enabled.
                 list.Add(new VariantTemplate { Name = "ParticlesPlain", UsedBy = "RainEffects: rain and wheel spray", Material = new Material(particles) });
                 // BikeDamageVisual.SparkMaterial: the emission keyword on an otherwise plain particle material.
                 var sparks = new Material(particles);

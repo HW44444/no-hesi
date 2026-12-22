@@ -65,7 +65,7 @@ namespace NoHesi.Tests.Progression
         [TestCase("1e")]
         [TestCase("01x")]
         [TestCase("{} extra")]
-        [TestCase("\"ctrl\u0001\"")]
+        [TestCase("\"ctrl\u0001\"", TestName = "Parse_RejectsMalformedText_RawControlCharacter")]
         [TestCase("NaN")]
         public void Parse_RejectsMalformedText_WithTypedException(string text)
         {
