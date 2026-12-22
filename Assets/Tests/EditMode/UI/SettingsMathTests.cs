@@ -8,7 +8,12 @@ namespace NoHesi.Tests.UI
     {
         [TestCase(GraphicsTier.Low, 6, 0)]
         [TestCase(GraphicsTier.Medium, 6, 2)]
-        [TestCase(GraphicsTier.High, 6, 5)]
+        [TestCase(GraphicsTier.High, 6, 4)]
+        [TestCase(GraphicsTier.Low, 4, 0)]
+        [TestCase(GraphicsTier.Medium, 4, 1)]
+        [TestCase(GraphicsTier.High, 4, 2)]
+        [TestCase(GraphicsTier.Ultra, 4, 3)]
+        [TestCase(GraphicsTier.High, 3, 2)]
         [TestCase(GraphicsTier.Medium, 3, 1)]
         [TestCase(GraphicsTier.High, 1, 0)]
         [TestCase(GraphicsTier.High, 0, 0)]
@@ -23,10 +28,56 @@ namespace NoHesi.Tests.UI
             for (int count = 3; count <= 8; count++)
                 foreach (GraphicsTier t in System.Enum.GetValues(typeof(GraphicsTier)))
                 {
-                    // Ultra shares the top quality level with High, so the level alone reads back as High.
-                    var expected = t == GraphicsTier.Ultra ? GraphicsTier.High : t;
+                    // With three levels Ultra shares the last one with High, which is what it reads back as.
+                    var expected = t == GraphicsTier.Ultra && count < 4 ? GraphicsTier.High : t;
                     Assert.AreEqual(expected, SettingsMath.TierForQualityLevel(SettingsMath.QualityLevelFor(t, count), count), $"count {count} tier {t}");
                 }
+        }
+
+        /// <summary>The value of a field in each level of ProjectSettings/QualitySettings.asset, in order.</summary>
+        static System.Collections.Generic.List<string> QualityValues(string field)
+        {
+            var values = new System.Collections.Generic.List<string>();
+            foreach (var line in System.IO.File.ReadAllLines(System.IO.Path.Combine(ProjectRoot(), "ProjectSettings", "QualitySettings.asset")))
+                if (line.StartsWith("    " + field + ":")) values.Add(line.Substring(field.Length + 5).Trim());
+            return values;
+        }
+
+        static string ProjectRoot()
+        {
+            foreach (var start in new[] { System.IO.Directory.GetCurrentDirectory(), TestContext.CurrentContext.TestDirectory })
+                for (var dir = new System.IO.DirectoryInfo(start); dir != null; dir = dir.Parent)
+                    if (System.IO.File.Exists(System.IO.Path.Combine(dir.FullName, "ProjectSettings", "QualitySettings.asset"))) return dir.FullName;
+            Assert.Fail("project root not found");
+            return null;
+        }
+
+        [Test]
+        public void EveryPreset_HasAQualityLevelAndPipelineAssetOfItsOwn_AndEachStepUpDrawsMore()
+        {
+            var names = QualityValues("name");
+            CollectionAssert.AreEqual(System.Enum.GetNames(typeof(GraphicsTier)), names);
+            foreach (GraphicsTier t in System.Enum.GetValues(typeof(GraphicsTier))) Assert.AreEqual(t.ToString(), names[SettingsMath.QualityLevelFor(t, names.Count)]);
+            var pipelines = QualityValues("customRenderPipeline");
+            Assert.AreEqual(names.Count, pipelines.Count);
+            CollectionAssert.AllItemsAreUnique(pipelines);
+            float lod = 0f, shadows = 0f;
+            for (int i = 0; i < names.Count; i++)
+            {
+                string settings = System.IO.Path.Combine(ProjectRoot(), "Assets", "Settings");
+                string meta = System.IO.File.ReadAllText(System.IO.Path.Combine(settings, "URP-" + names[i] + ".asset.meta"));
+                string guid = System.Text.RegularExpressions.Regex.Match(meta, "guid: ([0-9a-f]{32})").Groups[1].Value;
+                StringAssert.Contains(guid, pipelines[i], names[i] + " uses its own pipeline asset");
+                string asset = System.IO.File.ReadAllText(System.IO.Path.Combine(settings, "URP-" + names[i] + ".asset"));
+                StringAssert.Contains("m_Name: URP-" + names[i] + "\n", asset.Replace("\r", ""));
+                float Number(string text) => float.Parse(text, System.Globalization.CultureInfo.InvariantCulture);
+                float distance = Number(System.Text.RegularExpressions.Regex.Match(asset, "m_ShadowDistance: ([0-9.]+)").Groups[1].Value);
+                Assert.Greater(distance, shadows, names[i] + ": shadow distance");
+                Assert.AreEqual(distance, Number(QualityValues("shadowDistance")[i]), 1e-3f, names[i] + ": the level and its pipeline asset agree");
+                Assert.Greater(Number(QualityValues("lodBias")[i]), lod, names[i] + ": LOD bias");
+                shadows = distance; lod = Number(QualityValues("lodBias")[i]);
+            }
+            Assert.AreEqual(200f, shadows, 1e-3f, "design §15: up to 200 m on Ultra");
         }
 
         [Test]

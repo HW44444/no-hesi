@@ -160,6 +160,15 @@ namespace NoHesi.Core.Audio
             if (tickBudget > 1f) tickBudget = 1f;
         }
 
+        /// <summary>
+        /// Level (0..1) of the rain bed for an apparent rain intensity. IWeatherState.RainIntensity counts drops per second on a
+        /// linear scale where only a downpour at 300 km/h is 1 (at a standstill it is 0.33). Many drops are incoherent noise,
+        /// whose amplitude goes with the square root of their number, hence the exponent of 0.5: the same downpour is 0.58 at a
+        /// standstill and 0.73 at 100 km/h instead of all but vanishing under the engine.
+        /// </summary>
+        public static float RainBedLevel(float rainIntensity01, float exponent)
+            => MathUtil.Pow(MathUtil.Clamp01(rainIntensity01), MathUtil.Clamp(exponent, 0.1f, 4f));
+
         public void Reset()
         {
             pendingCount = 0; dueThunderCount = 0; dueTickCount = 0; tickBudget = 0f;

@@ -41,11 +41,11 @@ namespace NoHesi.Core
             public float EcuTier3TractionControlSlip = 0.15f;
             /// <summary>Tier 3 launch control: hold rpm as a fraction of the redline on a bike whose launch is limited by engine torque
             /// (neutral lift ratio in first at or below <see cref="EcuTier3LaunchLiftRatioLow"/>): the clutch then bites near the torque peak.</summary>
-            public float EcuTier3LaunchRpmFraction = 0.55f;
+            public float EcuTier3LaunchRpmFraction = 0.75f;
             /// <summary>Hold rpm fraction on a bike whose launch is limited by the front wheel lifting (lift ratio at or above
-            /// <see cref="EcuTier3LaunchLiftRatioHigh"/>). Extra torque buys nothing there, and a higher rpm only adds the time the
-            /// engine needs to spin up to it when the throttle is opened from idle.</summary>
-            public float EcuTier3LaunchRpmFractionLiftLimited = 0.38f;
+            /// <see cref="EcuTier3LaunchLiftRatioHigh"/>). Extra torque buys nothing there: a higher rpm
+            /// only lifts the front or spins the rear harder as the clutch comes out.</summary>
+            public float EcuTier3LaunchRpmFractionLiftLimited = 0.45f;
             /// <summary>Lift ratios (thrust over the thrust that lifts the front, first gear, neutral rider) between which the hold rpm is blended.</summary>
             public float EcuTier3LaunchLiftRatioLow = 1.15f, EcuTier3LaunchLiftRatioHigh = 1.30f;
             /// <summary>Tier 3 "rev limiter softer": multiplier on the soft limiter band. Capped in Apply so the band never reaches below

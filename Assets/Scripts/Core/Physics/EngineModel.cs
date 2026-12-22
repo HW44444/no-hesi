@@ -32,7 +32,7 @@ namespace NoHesi.Core
     {
         public struct Settings
         {
-            /// <summary>Automatic upshift when wheel-derived rpm reaches this fraction of redline.</summary>
+            /// <summary>Automatic upshift when wheel-derived rpm reaches this fraction of redline, or the start of the soft limiter band if that is lower.</summary>
             public float UpshiftRpmFraction;
             /// <summary>Automatic downshift when wheel-derived rpm falls below this fraction of redline.</summary>
             public float DownshiftRpmFraction;
@@ -105,6 +105,7 @@ namespace NoHesi.Core
         float lastShiftDirection;
         float tractionCut;
         bool launchActive;
+        bool launchRevsUp;
         float upshiftDwell;
         bool shiftCutActive;
 
@@ -194,6 +195,7 @@ namespace NoHesi.Core
             lastShiftDirection = 0f;
             tractionCut = 0f;
             launchActive = false;
+            launchRevsUp = false;
             upshiftDwell = 0f;
             shiftCutActive = false;
             RearSlip = 0f;
@@ -255,13 +257,18 @@ namespace NoHesi.Core
             else if (inShiftDown) TryShift(-1, inWheelRadS);
             inShiftUp = inShiftDown = false;
 
+            // The soft limiter's band is needed by the shift logic too: a bike whose band reaches below the upshift point (a
+            // wide band, a low redline) shifts up where the cut begins instead of hanging on the limiter.
+            float band = MathUtil.Max(1f, cfg.LimiterSoftBandRpm * MathUtil.Max(0.1f, spec.limiterSoftBandScale));
+            float upshiftRpm = MathUtil.Min(redline * cfg.UpshiftRpmFraction, redline - band);
+
             if (Automatic)
             {
                 if (gear == 0) SelectGear(1);
                 else if (!IsShifting && timeSinceShift >= cfg.MinShiftIntervalS && inRearGrounded && inClutch < 0.5f)
                 {
                     float wheelRpmNow = spec.WheelRadSToRpm(inWheelRadS, gear);
-                    bool wantUp = gear < spec.GearCount && wheelRpmNow >= redline * cfg.UpshiftRpmFraction && inThrottle > 0.05f;
+                    bool wantUp = gear < spec.GearCount && wheelRpmNow >= upshiftRpm && inThrottle > 0.05f;
                     upshiftDwell = wantUp ? upshiftDwell + dt : 0f;
                     if (wantUp)
                     {
@@ -288,18 +295,20 @@ namespace NoHesi.Core
             float tcTau = MathUtil.Max(0f, spec.tractionControlSmoothingS);
             tractionCut = tcTau <= dt ? tcTarget : tractionCut + (tcTarget - tractionCut) * (dt / tcTau);
             mappedThrottle *= 1f - tractionCut;
-            // Launch control: with the throttle pinned in first gear and the clutch still slipping off the line, the
-            // clutch bites higher (see below) so the engine launches from the launch rpm instead of just above idle,
-            // and the revs are capped there through the same soft cut as the limiter. It arms only below the launch
-            // speed and then holds until the clutch has hooked up (locked) or the throttle is eased, so the
-            // hand-over to the locked drive has no torque step.
+            // Launch control: with the throttle pinned in first gear and the clutch still slipping off the line, the revs are
+            // capped at the launch rpm through the same soft cut as the limiter. Once they have got there (a rider who waits
+            // with the lever in), the clutch bites higher (see below), so the bike leaves from the launch rpm instead of
+            // dropping to just above idle. A rider who simply opens the throttle from idle keeps the ordinary bite: making the
+            // revs climb first would only cost time. It arms only below the launch speed and then holds until the clutch has
+            // hooked up (locked) or the throttle is eased, so the hand-over to the locked drive has no torque step.
             float groundSpeed = MathUtil.Abs(inWheelRadS) * MathUtil.Max(0.05f, spec.wheelRadiusM);
             bool launchCanHold = spec.launchControlRpm > idle && gear == 1 && !clutchLocked && inRearGrounded && inThrottle >= LaunchThrottleThreshold;
             launchActive = launchCanHold && (launchActive || groundSpeed < spec.launchControlMaxSpeedMs);
+            if (!launchActive) launchRevsUp = false;
             float limitRpm = launchActive ? MathUtil.Min(redline, spec.launchControlRpm) : redline;
 
             // ---- Rev limiter (soft band below redline, full cut above) ----
-            float band = MathUtil.Max(1f, cfg.LimiterSoftBandRpm * MathUtil.Max(0.1f, spec.limiterSoftBandScale));
+            if (launchActive && rpm >= limitRpm - band) launchRevsUp = true;
             limiterCut = MathUtil.Clamp01((rpm - (limitRpm - band)) / band);
             throttleApplied = mappedThrottle * (1f - limiterCut);
 
@@ -316,7 +325,7 @@ namespace NoHesi.Core
             float capacityFull = cfg.ClutchCapacityFactor * MathUtil.Max(1f, spec.peakTorqueNm);
             float biteRpm = idle * cfg.ClutchBiteIdleMultiple;
             float fullRpm = MathUtil.Max(biteRpm + 1f, idle * cfg.ClutchFullIdleMultiple);
-            if (launchActive && limitRpm - band > fullRpm)
+            if (launchRevsUp && limitRpm - band > fullRpm)
             {
                 // Shift the clutch's bite window up so it reaches full capacity where the launch cut begins.
                 float window = fullRpm - biteRpm;

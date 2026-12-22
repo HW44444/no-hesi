@@ -4,35 +4,30 @@ namespace NoHesi.Core.UI
     public static class SettingsMath
     {
         /// <summary>
-        /// Maps a graphics tier onto Unity's quality level index for a project with levelCount levels (Low = 0,
-        /// Medium = middle, High and Ultra = last). The project ships three QualitySettings levels, so Ultra
-        /// shares High's level and adds the scales of <see cref="UltraLodBiasScale"/> / <see cref="UltraShadowDistanceScale"/>
-        /// plus the largest rain budget on top (design §15).
+        /// Maps a graphics tier onto Unity's quality level index for a project with levelCount levels. This project ships
+        /// one per preset (Low, Medium, High, Ultra). In general Low is the first, Ultra the last, High the one below it (or
+        /// the last too when there are fewer than four) and Medium lies half way up to High.
         /// </summary>
         public static int QualityLevelFor(GraphicsTier tier, int levelCount)
         {
             if (levelCount <= 1) return 0;
+            int high = levelCount >= 4 ? levelCount - 2 : levelCount - 1;
             switch (tier)
             {
                 case GraphicsTier.Low: return 0;
-                case GraphicsTier.High: return levelCount - 1;
+                case GraphicsTier.High: return high;
                 case GraphicsTier.Ultra: return levelCount - 1;
-                default: return (levelCount - 1) / 2;
+                default: return high / 2;
             }
         }
 
-        /// <summary>LOD bias multiplier the Ultra preset applies on top of the top quality level.</summary>
-        public const float UltraLodBiasScale = 1.5f;
-        /// <summary>Shadow distance multiplier the Ultra preset applies on top of the top quality level (150 m → 200 m, design §15).</summary>
-        public const float UltraShadowDistanceScale = 4f / 3f;
-
-        /// <summary>Inverse of <see cref="QualityLevelFor"/>: which tier a quality index belongs to (the top level reads as High; Ultra is never inferred).</summary>
+        /// <summary>Inverse of <see cref="QualityLevelFor"/>: which tier a quality index belongs to (where High and Ultra share the last level it reads as High).</summary>
         public static GraphicsTier TierForQualityLevel(int level, int levelCount)
         {
             if (levelCount <= 1) return GraphicsTier.Medium;
             if (level <= 0) return GraphicsTier.Low;
-            if (level >= levelCount - 1) return GraphicsTier.High;
-            return GraphicsTier.Medium;
+            if (levelCount >= 4 && level >= levelCount - 1) return GraphicsTier.Ultra;
+            return level >= QualityLevelFor(GraphicsTier.High, levelCount) ? GraphicsTier.High : GraphicsTier.Medium;
         }
 
         /// <summary>Snaps a slider value to a step and clamps to the range.</summary>

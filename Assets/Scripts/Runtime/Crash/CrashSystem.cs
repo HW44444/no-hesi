@@ -131,16 +131,6 @@ namespace NoHesi
             var save = GameServices.Save;
             return save != null ? Economy.GetProtection(save.Data) : 0f;
         }
-        /// <summary>Mid-point of the bike's centre of mass and the rider's pelvis (the bike alone before a ragdoll exists).</summary>
-        public Vector3 CrashCameraFocus
-        {
-            get
-            {
-                Vector3 bike = controller != null && controller.Body != null ? controller.Body.worldCenterOfMass : (controller != null ? controller.transform.position : transform.position);
-                if (ragdoll == null || ragdoll.Pelvis == null) return bike;
-                return (bike + ragdoll.Pelvis.worldCenterOfMass) * 0.5f;
-            }
-        }
 
         // ------------------------------------------------------------------ lifecycle
 

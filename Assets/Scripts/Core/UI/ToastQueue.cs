@@ -32,6 +32,11 @@ namespace NoHesi.Core.UI
         public float Alpha;        // 0..1 after Step
         public float Age;          // seconds since push
         public int Repeats;        // identical pushes merged into this one
+        public float FirstTime;    // when it was first pushed; a merge restarts StartTime but not the fly-in
+        public float FlyAge;       // seconds since then
+        /// <summary>Where on the panel (px) the event was; only with HasOrigin.</summary>
+        public bool HasOrigin;
+        public float OriginX, OriginY;
     }
 
     /// <summary>
@@ -72,7 +77,12 @@ namespace NoHesi.Core.UI
             return slots[(head + i) % slots.Length];
         }
 
-        public void Push(string text, float now, ToastKind kind = ToastKind.Info, long amount = 0)
+        public void Push(string text, float now, ToastKind kind = ToastKind.Info, long amount = 0) => Push(text, now, kind, amount, false, 0f, 0f);
+
+        /// <summary>Push with the panel position (px) of the event, from which the popup flies in. A merged one stays where it is.</summary>
+        public void Push(string text, float now, ToastKind kind, long amount, float originX, float originY) => Push(text, now, kind, amount, true, originX, originY);
+
+        void Push(string text, float now, ToastKind kind, long amount, bool hasOrigin, float originX, float originY)
         {
             if (string.IsNullOrEmpty(text)) return;
             // Merge with the newest entry when it is the same text and recent.
@@ -98,7 +108,7 @@ namespace NoHesi.Core.UI
                 count--;
             }
             int idx = (head + count) % slots.Length;
-            slots[idx] = new Toast { Active = true, Text = text, Kind = kind, Amount = amount, StartTime = now, Alpha = 0f, Age = 0f, Repeats = 1 };
+            slots[idx] = new Toast { Active = true, Text = text, Kind = kind, Amount = amount, StartTime = now, FirstTime = now, Alpha = 0f, Age = 0f, Repeats = 1, HasOrigin = hasOrigin, OriginX = originX, OriginY = originY };
             count++;
         }
 
@@ -110,6 +120,7 @@ namespace NoHesi.Core.UI
             {
                 ref var t = ref slots[(head + i) % slots.Length];
                 t.Age = MathUtil.Max(0f, now - t.StartTime);
+                t.FlyAge = MathUtil.Max(0f, now - t.FirstTime);
                 t.Alpha = AlphaAt(t.Age);
             }
             while (count > 0 && slots[head].Age >= life)

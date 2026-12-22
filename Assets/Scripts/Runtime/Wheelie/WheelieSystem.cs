@@ -13,7 +13,8 @@ namespace NoHesi
     ///   3. detects loop-outs (LoopOutDetector: design §7.5 timed rule, hard angle, or the moment balance saying the rear
     ///      brake can no longer win) and raises RunEvents.Crashed(LoopOut) once;
     ///   4. feeds the WheelieTracker with the ground speed and distance of the centre of mass (taken from the Rigidbody,
-    ///      never along the pitched-up bike) and raises RunEvents.WheelieStarted / WheelieEnded with the WheelieScorer's money;
+    ///      never along the pitched-up bike) and raises RunEvents.WheelieStarted / WheelieEnded with the economy's money
+    ///      (WheelieScorer), once the crash system has judged the landing;
     ///   5. shapes the rider's input for the optional assist (design §7.8: rear brake added and throttle cut through
     ///      MotorcycleController.ApplyAssistInput, consumed by the controller's next step; no hidden torque);
     ///   6. shakes the bars when the wheelie lands on a front wheel that has stopped turning (design §7.4).
@@ -40,6 +41,8 @@ namespace NoHesi
 
         [Header("Tracking")]
         public TrackerTuning tracking = new TrackerTuning();
+
+        [Tooltip("Hold the wheelie's end (its money and its toast) until the crash system has finished judging the landing (0.1 s of fork compression after the touchdown, design §7.6), so a landing the fork upgrades to a Slam pays half. Off, or without a crash system, the pitch rate at the touchdown decides alone.")] public bool waitForLandingJudge = true;
 
         [Header("Scoring")]
         public ScorerTuning scoring = new ScorerTuning();
@@ -172,7 +175,7 @@ namespace NoHesi
             balanceModel = new BalancePointModel(spec, balance.ToSettings());
             loopOutDetector = new LoopOutDetector(balanceModel, balance.ToLoopOutSettings());
             tracker = new WheelieTracker(tracking.ToSettings());
-            scorer = new WheelieScorer(scoring.ToSettings());
+            scorer = new WheelieScorer(scoring.assistPayoutScale);
             assistModel = new WheelieAssistModel(assist.ToSettings());
         }
 
@@ -181,7 +184,7 @@ namespace NoHesi
             balanceModel.Config = balance.ToSettings();
             loopOutDetector.Config = balance.ToLoopOutSettings();
             tracker.Config = tracking.ToSettings();
-            scorer.Config = scoring.ToSettings();
+            scorer.AssistPayoutScale = scoring.assistPayoutScale;
             assistModel.Config = assist.ToSettings();
         }
 
@@ -340,6 +343,8 @@ namespace NoHesi
             }
 
             // ---- tracking ----
+            // The crash system steps after this one, so what it holds here is its state after the previous step.
+            var judge = waitForLandingJudge ? LandingJudge() : null;
             var ti = new WheelieTracker.Input
             {
                 FrontGrounded = t.FrontGrounded,
@@ -351,6 +356,8 @@ namespace NoHesi
                 BalanceAngleDeg = balanceDeg,
                 LoopOut = loopOutNow,
                 Crashed = crashed && !loopOutNow,
+                LandingJudgePending = judge != null && judge.Watching,
+                JudgedLanding = judge != null ? judge.LastQuality : LandingQuality.None,
             };
             var ev = tracker.Step(in ti, dt);
             switch (ev)
@@ -422,6 +429,13 @@ namespace NoHesi
             // WheelieActive is the counted wheelie (money: the near-miss wheelie bonus, crash records). A front wheel that is
             // merely unloaded is Telemetry.FrontGrounded == false, which is what the HUD gauge fades in on.
             controller.SetWheelieInfo(balanceDeg, marginDeg, tracker.IsActive);
+        }
+
+        /// <summary>The landing model of the crash system that watches this bike; null when there is none running.</summary>
+        LandingModel LandingJudge()
+        {
+            var crashSystem = GameServices.Get<CrashSystem>();
+            return crashSystem != null && crashSystem.isActiveAndEnabled && ReferenceEquals(crashSystem.Controller, controller) ? crashSystem.Detector.Landing : null;
         }
 
         void RaiseLoopOut(in MotorcycleTelemetry t)

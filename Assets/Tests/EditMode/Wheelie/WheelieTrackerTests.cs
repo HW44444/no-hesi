@@ -236,8 +236,7 @@ namespace NoHesi.Tests.Wheelie
             Assert.AreEqual(140f, tracker.Config.LandingSlamRateDegS, 1e-6f);
             Assert.AreEqual(LandingModel.Settings.Default.HardRateDegS, tracker.Config.LandingCleanRateDegS, 1e-6f, "the same bands as the Crash area's landing model");
             Assert.AreEqual(LandingModel.Settings.Default.SlamRateDegS, tracker.Config.LandingSlamRateDegS, 1e-6f);
-            Assert.AreEqual(WheelieTracker.SlamLandingQuality, scorer.Config.SlamLandingQuality, 1e-6f, "the scorer's slam threshold is the tracker's slam quality");
-            Assert.AreEqual(WheelieTracker.SlamLandingQuality, new EconomySettings().WheelieSlamLandingQuality, 1e-6f, "...and the economy's");
+            Assert.AreEqual(WheelieTracker.SlamLandingQuality, new EconomySettings().WheelieSlamLandingQuality, 1e-6f, "the economy's slam threshold is the tracker's slam quality");
 
             WheelieResult Landed(float rate) => new WheelieResult
             {
@@ -290,6 +289,69 @@ namespace NoHesi.Tests.Wheelie
             u.Run(2f, t => Up(30f, 20f, 40f));      // still rising on the last airborne step (a kerb)
             u.Run(0.3f, t => { var g = Grounded(); g.PitchRateDegS = -90f; return g; });
             Assert.AreEqual(90f, u.Result.Value.LandingPitchRateDegS, 1e-4f);
+        }
+
+        /// <summary>A 2 s wheelie landed at 'rate' °/s in front of a real landing judge that sees 'compression' in the fork; the
+        /// judge is read the way the WheelieSystem reads it, one step behind. Returns the result and the seconds from the
+        /// touchdown to the end.</summary>
+        static WheelieResult LandBeforeTheJudge(float rate, float compression, out float endedAfterS)
+        {
+            var tracker = new WheelieTracker();
+            var judge = new LandingModel();
+            float distance = 0f;
+            endedAfterS = 0f;
+            for (int i = 0; i < 400; i++)
+            {
+                bool up = i < 200;
+                var input = new WheelieTracker.Input
+                {
+                    FrontGrounded = !up, PitchDeg = up ? 30f : 1f, PitchRateDegS = up ? 0f : -rate, SpeedMs = 20f, DistanceM = distance += 20f * Dt, BalanceAngleDeg = Balance,
+                    LandingJudgePending = judge.Watching, JudgedLanding = judge.LastQuality,
+                };
+                if (tracker.Step(input, Dt) == WheelieTracker.Event.Ended) { endedAfterS = (i - 200) * Dt; return tracker.LastResult; }
+                judge.Step(new LandingModel.Input { FrontGrounded = !up, PitchDeg = input.PitchDeg, PitchRateDegS = input.PitchRateDegS, SuspensionFront01 = up ? 0f : i > 206 ? compression : 0.3f }, Dt);
+            }
+            Assert.Fail("the wheelie never ended");
+            return default;
+        }
+
+        [Test]
+        public void ForkBottomingAfterTheTouchdown_IsASlam_AndPaysHalf()
+        {
+            // 100°/s is Hard by the rate; the fork bottoms 0.07 s later, which design §7.6 calls a Slam.
+            var hard = LandBeforeTheJudge(100f, 0.5f, out float hardAfter);
+            Assert.AreEqual(0.5f, hard.LandingQuality, 1e-4f, "no upgrade: the rate decides");
+            var slam = LandBeforeTheJudge(100f, 1f, out float slamAfter);
+            Assert.AreEqual(WheelieTracker.SlamLandingQuality, slam.LandingQuality, 1e-6f);
+            Assert.AreEqual(hard.DistanceM, slam.DistanceM, 1e-3f, "waiting for the judge adds no distance");
+            Assert.AreEqual(hard.DurationS, slam.DurationS, 1e-4f, "nor time");
+            var scorer = new WheelieScorer();
+            Assert.IsTrue(scorer.IsSlam(slam));
+            Assert.AreEqual(scorer.Reward(hard) * 0.5, scorer.Reward(slam), 1.0, "a slam pays half");
+            Assert.AreEqual(hardAfter, slamAfter, 1e-4f);
+            Assert.LessOrEqual(slamAfter, LandingModel.Settings.Default.CompressionWindowS + 0.03f, "paid as soon as the judge has decided");
+
+            var clean = LandBeforeTheJudge(20f, 0.8f, out _);
+            Assert.AreEqual(WheelieTracker.CleanLandingQuality, clean.LandingQuality, 1e-6f, "a soft touchdown on a hard-pressed fork is a Hard landing at best");
+            Assert.IsFalse(scorer.IsSlam(clean));
+        }
+
+        [Test]
+        public void LandingVerdict_IsOnlyBelievedWhenTheJudgeWatchedThisTouchdown()
+        {
+            var s = new Script();
+            s.Run(2f, t => { var i = Up(30f); i.JudgedLanding = LandingQuality.Slam; return i; });
+            s.Run(0.3f, t => { var g = Grounded(); g.PitchRateDegS = -20f; g.JudgedLanding = LandingQuality.Slam; return g; });
+            Assert.Greater(s.Result.Value.LandingQuality, WheelieTracker.CleanLandingQuality, "last landing's Slam does not count again");
+
+            // A crash while the judge is still watching: the wheelie was never landed.
+            var c = new Script();
+            c.Run(2f, t => Up(30f));
+            c.Run(0.15f, t => { var g = Grounded(); g.LandingJudgePending = true; return g; });
+            Assert.AreEqual(0, c.Ended, "held for the verdict");
+            c.Run(0.02f, t => { var g = Grounded(); g.LandingJudgePending = true; g.Crashed = true; return g; });
+            Assert.AreEqual(1, c.Ended);
+            Assert.IsTrue(c.Result.Value.Crashed);
         }
 
         [Test]

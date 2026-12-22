@@ -224,10 +224,9 @@ namespace NoHesi.Audio
         [Tooltip("Scrape loop maximum gain.")] public float scrapeMaxGain = D.ScrapeMaxGain;
         [Tooltip("Scrape pitch at the minimum slide speed.")] public float scrapePitchMin = D.ScrapePitchMin;
         [Tooltip("Scrape pitch at full slide speed.")] public float scrapePitchMax = D.ScrapePitchMax;
-        [Tooltip("Ragdoll body velocity change in one physics step (m/s) that triggers a thud.")] public float thudDeltaVMin = D.ThudDeltaVMin;
-        [Tooltip("Velocity change at which the thud is at full gain (m/s).")] public float thudDeltaVFull = D.ThudDeltaVFull;
-        [Tooltip("Minimum seconds between thuds from one body.")] public float thudCooldownS = D.ThudCooldownS;
-        [Tooltip("Minimum seconds between thuds from any body.")] public float thudGlobalCooldownS = D.ThudGlobalCooldownS;
+        [Tooltip("Impulse per kilogram (m/s) of a ragdoll part hitting something from which it thuds.")] public float thudDeltaVMin = D.ThudDeltaVMin;
+        [Tooltip("Impulse per kilogram (m/s) at which the thud is at full gain.")] public float thudDeltaVFull = D.ThudDeltaVFull;
+        [Tooltip("Minimum seconds between two thuds (the parts of a body landing together are one).")] public float thudCooldownS = D.ThudCooldownS;
         [Tooltip("Scrape gain smoothing (1/s).")] public float smoothing = D.Smoothing;
 
         public ImpactAudioModel.Settings ToSettings() => new ImpactAudioModel.Settings
@@ -235,7 +234,7 @@ namespace NoHesi.Audio
             CrashGainMin = crashGainMin, CrashGainMax = crashGainMax, CrashPitchHeavy = crashPitchHeavy, CrashPitchLight = crashPitchLight,
             ImpulseMinNs = impulseMinNs, ImpulseFullNs = impulseFullNs, ImpactCooldownS = impactCooldownS, ImpactHoldSteps = impactHoldSteps,
             ScrapeMinSpeedMs = scrapeMinSpeedMs, ScrapeFullSpeedMs = scrapeFullSpeedMs, ScrapeMaxGain = scrapeMaxGain, ScrapePitchMin = scrapePitchMin, ScrapePitchMax = scrapePitchMax,
-            ThudDeltaVMin = thudDeltaVMin, ThudDeltaVFull = thudDeltaVFull, ThudCooldownS = thudCooldownS, ThudGlobalCooldownS = thudGlobalCooldownS, Smoothing = smoothing,
+            ThudDeltaVMin = thudDeltaVMin, ThudDeltaVFull = thudDeltaVFull, ThudCooldownS = thudCooldownS, Smoothing = smoothing,
         };
     }
 }

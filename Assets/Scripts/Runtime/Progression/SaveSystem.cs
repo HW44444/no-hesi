@@ -70,18 +70,24 @@ namespace NoHesi.Progression
         public string backupMessage = "The save file was damaged or missing. The previous save was restored; the last changes may be lost.";
         [Tooltip("Notice when the save exists but could not be opened: it is left untouched and nothing is saved until the game is restarted.")]
         public string unreadableMessage = "The save file could not be opened (is another program using it?). It was left untouched, and progress will not be saved until you restart the game.";
+        [Tooltip("Title of the notice when a new game was started.")]
+        public string recoveryTitle = "SAVE FILE RESET";
+        [Tooltip("Title of the notice when the backup was loaded.")]
+        public string backupTitle = "PREVIOUS SAVE RESTORED";
+        [Tooltip("Title of the notice when the save could not be opened.")]
+        public string unreadableTitle = "SAVE FILE NOT OPENED";
         [Tooltip("Notification when writing the save fails. Raised once, then again only after a write has succeeded in between.")]
         public string saveFailedMessage = "COULD NOT SAVE YOUR PROGRESS";
 
         [Header("Economy")]
-        [Tooltip("Money for distance, milestones, near misses and lane splits (design §12.1). Read in Awake; call ApplyEconomyTuning after changing it while playing. Wheelie money: the wheelie system's scoring group.")]
+        [Tooltip("Money for distance, milestones, wheelies, near misses and lane splits (design §12.1). Read in Awake; call ApplyEconomyTuning after changing it while playing.")]
         public EconomyTuning economyTuning = new EconomyTuning();
 
         string savePathOverride;
         Economy economy = Economy.Default;
         bool ownsDefaultEconomy;
         SaveFileStore store;
-        string noticeMessage = "";
+        string noticeTitle = "", noticeMessage = "";
         bool saveFailureAnnounced;
 
         /// <summary>Full path of the save file. Settable (before Load) so tests can use a temp file.</summary>
@@ -134,8 +140,12 @@ namespace NoHesi.Progression
         /// to show it. Returns true exactly once per load; the main menu and the HUD both call this, so whichever the player
         /// reaches first tells them.
         /// </summary>
-        public bool ConsumeRecoveryNotice(out string message)
+        public bool ConsumeRecoveryNotice(out string message) => ConsumeRecoveryNotice(out _, out message);
+
+        /// <summary>The same with the title that says which of the three cases it was, for a screen with room for one.</summary>
+        public bool ConsumeRecoveryNotice(out string title, out string message)
         {
+            title = noticeTitle;
             message = noticeMessage;
             if (!RecoveryNoticePending) return false;
             RecoveryNoticePending = false;
@@ -205,16 +215,17 @@ namespace NoHesi.Progression
             LastError = files.LastError;
             Data = loaded;
 
-            string notice = "";
+            string notice = "", title = "";
             switch (LastLoadOutcome)
             {
-                case SaveLoadOutcome.RecoveredFromBackup: notice = backupMessage; break;
-                case SaveLoadOutcome.ResetAfterCorruption: notice = recoveryMessage; break;
-                case SaveLoadOutcome.Unreadable: notice = unreadableMessage; break;
-                default: if (files.WritesBlocked) notice = unreadableMessage; break;      // a newer build's save that could not be copied aside
+                case SaveLoadOutcome.RecoveredFromBackup: notice = backupMessage; title = backupTitle; break;
+                case SaveLoadOutcome.ResetAfterCorruption: notice = recoveryMessage; title = recoveryTitle; break;
+                case SaveLoadOutcome.Unreadable: notice = unreadableMessage; title = unreadableTitle; break;
+                default: if (files.WritesBlocked) { notice = unreadableMessage; title = unreadableTitle; } break;      // a newer build's save that could not be copied aside
             }
             if (notice.Length > 0) Debug.LogWarning("[SaveSystem] " + LastLoadOutcome + " (" + files.Path + "): " + (LastError.Length > 0 ? LastError : notice));
             noticeMessage = notice;
+            noticeTitle = title;
             RecoveryNoticePending = notifyOnRecovery && notice.Length > 0;
             IsLoaded = true;
             RunEvents.RaiseMoneyChanged(Data.money);

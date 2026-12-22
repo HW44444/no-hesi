@@ -93,7 +93,8 @@ Each scenario resets the bike to its start pose and speed, scripts the rider inp
 lift time, time front-up, impact speed, lean at crash) and prints a PASS/FAIL headline to the on-screen console and
 `Debug.Log`. The straight-line scenarios start on the road; the four steering ones (cornering, countersteer, max
 lean, low-side) start on the skid pad, because a held lean at 100 km/h reaches the road's side barrier in under two
-seconds. Wet scenarios swap a fully-wet weather state in for their duration; the collision scenario places a wall
+seconds. Wet scenarios swap a fully-wet weather state in for their duration; the low-side starts on the dry and meets a wet patch
+with the front brake on and the ABS off once the bike is leaned over; the collision scenario places a wall
 across the road for as long as it runs. The scene runs on reference assists (wheelie assist off, automatic gearbox,
 stability assist off, stock ABS) whatever the save says, so results compare between players; untick
 `referenceAssists` on the bootstrap to test with the saved ones. While no scenario runs the bike is handed back to
@@ -119,7 +120,7 @@ PlayMode test sources against real `UnityEngine` / `UnityEditor` reference assem
 
 ```bash
 Tools/CompileCheck/compile.sh                 # Core + Runtime + Scenes + Editor + PlayMode tests
-Tools/CompileCheck/compile.sh Physics Wheelie # Core + Runtime/Shared + the listed areas only
+Tools/CompileCheck/compile.sh Physics         # Core + Runtime/Shared + the listed areas and what they need
 Tools/CoreTests/test.sh                       # all EditMode tests
 Tools/CoreTests/test.sh --filter Name~Wheelie
 ```
@@ -177,14 +178,14 @@ keywords than the runtime material enables.
 
 ### Quality tiers and motion blur
 
-`ProjectSettings/QualitySettings.asset` defines Low / Medium / High, each bound to a URP pipeline asset under
-`Assets/Settings` (`URP-Low`, `URP-Medium`, `URP-High`, sharing `URP-Renderer` in Forward+): 40 / 80 / 150 m shadow
-distance, 1 / 2 / 4 cascades, MSAA off / 2x / 4x, HDR off / on / on, render scale 0.85 / 1 / 1. The saved graphics
+`ProjectSettings/QualitySettings.asset` defines Low / Medium / High / Ultra, each bound to a URP pipeline asset under
+`Assets/Settings` (`URP-Low` … `URP-Ultra`, sharing `URP-Renderer` in Forward+): 40 / 80 / 150 / 200 m shadow
+distance, 1 / 2 / 4 / 4 cascades, MSAA off / 2x / 4x / 8x, HDR off / on / on / on, render scale 0.85 / 1 / 1 / 1, LOD
+bias 0.6 / 1 / 1.5 / 2.25; Ultra also has the largest rain budget. The saved graphics
 tier selects the level at boot, and every scene bootstrap re-applies tier, v-sync and frame cap after loading the
-save. The settings screen's fourth preset, Ultra, uses the High level with a larger LOD bias and the largest rain
-budget (there is no fourth URP asset). **No Hesi > Regenerate URP Assets** rebuilds the tiers through the URP API
-with the same per-tier values (those above plus the 1024 / 2048 / 4096 main light shadow map, soft shadows off / on /
-on, additional light shadows on High only and 4 / 8 / 8 lights per object) in case the hand-written YAML drifts from
+save. **No Hesi > Regenerate URP Assets** rebuilds the tiers through the URP API
+with the same per-tier values (those above plus the 1024 / 2048 / 4096 / 4096 main light shadow map, soft shadows off on
+Low only, additional light shadows from High up and 4 / 8 / 8 / 8 lights per object) in case the hand-written YAML drifts from
 the installed URP version; every other field then takes that URP version's defaults.
 
 Motion blur is driven by the Camera area's `MotionBlurDriver.Current` (0..1 from speed, events and the saved
@@ -250,17 +251,15 @@ the event bus (`RunEvents`) and the layer/tag constants are described in `Docs/a
   is a generated clip (`ProceduralAudio`). Swap points: `MotorcycleBuilder` / `VehicleBuilder` / `CityGenerator` for
   meshes and prefabs, `PrimitiveFactory.Lit/Emissive` for materials, `ProceduralAudio.Override(name, clip)` for clips.
 * Input is the legacy Input Manager only (no Input System package). Rebinding covers one keyboard key and one
-  gamepad control per action; the fixed alternate keys (Left / Right arrows, Left Shift) are not rebindable, and the legacy
-  Input Manager has no vibration API, so `RumbleDriver` computes rumble that no pad receives. No touch controls,
-  PC only.
+  gamepad control per action; the fixed alternate keys (Left / Right arrows, Left Shift) are not rebindable. The legacy
+  Input Manager has no vibration API, so the rumble goes through XInput (`PadVibration`): Xbox-type pads on Windows
+  only. No touch controls, PC only.
 * The Editor assembly (`AssetGenerator`, `BuildScript`, `AlwaysIncludedShadersPreprocessor`) is compile-checked
   against a Unity 2021.1 `UnityEditor.dll`, and the URP-dependent code (`MotionBlurVolumeBinder`, the URP part of
   `AssetGenerator`) against `Tools/CompileCheck/UrpShim`, a hand-copied slice of the URP 17 API. That catches wrong
   members and signatures, not behaviour: both should be checked on first open with the real packages.
-* Known per-area gaps and limitations (civilian traffic does not yield to police, the difficulty ramp reaches
-  traffic and road only through `Difficulty01`, minimap lane drops are markers rather than drawn tapers, Minimal HUD
-  and Expert steering are Inspector toggles without a saved setting, Ultra shares the High quality level, and more)
-  are collected in `Docs/areas/integration-gaps.md`, which also lists the reported gaps that have since been closed.
+* Known per-area gaps and limitations (the difficulty ramp reaches traffic and road only through `Difficulty01`, no
+  generated catalog or bindings asset is committed, and more) are collected in `Docs/areas/integration-gaps.md`, which also lists the reported gaps that have since been closed.
 * Save files are plain JSON in `Application.persistentDataPath/nohesi_save.json` without checksum.
 
 ## Credits

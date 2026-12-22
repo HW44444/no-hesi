@@ -476,27 +476,29 @@ namespace NoHesi.Tests.PlayMode.Audio
         }
 
         [UnityTest]
-        public IEnumerator CrashAudio_TracksRiderBodiesAndThudsOnSharpStops()
+        public IEnumerator CrashAudio_ThudsOnEveryHitTheRagdollReports()
         {
+            // The ragdoll may be registered after the audio, and its hits need no crash event to be heard.
             var crash = audioGo.AddComponent<CrashAudio>();
-            extraGo = new GameObject("RiderLimb");
-            extraGo.layer = Layers.Rider;
-            extraGo.transform.position = playerGo.transform.position + Vector3.up * 2f;
-            var col = extraGo.AddComponent<SphereCollider>();
-            col.radius = 0.2f;
-            var rb = extraGo.AddComponent<Rigidbody>();
-            rb.useGravity = false;
-            yield return new WaitForFixedUpdate();
-            RunEvents.RaiseCrashed(new CrashInfo { Severity = 0.7f });
-            Assert.GreaterOrEqual(crash.TrackedRiderBodies, 1, "rider-layer rigidbody cached at crash time");
-            rb.AddForce(Vector3.down * 9f, ForceMode.VelocityChange);
-            for (int i = 0; i < 5; i++) yield return new WaitForFixedUpdate();
-            Assert.AreEqual(0, crash.ThudsPlayed, "steady motion is silent");
-            rb.AddForce(Vector3.up * 9f, ForceMode.VelocityChange);   // sharp stop
-            for (int i = 0; i < 5; i++) yield return new WaitForFixedUpdate();
-            Assert.GreaterOrEqual(crash.ThudsPlayed, 1, "sharp velocity change thuds");
-            RunEvents.RaiseRunStarted();
-            Assert.AreEqual(0, crash.TrackedRiderBodies, "run start clears the cached bodies");
+            yield return Frames(2);
+            Assert.IsNull(crash.Ragdoll);
+            extraGo = new GameObject("Rider");
+            var ragdoll = extraGo.AddComponent<RiderRagdoll>();
+            ragdoll.autoMount = false;
+            yield return Frames(2);
+            Assert.AreSame(ragdoll, crash.Ragdoll);
+            ragdoll.ReportImpact(0.5f);
+            Assert.AreEqual(0, crash.ThudsPlayed, "a brush is silent");
+            ragdoll.ReportImpact(8f);
+            Assert.AreEqual(1, crash.ThudsPlayed);
+            ragdoll.ReportImpact(8f);
+            Assert.AreEqual(1, crash.ThudsPlayed, "parts landing together are one thud");
+            yield return new WaitForSeconds(crash.tuning.thudCooldownS + 0.05f);
+            ragdoll.ReportImpact(8f);
+            Assert.AreEqual(2, crash.ThudsPlayed);
+            crash.enabled = false;
+            ragdoll.ReportImpact(8f);
+            Assert.AreEqual(2, crash.ThudsPlayed, "a disabled component no longer listens");
         }
 
         // ------------------------------------------------------------------ police

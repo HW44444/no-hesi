@@ -409,7 +409,7 @@ namespace NoHesi.Tests.PlayMode.UI
         }
 
         [UnityTest]
-        public IEnumerator Hud_Minimap_HiddenBySetting_IsNotFilled_AndPassedTapersAreNotMarked()
+        public IEnumerator Hud_Minimap_DrawsTheTapers_AndIsNotFilledWhenHiddenBySetting()
         {
             var save = RegisterSave();
             var road = new StubRoad();
@@ -419,12 +419,13 @@ namespace NoHesi.Tests.PlayMode.UI
             hud.minimapRefreshHz = 1000f;
             yield return null; yield return null;
             Assert.Greater(hud.Minimap.Centerline.Count, 10, "the centreline is fetched while the map is shown");
-            Assert.AreEqual(1, hud.Minimap.HazardCount, "the taper ahead is marked");
-
-            // Past the taper start: the event comes back at 0 m and would sit under the player marker.
-            playerGo.transform.position = new Vector3(0f, 0f, 120f);
-            yield return null; yield return null;
-            Assert.AreEqual(0, hud.Minimap.HazardCount);
+            var map = hud.Minimap;
+            Assert.AreEqual(map.Centerline.Count, map.Lanes.Count, "a width for every point");
+            for (int i = 0; i < map.Centerline.Count; i++)
+            {
+                float expected = 3f - Mathf.Clamp01((map.Centerline[i].z - 50f) / hud.minimapTaperFallbackM);
+                Assert.AreEqual(expected, map.Lanes[i], 0.01f, "lanes at " + map.Centerline[i].z + " m: three, narrowing to two along the taper");
+            }
 
             // Switched off in Settings: no more sampling or filling.
             save.data.settings.showMinimap = false;

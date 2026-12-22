@@ -35,6 +35,8 @@ namespace NoHesi.Core.Traffic
         public float Lateral, HeadingLateral;
         /// <summary>Deceleration this road user brakes with when it catches up (spawn checks); 0 = unknown.</summary>
         public float BrakeMs2;
+        /// <summary>A police car with its siren on: drivers ahead of it make way.</summary>
+        public bool Siren;
 
         public float Front => Distance + Length * 0.5f;
         public float Rear => Distance - Length * 0.5f;
@@ -88,11 +90,15 @@ namespace NoHesi.Core.Traffic
         int laneCount = 1;
         float laneWidth = 3.6f;
         float maxHalfLength;
+        bool anySiren;
 
         /// <summary>A leader ahead of the bumper is followed unless its side clears ours by this (m).</summary>
         public float FollowClearanceM = 0.45f;
         /// <summary>Clearance that is enough once the two are alongside, and for a lane-splitting motorcycle (m).</summary>
         public float SideClearanceM = 0.2f;
+
+        /// <summary>A siren is heard by the drivers up to this far ahead of it (m, bumper to bumper).</summary>
+        public float SirenRangeM = 70f;
 
         public LaneRegistry(int capacity = 160)
         {
@@ -112,6 +118,7 @@ namespace NoHesi.Core.Traffic
         {
             count = 0;
             maxHalfLength = 0f;
+            anySiren = false;
             laneCount = MathUtil.Clamp(newLaneCount, 1, MaxLanes);
             laneWidth = newLaneWidth > 0.5f ? newLaneWidth : 3.6f;
             for (int i = 0; i < MaxLanes; i++) lanes[i].Clear();
@@ -135,6 +142,7 @@ namespace NoHesi.Core.Traffic
                 stored.HeadingLateral = stored.MovingLaterally ? LaneCentre(stored.TargetLane) : stored.Lateral;
             }
             maxHalfLength = MathUtil.Max(maxHalfLength, stored.Length * 0.5f);
+            if (stored.Siren) anySiren = true;
             return count++;
         }
 
@@ -247,6 +255,12 @@ namespace NoHesi.Core.Traffic
                 inp.Left.LineBlocked = LineBlocked(entryIndex, self.Lane * laneWidth);
                 inp.Right.LineBlocked = LineBlocked(entryIndex, (self.Lane + 1) * laneWidth);
             }
+            if (anySiren)
+            {
+                inp.Own.SirenBehind = SirenBehind(entryIndex, self.Lane);
+                inp.Left.SirenBehind = localLane > 0 && SirenBehind(entryIndex, self.Lane - 1);
+                inp.Right.SirenBehind = localLane < laneCountHere - 1 && SirenBehind(entryIndex, self.Lane + 1);
+            }
             inp.NeighbourSignallingIn = SignallingInto(entryIndex, self.Lane, courtesyBehindM, courtesyAheadM);
         }
 
@@ -324,6 +338,21 @@ namespace NoHesi.Core.Traffic
                 return new LeaderInfo { Exists = true, Gap = o.Rear - self.Front, Speed = o.Speed, Accel = o.Accel };
             }
             return best;
+        }
+
+        /// <summary>A police car with its siren on comes up from behind in a lane, or is about to: within SirenRangeM and not slower than us (one that falls back needs no room).</summary>
+        bool SirenBehind(int entryIndex, int lane)
+        {
+            if (lane < 0 || lane >= laneCount) return false;
+            ref var self = ref entries[entryIndex];
+            var list = lanes[lane];
+            for (int i = UpperBound(list, self.Distance) - 1; i >= 0; i--)
+            {
+                ref var o = ref entries[list[i]];
+                if (self.Rear - o.Distance - maxHalfLength > SirenRangeM) break;
+                if (o.Siren && self.Rear - o.Front <= SirenRangeM && o.Speed >= self.Speed - 1f) return true;
+            }
+            return false;
         }
 
         /// <summary>

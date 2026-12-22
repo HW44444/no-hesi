@@ -151,6 +151,9 @@ namespace NoHesi.Tests.Progression
                 resolutionWidth = 2560,
                 resolutionHeight = 1440,
                 fullscreen = false,
+                expertSteering = true,
+                rumbleIntensity = 0.246f,
+                minimalHud = true,
             };
             GameSettingsData.SetBinding(d.settings.bindings, "Throttle", "UpArrow");
             GameSettingsData.SetBinding(d.settings.bindings, "UnitsToggle", "M");

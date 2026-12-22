@@ -270,15 +270,24 @@ Checked against the code in the final pass (full `compile.sh` green with no warn
 - Wheelie audio (Physics / Audio): `MotorcycleTelemetry.FrontWheelSpeedMs` is the front wheel's rim speed.
 - Tunnel echo (Environment / Audio): `ListenerMix` on the listener fades a reverb with `WeatherSystem.Tunnel01`.
 
+## Resolved in the cross-area pass after the second review round
+
+- Road cross-section (Shared / Traffic / Environment): `IRoadNetwork` has `HasOppositeCarriageway`, `SampleOpposite`, `MedianWidthM`, `ClosedLanesAt`, `LaneTaperLengthM` and `SegmentKindAt`, with defaults that describe a plain one-carriageway road; `Carriageway` and the minimap ask the interface, not the concrete `RoadNetwork`.
+- Police and civilians (Police / Traffic): `PoliceSystem` reports its cars to the `TrafficManager`, so drivers follow and avoid them and move over for a siren when they have a safe gap.
+- Expert steering, rumble, Minimal HUD (Physics / UI / Progression): saved in `GameSettingsData` (`expertSteering`, `rumbleIntensity`, `minimalHud`) with rows in the settings screen; `PadVibration` sends the `RumbleDriver`'s motor values to the pad in use through XInput (Windows).
+- Quality presets (UI / Scenes): Ultra has a quality level and a URP asset of its own (200 m shadows, MSAA 8x, LOD bias 2.25).
+- HUD (UI): lane drops are drawn as orange tapers on the minimap; reward popups fly in from the event's place on the screen, around the clear middle.
+- Compile check (Tools): `compile.sh <Area>` adds the areas the listed ones need, so every area builds on its own.
+- Wheelie money (Wheelie / Crash / Progression): the wheelie is paid after the crash system has judged the landing, so a landing the fork upgrades to a Slam pays half; the formula exists once, in `Economy.PriceWheelie`, tuned on the `SaveSystem`. `WheelieSystem.Stats`, named in the Wheelie section above, is gone: `RunStats` keeps the counts.
+- Crash (Scenes / Audio / Crash): the off-road and out-of-the-world crashes take the gear protection into account; `CrashAudio` thuds on `RiderRagdoll.Impact`; the unused `CrashSystem.CrashCameraFocus` is gone.
+- Physics test scene (Scenes): the low-side scenario uses a grip step (a wet patch and the ABS off while leaned over on the dry); the loop is planned at 410 m, just above the road's curvature cap of 408 m.
+- Launch control (Physics / Progression): the clutch bites higher only once the revs have reached the launch rpm, and the automatic upshift never lies inside the soft limiter band.
+- Rain bed (Audio): the level follows the square root of the apparent rain, so a downpour is heard at a standstill too.
+- Save notices (UI / Progression): the settings screen says "Saved" only after a write that succeeded; the load notice has a title of its own for a reset, a restored backup and a file that could not be opened.
+
 ## Still open
 
-Reported gaps that the code still has (the per-area "Limitations" lists above stay valid unless named in a resolved section):
+Reported gaps that stay (the per-area "Limitations" lists stay valid unless named in a resolved section):
 
-- Shared / Traffic / Environment: `IRoadNetwork` has no opposite-carriageway, closed-lane or taper-length members; Traffic uses the concrete `RoadNetwork` for them.
-- Police / Traffic: civilian traffic does not yield to pursuit cars.
-- Physics / UI: Expert steering (`lean.expertInvertSteer`) and the rumble intensity have no `GameSettingsData` field or settings row, and no input backend sends `RumbleDriver`'s motor values to a pad.
-- UI / Progression: Minimal HUD is an Inspector / runtime toggle, not a saved setting. The Ultra preset shares the High quality level.
-- UI: minimap lane drops are orange markers at the taper start, not drawn tapers; reward popups fly in from a fixed offset, not from the event's screen position.
-- Progression / Scenes: no `CatalogAsset`, bike assets or `InputBindings` asset is committed; **No Hesi > Generate Catalog Assets** creates them and the runtime uses the identical in-code data until then.
-- Tools: `compile.sh Crash` on its own fails because the area references `MotorcycleController` and `WheelieSystem`; build it with `compile.sh Physics Wheelie Crash` or the full build.
+- Progression / Scenes: no `CatalogAsset`, bike assets or `InputBindings` asset is committed. Writing them needs the Unity Editor (**No Hesi > Generate Catalog Assets**); until then the runtime uses the identical in-code data.
 - All areas: nothing has run inside Unity. PlayMode tests, scene YAML, URP assets and Editor menu items are compile-checked or hand-written only.

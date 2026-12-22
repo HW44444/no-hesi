@@ -39,8 +39,8 @@ namespace NoHesi.Scenes
         [Tooltip("Start pose on the open area: heading (deg, 0 = +Z). The scripts steer to the right of it.")] public float openAreaYawDeg = 0f;
 
         [Header("Wet scenarios")]
-        [Tooltip("Grip multiplier of the wet road registered for wet scenarios (design: 0.62 of dry).")] [Range(0.05f, 1f)] public float wetGripMultiplier = 0.62f;
-        [Tooltip("Road wetness registered for wet scenarios (0..1).")] [Range(0f, 1f)] public float wetWetness = 1f;
+        [Tooltip("Grip multiplier of the wet road registered for the wet scenarios and the low-side's wet patch (design: 0.62 of dry).")] [Range(0.05f, 1f)] public float wetGripMultiplier = 0.62f;
+        [Tooltip("Road wetness registered with it (0..1).")] [Range(0f, 1f)] public float wetWetness = 1f;
 
         [Header("Collision wall")]
         [Tooltip("Width of the wall across the road (m).")] public float wallWidthM = 14f;
@@ -76,6 +76,8 @@ namespace NoHesi.Scenes
         ScenarioWeather wetWeather;
         IWeatherState liveWeather;
         bool wetRegistered;
+        BikeSpec absOffSpec;           // the spec whose ABS a grip step has switched off, and the strength it had
+        float absOffStrength;
         GameObject wall;
 
         // ---- state ----
@@ -138,9 +140,7 @@ namespace NoHesi.Scenes
             armed = false;
             betweenPending = false;
             if (board != null) board.CancelQueue();
-            RestoreWeather();
-            HideWall();
-            HandBackControl();
+            EndSession();
         }
 
         void OnDestroy()
@@ -252,10 +252,11 @@ namespace NoHesi.Scenes
             RefreshRows();
         }
 
-        /// <summary>Everything a finished, aborted or cancelled session leaves behind: the wet weather, the wall, the scripted input.</summary>
+        /// <summary>Everything a finished, aborted or cancelled session leaves behind: the wet weather, the ABS switched off, the wall, the scripted input.</summary>
         void EndSession()
         {
             RestoreWeather();
+            RestoreAbs();
             HideWall();
             HandBackControl();
         }
@@ -294,6 +295,7 @@ namespace NoHesi.Scenes
             if (def.WarmTyres) controller.SetTyreWarmup(1f);
             if (wheelie != null) wheelie.ResetState();
             if (def.Wet) RegisterWet(); else RestoreWeather();
+            RestoreAbs();
             PlaceWall(def);
         }
 
@@ -365,6 +367,25 @@ namespace NoHesi.Scenes
             liveWeather = null;
         }
 
+        /// <summary>Whether a grip step has switched the bike's ABS off right now.</summary>
+        public bool AbsSwitchedOff => absOffSpec != null;
+
+        void SwitchAbsOff()
+        {
+            var spec = controller != null ? controller.Spec : null;
+            if (absOffSpec != null || spec == null) return;
+            absOffSpec = spec;
+            absOffStrength = spec.absStrength;
+            spec.absStrength = 0f;
+        }
+
+        void RestoreAbs()
+        {
+            if (absOffSpec == null) return;
+            absOffSpec.absStrength = absOffStrength;
+            absOffSpec = null;
+        }
+
         void HandBackControl()
         {
             if (!manualControlWhenIdle || controller == null || !scriptedBound) return;
@@ -415,6 +436,7 @@ namespace NoHesi.Scenes
                 LoopOut = wheelie != null && wheelie.LoopOutRaised
             };
             scripted.Next = model.Step(in s, dt);
+            if (model.GripStepActive) { RegisterWet(); SwitchAbsOff(); }
             if (model.IsComplete) OnComplete();
         }
 

@@ -73,6 +73,14 @@ namespace NoHesi.Core
         /// <summary>Starting weather of the next run: -1 = rolled with weights (Career), else the WeatherKind index (Clear, Overcast, Rain).</summary>
         public int startWeather = -1;
 
+        // ---- Appended for design §3.2 (rumble), §6.3 (Expert steering) and §13.1 (Minimal HUD) ----
+        /// <summary>Expert steering (design §6.3): above walking pace the bar input is the push on the bar, so the player countersteers.</summary>
+        public bool expertSteering = false;
+        /// <summary>Gamepad rumble intensity 0..1 (0 = off).</summary>
+        public float rumbleIntensity = 0.7f;
+        /// <summary>Minimal HUD: only the speed, the police warning and the wheelie arc.</summary>
+        public bool minimalHud = false;
+
         /// <summary>The tier that sizes the rain particle budget: the pinned rain quality, or the quality preset.</summary>
         public GraphicsTier EffectiveRainTier
         {

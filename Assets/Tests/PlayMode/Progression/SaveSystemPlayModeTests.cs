@@ -165,8 +165,9 @@ namespace NoHesi.Tests.PlayMode.Progression
             yield return null;
             Assert.AreEqual(SaveLoadOutcome.RecoveredFromBackup, b.LastLoadOutcome);
             Assert.AreEqual(1000, b.Data.money, "one save earlier, not a new game");
-            Assert.IsTrue(b.ConsumeRecoveryNotice(out string message));
+            Assert.IsTrue(b.ConsumeRecoveryNotice(out string title, out string message));
             Assert.AreEqual(b.backupMessage, message);
+            Assert.AreEqual(b.backupTitle, title, "nothing was reset here");
         }
 
         [UnityTest]
@@ -192,6 +193,35 @@ namespace NoHesi.Tests.PlayMode.Progression
             finally { Directory.Delete(s.TempPath); }
             s.Save();
             Assert.AreEqual(1, saved); Assert.AreEqual("", s.LastError);
+        }
+
+        [UnityTest]
+        public IEnumerator SettingsScreen_OnlySaysSaved_WhenTheWriteSucceeded()
+        {
+            var s = Create(true);
+            var uiGo = new GameObject("UiRoot");
+            var ui = uiGo.AddComponent<NoHesi.UI.UiRoot>();
+            var go = new GameObject("Settings");
+            var settings = go.AddComponent<NoHesi.UI.SettingsController>();
+            settings.saveDebounceS = 0f;
+            yield return null;
+            settings.Show();
+            yield return null;
+            UnityEngine.UIElements.Button cycle = null;
+            foreach (var item in ui.Navigation.Active.Items) if (cycle == null && item is UnityEngine.UIElements.Button b) cycle = b;
+            Assert.IsNotNull(cycle, "a cycle row (units, quality, ...)");
+            Directory.CreateDirectory(s.TempPath);            // the temp file cannot be created
+            try
+            {
+                ((System.Action)cycle.userData)();
+                yield return null; yield return null;
+                StringAssert.Contains("could not be saved", settings.StatusText);
+            }
+            finally { Directory.Delete(s.TempPath); }
+            ((System.Action)cycle.userData)();
+            yield return null; yield return null;
+            Assert.AreEqual("Saved", settings.StatusText);
+            Object.Destroy(go); Object.Destroy(uiGo);
         }
 
         [UnityTest]

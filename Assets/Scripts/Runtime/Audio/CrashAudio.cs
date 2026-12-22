@@ -61,10 +61,9 @@ namespace NoHesi.Audio
     /// <summary>
     /// Crash sounds: the impact one-shot scaled by CrashInfo.Severity when RunEvents.Crashed fires, secondary
     /// impacts from the bike root's collision impulses (<see cref="CollisionImpulseRelay"/>), a metal scrape
-    /// loop while the crashed bike's frame slides on something faster than 2 m/s, and ragdoll thuds from sharp velocity
-    /// changes of the rigidbodies found on the Rider layer at crash time. A collision impulse is held for two physics
-    /// steps first: the crash system raises the crash of the same hit one step after the callback, and that has a sound
-    /// of its own. No reference to the Crash area.
+    /// loop while the crashed bike's frame slides on something faster than 2 m/s, and a thud for every hit the released
+    /// ragdoll reports (<see cref="RiderRagdoll.Impact"/>). A collision impulse is held for two physics steps first: the
+    /// crash system raises the crash of the same hit one step after the callback, and that has a sound of its own.
     /// Model: <see cref="ImpactAudioModel"/>.
     /// </summary>
     public sealed class CrashAudio : MonoBehaviour
@@ -78,8 +77,6 @@ namespace NoHesi.Audio
         [Tooltip("Seconds after the last frame contact during which the scrape keeps sounding (bridges the bounces of a tumbling bike).")] public float contactMemoryS = 0.08f;
         [Tooltip("Sources the impacts take in turn, so a second hit does not bend the pitch of the first.")] [Range(1, 8)] public int impactVoices = 3;
         [Tooltip("Sources the body thuds take in turn.")] [Range(1, 8)] public int thudVoices = 4;
-        [Tooltip("Radius (m) around the bike searched for Rider-layer rigidbodies when a crash fires.")] public float riderSearchRadiusM = 12f;
-        [Tooltip("Most ragdoll bodies tracked for thuds.")] public int maxRiderBodies = 16;
         [Tooltip("Add a CollisionImpulseRelay to the player's root if it has none.")] public bool attachRelay = true;
 
         [Header("Model")]
@@ -87,13 +84,11 @@ namespace NoHesi.Audio
 
         IPlayerMotorcycle player;
         CollisionImpulseRelay relay;
+        RiderRagdoll ragdoll;
         ImpactAudioModel model;
         AudioSource scrapeSrc;
         OneShotPool impacts, thuds;
         AudioClip impactClip, thudClip;
-        Rigidbody[] riderBodies;
-        Collider[] overlap;
-        int riderBodyCount;
         float suppress;
         bool built;
 
@@ -102,7 +97,8 @@ namespace NoHesi.Audio
         public float LastImpactGain { get; private set; }
         public int ImpactsPlayed { get; private set; }
         public int ThudsPlayed { get; private set; }
-        public int TrackedRiderBodies => riderBodyCount;
+        /// <summary>The ragdoll whose impacts are heard (null until one is registered).</summary>
+        public RiderRagdoll Ragdoll => ragdoll;
 
         void Awake() { Build(); }
 
@@ -129,6 +125,7 @@ namespace NoHesi.Audio
             ProceduralAudio.ClipsRestored -= FetchAndPlay;
             if (relay != null) relay.Impact -= OnRelayImpact;
             relay = null;
+            Listen(null);
             AudioSourceFactory.Stop(scrapeSrc);
         }
 
@@ -136,10 +133,7 @@ namespace NoHesi.Audio
         {
             if (built) return;
             built = true;
-            int n = Mathf.Clamp(maxRiderBodies, 1, 64);
-            model = new ImpactAudioModel(n, tuning.ToSettings());
-            riderBodies = new Rigidbody[n];
-            overlap = new Collider[n * 4];
+            model = new ImpactAudioModel(tuning.ToSettings());
             impacts = new OneShotPool(transform, "Impact", impactVoices);
             thuds = new OneShotPool(transform, "RiderThud", thudVoices);
             scrapeSrc = MuffledSource.Attach(AudioSourceFactory.Create(transform, "Scrape", null, true, 0f));
@@ -147,6 +141,7 @@ namespace NoHesi.Audio
 
         void Resolve()
         {
+            if (ragdoll == null) Listen(GameServices.Get<RiderRagdoll>());
             if (player == null) player = GameServices.Player;
             if (player == null || relay != null || !attachRelay) return;
             var root = player.Transform;
@@ -156,11 +151,16 @@ namespace NoHesi.Audio
             relay.Impact += OnRelayImpact;
         }
 
+        void Listen(RiderRagdoll target)
+        {
+            if (ragdoll != null) ragdoll.Impact -= OnRiderImpact;
+            ragdoll = target;
+            if (ragdoll != null) ragdoll.Impact += OnRiderImpact;
+        }
+
         void OnRunStarted()
         {
             model.Reset();
-            model.ClearBodies();
-            riderBodyCount = 0;
             suppress = 0f;
             scrapeSrc.volume = 0f;
         }
@@ -171,7 +171,14 @@ namespace NoHesi.Audio
             PlayImpact(shot.Gain * impactGain, shot.Pitch);
             suppress = crashSuppressS;
             model.DiscardHeldImpact();          // the impulse of this very hit, reported one physics step ago
-            CacheRiderBodies();
+        }
+
+        void OnRiderImpact(float impulsePerKg)
+        {
+            var shot = model.BodyImpact(impulsePerKg);
+            if (!shot.Fired || thudClip == null) return;
+            thuds.Play(thudClip, shot.Gain * thudGain * AudioMix.Level(AudioChannel.Effects), shot.Pitch);
+            ThudsPlayed++;
         }
 
         void OnRelayImpact(float impulseNs, Vector3 point, string otherTag)
@@ -187,48 +194,18 @@ namespace NoHesi.Audio
             ImpactsPlayed++;
         }
 
-        /// <summary>Finds the rigidbodies on the Rider layer near the bike (ragdoll limbs) and starts thud tracking on them.</summary>
-        public void CacheRiderBodies()
-        {
-            riderBodyCount = 0;
-            model.ClearBodies();
-            Vector3 center = player != null && player.Transform != null ? player.Transform.position : transform.position;
-            int hits = Physics.OverlapSphereNonAlloc(center, riderSearchRadiusM, overlap, Layers.Mask(Layers.Rider), QueryTriggerInteraction.Ignore);
-            for (int i = 0; i < hits && riderBodyCount < riderBodies.Length; i++)
-            {
-                var rb = overlap[i] != null ? overlap[i].attachedRigidbody : null;
-                if (rb == null || rb.isKinematic) continue;
-                bool dup = false;
-                for (int k = 0; k < riderBodyCount; k++) if (riderBodies[k] == rb) { dup = true; break; }
-                if (!dup) riderBodies[riderBodyCount++] = rb;
-            }
-            for (int i = 0; i < overlap.Length; i++) overlap[i] = null;
-        }
-
         void FixedUpdate()
         {
             // Runs before the crash system (execution order 60), which is why the hold is two steps and not one.
             var held = model.StepHeldImpact();
             if (held.Fired) PlayImpact(held.Gain * bumpGain, held.Pitch);
-            for (int i = 0; i < riderBodyCount; i++)
-            {
-                var rb = riderBodies[i];
-                if (rb == null) continue;
-                var v = rb.GetPointVelocity(rb.worldCenterOfMass);   // not Rigidbody.velocity: obsolete in Unity 6, absent as linearVelocity in 2021 refs
-                var shot = model.BodyVelocity(i, v.x, v.y, v.z);
-                if (shot.Fired && thudClip != null)
-                {
-                    thuds.Play(thudClip, shot.Gain * thudGain * AudioMix.Level(AudioChannel.Effects), shot.Pitch);
-                    ThudsPlayed++;
-                }
-            }
         }
 
         void LateUpdate()
         {
             float dt = Time.deltaTime;
             if (suppress > 0f) suppress -= dt;
-            if (player == null || relay == null) Resolve();
+            if (player == null || relay == null || ragdoll == null) Resolve();
             bool scraping = false; float slide = 0f;
             if (player != null)
             {

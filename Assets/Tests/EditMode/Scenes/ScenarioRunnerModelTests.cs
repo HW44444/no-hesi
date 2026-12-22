@@ -32,7 +32,8 @@ namespace NoHesi.Tests.Scenes
                 Assert.AreSame(ScenarioCatalog.All[i], ScenarioCatalog.Get((ScenarioKind)i));
             }
             Assert.IsTrue(ScenarioCatalog.Get(ScenarioKind.WetTraction).Wet);
-            Assert.IsTrue(ScenarioCatalog.Get(ScenarioKind.LowSide).Wet);
+            Assert.IsTrue(ScenarioCatalog.Get(ScenarioKind.LowSide).GripStep);
+            Assert.IsFalse(ScenarioCatalog.Get(ScenarioKind.LowSide).Wet, "it starts on the dry: the wet patch comes in the middle");
             Assert.IsTrue(ScenarioCatalog.Get(ScenarioKind.Collision120).NeedsWall);
             Assert.AreEqual(33.33f, ScenarioCatalog.Get(ScenarioKind.Collision120).StartSpeedMs, 0.01f);
             Assert.AreSame(ScenarioCatalog.All[0], ScenarioCatalog.Get((ScenarioKind)99), "out-of-range falls back to the first");
@@ -57,10 +58,10 @@ namespace NoHesi.Tests.Scenes
             // Design §6.6: tyres spawn at 85 % grip. The design's reference numbers (§6.9: 0-100, 100-0, max lean)
             // and the wet stop that is compared with the dry one are those of a bike that has been ridden.
             foreach (var kind in new[] { ScenarioKind.Acceleration0To100, ScenarioKind.Braking100To0, ScenarioKind.WetTraction,
-                         ScenarioKind.Cornering100, ScenarioKind.CountersteerStep, ScenarioKind.MaxLean })
+                         ScenarioKind.Cornering100, ScenarioKind.CountersteerStep, ScenarioKind.MaxLean, ScenarioKind.LowSide })
                 Assert.IsTrue(ScenarioCatalog.Get(kind).WarmTyres, kind + " runs on warm tyres");
             foreach (var kind in new[] { ScenarioKind.LowSpeedBalance, ScenarioKind.WheelieInitiation, ScenarioKind.BalanceHold, ScenarioKind.LoopOut,
-                         ScenarioKind.Collision120, ScenarioKind.LowSide })
+                         ScenarioKind.Collision120 })
                 Assert.IsFalse(ScenarioCatalog.Get(kind).WarmTyres, kind + " runs on the tyres as spawned");
         }
 
@@ -482,28 +483,74 @@ namespace NoHesi.Tests.Scenes
         }
 
         [Test]
-        public void LowSide_RequiresACrashWhileLeaned()
+        public void LowSide_LeansOnTheDry_ThenBrakesOnAWetPatchWithoutAbs()
         {
             var m = new ScenarioRunnerModel();
+            var th = m.Thresholds;
             m.Start(ScenarioKind.LowSide);
-            float t = 0f;
-            bool overloaded = false;
+            float t = 0f, stepAt = -1f, lean = 0f;
             while (m.IsRunning)
             {
-                var s = Grounded(25f, lean: t > 0.5f ? -40f : 0f);
-                s.Crashed = t >= 1.2f;
+                if (t > 0.5f && lean > -45f) lean -= 60f * Dt;
+                var s = Grounded(25f, lean: lean);
+                s.Crashed = stepAt >= 0f && t >= stepAt + 0.2f;
                 var input = m.Step(s, Dt);
-                if (m.IsRunning && t > 0.5f + Dt) { Assert.AreEqual(1f, input.Steer); Assert.AreEqual(m.Thresholds.LowSideFrontBrake, input.FrontBrake, 1e-6f); overloaded = true; }
+                if (m.IsRunning && t > 0.5f + Dt)
+                {
+                    Assert.AreEqual(1f, input.Steer);
+                    Assert.AreEqual(m.GripStepActive ? th.LowSideFrontBrake : 0f, input.FrontBrake, 1e-6f, "the brake comes with the wet patch");
+                    Assert.AreEqual(-lean >= th.LowSideGripStepLeanDeg, m.GripStepActive);
+                    if (m.GripStepActive && stepAt < 0f) stepAt = t;
+                }
+                else Assert.IsFalse(m.GripStepActive);
                 t += Dt;
             }
-            Assert.IsTrue(overloaded);
-            Assert.AreEqual(-40f, m.Metrics.LeanAtCrashDeg, 1e-4f);
+            Assert.Greater(stepAt, 0f);
+            Assert.LessOrEqual(m.Metrics.LeanAtCrashDeg, -th.LowSideGripStepLeanDeg);
             Assert.IsTrue(m.Result.Passed);
+            Assert.IsFalse(m.GripStepActive, "over with the run");
+
+            // A bike that never leans that far still gets its wet patch instead of circling until the timeout.
+            m.Start(ScenarioKind.LowSide);
+            for (t = 0f; t < th.LowSideSettleS + th.LowSideLeanTimeoutS + 0.1f; t += Dt) m.Step(Grounded(25f, lean: 20f), Dt);
+            Assert.IsTrue(m.GripStepActive);
 
             m.Start(ScenarioKind.LowSide);
             var upright = Grounded(25f, lean: 3f); upright.Crashed = true;
             m.Step(upright, Dt);
             Assert.IsFalse(m.Result.Passed, "a crash while upright is not a low-side");
+        }
+
+        [Test]
+        public void LowSide_IsAGuaranteedFall_ForTheTyreModel()
+        {
+            var th = new ScenarioThresholds();
+            var def = ScenarioCatalog.Get(ScenarioKind.LowSide);
+            foreach (var id in new[] { BikeCatalog.StarterBikeId, BikeCatalog.Raiton1000R })
+            {
+                var spec = BikeCatalog.Get(id);
+                var tyres = new TireModel(spec);
+                tyres.SetWarmup01(1f);
+                float step = th.LowSideGripStepLeanDeg;
+                Assert.Less(tyres.HoldableLeanDeg(1f, 1f, 1f), step, id + ": a wet tyre cannot hold the lean, even used to the last bit");
+
+                // The dry lean really gets there within the time the script gives it...
+                float dry = tyres.HoldableLeanDeg(0f, 1f, new LeanModel(spec).Config.GripLeanUtilisation);
+                var sim = new LeanResponseSimulator(spec, new LeanModel(spec));
+                var cfg = sim.Config; cfg.GripLeanLimitDeg = dry; sim.Config = cfg;
+                sim.Reset(def.StartSpeedMs);
+                float reached = -1f;
+                for (float t = 0f; t < th.LowSideLeanTimeoutS && reached < 0f; t += cfg.Dt) { sim.Step(1f); if (sim.LeanDeg >= step) reached = t; }
+                Assert.Greater(reached, 0f, id + ": the full-steer lean gets past " + step + " deg (limit " + dry + ", got " + sim.LeanDeg + ")");
+
+                // ...and the front brake locks the front wheel there, with the whole weight of the bike on it.
+                float weight = spec.TotalMassKg * MathUtil.Gravity;
+                float mu = tyres.FrictionCoefficient(weight, tyres.FrontReferenceLoadN, step, 1f, 1f);
+                Assert.Greater(spec.frontBrakeTorqueNm * th.LowSideFrontBrake, mu * weight * spec.wheelRadiusM, id + ": without ABS the front locks");
+                // A locked wheel's slip is far past the point where the crash system calls a front washout (lean gate 30 deg).
+                Assert.Greater(1f / new TireModel(spec).Config.ForwardExtremumSlip, CrashDetector.Settings.Default.FrontSlipSlide);
+                Assert.Greater(step, CrashDetector.Settings.Default.Thresholds.FrontSlipLeanDeg);
+            }
         }
 
         // ---------------------------------------------------------------- pass rules and robustness

@@ -301,7 +301,7 @@ namespace NoHesi.Tests.Progression
         {
             string json = "{\"version\":2,\"settings\":{\"autoGearbox\":false,\"abs\":false,\"stabilityAssist\":true,\"chill\":true,\"tractionControl\":false,"
                 + "\"qualityPreset\":\"ultra\",\"rainQuality\":\"Low\",\"environmentVolume\":0.3,\"effectsVolume\":0.4,\"uiVolume\":0.5,"
-                + "\"resolutionWidth\":2560,\"resolutionHeight\":1440,\"fullscreen\":false,"
+                + "\"resolutionWidth\":2560,\"resolutionHeight\":1440,\"fullscreen\":false,\"expertSteering\":true,\"rumbleIntensity\":7,\"minimalHud\":true,"
                 + "\"bindings\":[{\"action\":\"Pause\",\"value\":\"P\"}],\"gamepadBindings\":{\"Steer\":\"axis:-JoyAxis3\",\"Bogus\":7}},"
                 + "\"lastRun\":{\"seed\":-12,\"distanceM\":800.5,\"money\":-40,\"cause\":\"Caught\"}}";
             var d = SaveSerializer.Deserialize(json);
@@ -313,6 +313,11 @@ namespace NoHesi.Tests.Progression
             Assert.AreEqual(GraphicsTier.Low, s.EffectiveRainTier);
             Assert.AreEqual(0.3f, s.environmentVolume, 1e-6f); Assert.AreEqual(0.4f, s.effectsVolume, 1e-6f); Assert.AreEqual(0.5f, s.uiVolume, 1e-6f);
             Assert.AreEqual(2560, s.resolutionWidth); Assert.AreEqual(1440, s.resolutionHeight); Assert.IsFalse(s.fullscreen);
+            Assert.IsTrue(s.expertSteering); Assert.IsTrue(s.minimalHud);
+            Assert.AreEqual(1f, s.rumbleIntensity, 1e-6f, "clamped");
+            var older = SaveSerializer.Deserialize("{\"version\":2,\"settings\":{\"abs\":false}}").settings;
+            Assert.IsFalse(older.expertSteering); Assert.IsFalse(older.minimalHud);
+            Assert.AreEqual(0.7f, older.rumbleIntensity, 1e-6f, "a save from before the setting existed keeps the default");
             Assert.AreEqual("P", GameSettingsData.GetBinding(s.bindings, "Pause"), "the array-of-rows shape is accepted too");
             Assert.AreEqual("axis:-JoyAxis3", GameSettingsData.GetBinding(s.gamepadBindings, "Steer"));
             Assert.AreEqual(1, s.gamepadBindings.Count, "non-string values are dropped");

@@ -154,9 +154,6 @@ namespace NoHesi.Tests.PlayMode
             float separation = Vector3.Distance(crash.Ragdoll.Pelvis.worldCenterOfMass, bike.Body.worldCenterOfMass);
             Assert.Greater(separation, 2f, "pelvis distance from the bike: " + separation);
             Assert.AreEqual(1, crashes.Count, "still exactly one Crashed event");
-            Vector3 focus = crash.CrashCameraFocus;
-            Vector3 expected = (bike.Body.worldCenterOfMass + crash.Ragdoll.Pelvis.worldCenterOfMass) * 0.5f;
-            Assert.Less(Vector3.Distance(focus, expected), 0.01f, "camera focus is the mid-point");
             Assert.Greater(crash.Ragdoll.ImpactCount, 0, "body parts reported impacts for the audio");
             for (int i = 0; i < RiderRagdoll.PartCount; i++)
                 Assert.IsFalse(crash.Ragdoll.IgnoresBike((RiderRagdoll.Part)i), (RiderRagdoll.Part)i + " is clear of the bike and collides with it again");

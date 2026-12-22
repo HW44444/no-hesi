@@ -1061,7 +1061,8 @@ namespace NoHesi
             MountedContact?.Invoke(other, part, normal);
         }
 
-        internal void ReportImpact(float impulsePerKg)
+        /// <summary>A released body part hit something (called by RagdollPart; tests can inject one without physics).</summary>
+        public void ReportImpact(float impulsePerKg)
         {
             impactCount++;
             Impact?.Invoke(impulsePerKg);

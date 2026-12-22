@@ -6,18 +6,15 @@ namespace NoHesi
     /// <summary>
     /// Gamepad rumble (design §3.2): feeds the Core RumbleModel with the bike's telemetry (engine load, tyre slip,
     /// suspension bumps, gear changes), near-miss events and the police threat, behind an intensity slider, and
-    /// publishes the two motor values. The legacy Input Manager this project is built against has no vibration API
-    /// and the Input System package is not available to the compile check, so the driver stops at the published
-    /// values: an input backend that can vibrate resolves the driver (GameServices.Get&lt;RumbleDriver&gt;()), reads
-    /// LowMotor / HighMotor every frame and sets the pad's motors; without one the values are still visible for
-    /// debugging and tests.
+    /// publishes the two motor values every frame. <see cref="PadVibration"/> sends them to the pad; the intensity is the
+    /// saved setting's (RiderAssistApplier).
     /// </summary>
     [DefaultExecutionOrder(90)]
     [DisallowMultipleComponent]
     public sealed class RumbleDriver : MonoBehaviour
     {
         [Header("Intensity")]
-        [Tooltip("Player's rumble intensity slider (0 = off).")] [Range(0f, 1f)] public float intensity = 0.7f;
+        [Tooltip("Rumble intensity (0 = off). Overwritten from the saved setting (GameSettingsData.rumbleIntensity) when there is a save.")] [Range(0f, 1f)] public float intensity = 0.7f;
         [Tooltip("Stop rumbling once the rider has crashed.")] public bool silentWhenCrashed = true;
 
         [Header("Model")]

@@ -42,6 +42,21 @@ namespace NoHesi.Tests.UI
         }
 
         [Test] public void PixelsPerMeter() { Assert.AreEqual(0.5f, MinimapMath.PixelsPerMeter(100f, 200f), 1e-6f); Assert.AreEqual(0f, MinimapMath.PixelsPerMeter(100f, 0f)); }
+        [Test]
+        public void Lanes_NarrowAlongEveryTaper()
+        {
+            // 3 lanes, one drops at 100-160 m, another at 300-360 m, one comes back at 500-560 m.
+            float[] start = { 100f, 300f, 500f, 9999f }, change = { -1f, -1f, 1f, -1f };
+            float At(float d) => MinimapMath.LanesAt(3f, start, change, 3, 60f, d);
+            Assert.AreEqual(3f, At(0f)); Assert.AreEqual(3f, At(100f));
+            Assert.AreEqual(2.5f, At(130f), 1e-5f, "half way through the taper");
+            Assert.AreEqual(2f, At(200f), 1e-5f); Assert.AreEqual(1f, At(400f), 1e-5f); Assert.AreEqual(2f, At(600f), 1e-5f);
+            Assert.AreEqual(1f, MinimapMath.LanesAt(1f, start, change, 2, 60f, 1000f), "never less than one lane");
+            Assert.IsFalse(float.IsNaN(MinimapMath.LanesAt(3f, start, change, 3, 0f, 100f)), "a taper without length is a step");
+            float prev = float.MaxValue;
+            for (float d = 80f; d < 180f; d += 5f) { float w = MinimapMath.RoadWidthPx(At(d), 3.6f, 0.5f, 2f, 14f); Assert.LessOrEqual(w, prev); prev = w; }
+        }
+
         [Test] public void PlayerCenter() { Assert.AreEqual(100f, MinimapMath.PlayerCenterY(200f, 0f), 1e-6f); Assert.AreEqual(155f, MinimapMath.PlayerCenterY(200f, 0.55f), 1e-4f); Assert.AreEqual(200f, MinimapMath.PlayerCenterY(200f, 2f), 1e-6f); }
 
         [Test]

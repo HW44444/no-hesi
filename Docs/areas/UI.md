@@ -57,9 +57,7 @@ UiNavigation (0)            focus-group stack; keys, d-pad and stick move the hi
   `Font`, `Navigation`. The panel's theme is `Assets/Resources/UnityDefaultRuntimeTheme.tss` (the default runtime theme,
   `@import url("unity-theme://default")`; its `.meta` names the `ThemeStyleSheetImporter`, and `Tools/gen-meta.py` writes
   that importer for `.tss` / `.uss` / `.uxml`). A missing theme logs a warning and the UI still works, because `UiStyle`
-  styles the parts of the built-in controls inline. When the saved preset is Ultra and its quality level is active,
-  the preset's extras are added once per scene through `DisplaySettingsApplier.ApplyPresetExtras` (`applyPresetExtras`);
-  the level, vsync and frame cap are applied by the scene bootstraps. `createLegacyEventSystem` adds a uGUI `EventSystem` + `StandaloneInputModule` **only if**
+  styles the parts of the built-in controls inline. The quality level, vsync and frame cap are applied by the scene bootstraps. `createLegacyEventSystem` adds a uGUI `EventSystem` + `StandaloneInputModule` **only if**
   `UnityEngine.UI` is present (types resolved by name; the project's compile check has no uGUI). Without it, UI
   Toolkit's own runtime event system delivers the pointer.
 * **`UiStyle`** – palette and builders: `MakeLabel`, `MakeButton` (hover + focus ring; the click action is kept in
@@ -78,17 +76,22 @@ UiNavigation (0)            focus-group stack; keys, d-pad and stick move the hi
   or destroyed (a rebuilt bike is picked up again).
   Subscribes to `RunEvents.Notification / NearMiss / LaneSplit / WheelieEnded / RunStarted / RunEnded`.
   Notifications go to the toast column (top centre, bottom edge at 29 % of the height, the newest three); near miss,
-  lane split and wheelie rewards fly in under the money readout, so the central 40 % × 40 % stays clear. Popups show
+  lane split and wheelie rewards fly in under the money readout from where the event is on the screen (the vehicle just
+  passed, or the bike; from the edge on its side when it is behind the camera). `PopupFlight` (Core) takes them around
+  the central 40 % × 40 %, which stays clear, and a popup that merges with the one before stays in its place. Popups show
   what is really paid (halved in chill mode, nothing once the run has ended). A crash or loop-out is announced by the
   crash system's notification only. Between the police verdict and the end of the run the full-screen CAUGHT overlay
   (design §10.4) is up. The odometer is the lifetime distance at the start of the run plus the run's distance.
   The upcoming strip leaves out the segment the bike is already in, takes a lane drop's side from a sample at the
   taper (the player's own sample only looks 150 m ahead), and counts in feet in MPH mode. The visor overlay uses
   `HelmetOverlay.GenerateDroplets` for its texture and is hidden in first person when the camera's overlay exists.
+  The minimap draws the road as wide as its lanes, and a lane drop as an orange taper: the widths come from the lane count
+  at the near end plus the lane changes `GetUpcomingEvents` announces, each spread over `LaneTaperLengthM`.
+  *Minimal HUD* (design §13.1) follows `GameSettingsData.minimalHud` live; `SetMinimalHud` fixes it from code.
   *Units action* (design §3.1): `RiderInput.UnitsToggle` (U / d-pad down) is seen through the controller's
   `LastInput` in `TelemetryUpdated` (or edge-polled without a controller) and calls `ToggleUnits()`, which flips
   `settings.speedUnit` and toasts the new unit; the save file is written once the run is paused or over (or the HUD goes
-  away), never while riding, because the write is synchronous. A pending "save was reset" notice of the
+  away), never while riding, because the write is synchronous. A pending load notice (save reset, restored or not opened) of the
   `SaveSystem` is shown as a toast when the player reaches a run before any menu.
 * **`PauseMenuController`** – follows `RunDirector.PauseChanged`; without a director it toggles `Time.timeScale`
   itself from `RiderInput.Pause`. While shown it sets `director.handlePause = false` and `Resume()` consumes the
@@ -104,8 +107,9 @@ UiNavigation (0)            focus-group stack; keys, d-pad and stick move the hi
   keyboard and gamepad for `inputLockoutS` and until the riding keys are released (Space and A / D are menu keys too).
 * **`MainMenuController`** – Ride, Garage, Shop, Stats, Settings, Quit (design §13.2): `Ride`, `OpenGarage`,
   `OpenShop` (loads the Shop scene, or opens the `ShopController` overlay when the scene is not in the build or
-  `shopAsOverlay`), `OpenStats`, `OpenSettings`, `Quit`, `Refresh`. When the boot scene had to reset a damaged save,
-  the `SaveSystem`'s pending notice is shown here as a dialog with an OK button (`showSaveRecoveryNotice`).
+  `shopAsOverlay`), `OpenStats`, `OpenSettings`, `Quit`, `Refresh`. When the boot scene could not load the save
+  normally, the `SaveSystem`'s pending notice is shown here under its own title (reset, previous save restored, not
+  opened) as a dialog with an OK button (`showSaveRecoveryNotice`).
 * **`GarageController`** – `Show(onClose)` / `Hide()` / `Step(±1)` / `Focus(bikeId)`. The owned bikes as a carousel
   (◄ / ► and one chip per bike), the focused bike's nine stat bars with measured values (`BikeStatsCalculator`),
   fitted upgrade tiers, equipped gear, Select, and the next-run options (camera, automatic gearbox, ABS, stability,
@@ -123,19 +127,18 @@ UiNavigation (0)            focus-group stack; keys, d-pad and stick move the hi
   second press on the same button within `confirmTimeoutS` (`ConfirmLatch`; the button reads "Confirm $…?").
 * **`SettingsController`** – `Show(onClose)` / `Hide()` / `ApplyToSystems(GameSettingsData)`; `applySavedOnStart`
   for a boot scene. Gameplay: units, camera, automatic gearbox, ABS, stability, wheelie assist, traction control,
-  chill, minimap. Graphics: quality preset Low … Ultra, resolution (the display's modes, or native), fullscreen,
+  chill, Expert steering, Minimal HUD, minimap. Graphics: quality preset Low … Ultra, resolution (the display's modes, or native), fullscreen,
   vsync, frame cap, motion blur, rain quality. Audio: master, engine, environment, effects, UI, ambience.
-  Controls: steer sensitivity, weight inversion and the rebinding table: a keyboard button and (where one exists) a
+  Controls: steer sensitivity, gamepad rumble, weight inversion and the rebinding table: a keyboard button and (where one exists) a
   gamepad button per action. Selecting one starts a capture ("Press a key…" / "Button or axis…"): navigation is
   suspended, the press that opened it must be released, then the first key (keyboard), joystick button or generic
   joystick axis that moves `captureAxisThreshold` from its resting value (`JoyAxis1…10` in the Input Manager; the
   direction is stored as the sign) is bound; Escape or `captureTimeoutS` cancels. A key that was already bound swaps
   with the action that had it, and so does a gamepad control (`RebindPadExclusive`; an analogue action cannot take a
   button in exchange and keeps its axis). Bindings go into `GameSettingsData.bindings` / `gamepadBindings` and are applied to
-  the live `LegacyInputSource` at once.
+  the live `LegacyInputSource` at once. The status line says "Saved" only when the write succeeded (`SaveSystem.LastError`).
 * **`DisplaySettingsApplier`** – `Apply`: quality level for the preset, vsync, frame cap (the Settings screen, on
-  every change). `ApplyPresetExtras`: Ultra is the top quality level with the LOD bias ×1.5 and (built-in pipeline)
-  shadow distance ×4/3; the unscaled values are restored before a level change and on quit. `ApplyResolution`:
+  every change); each of the four presets has a quality level of its own. `ApplyResolution`:
   resolution / fullscreen, only when the player changes them in Settings (Unity restores the last screen mode at
   launch by itself).
 * **`UiNavigation`** – `Push(name, onCancel, columns, lockoutS)`, `Pop(group)`, `Add(group, element)`, `ClearItems`,
@@ -168,12 +171,12 @@ object on demand) in the menu scene; `ShopController` with `startVisible` in the
 |---|---|---|
 | `textRefreshHz` | text coalescing rate | 20–30 |
 | `edgeMargin`, `speedFontSize`, `smallFontSize`, `gearFontSize` | layout | 36 / 112 / 24 / 60 |
-| `minimalHud` | only speed, police and wheelie gauge | off |
+| `minimalHud`, `useSavedMinimalHud` | only speed, police and wheelie gauge; follow the saved setting | off / on |
 | `useSavedUnits` | read the unit from the save every tick | on |
 | `tachSizePx`, `tachThicknessPx`, `tachStartDeg`, `tachSweepDeg`, `tachHeadroom` | dial geometry; −135°/270° is a classic 3/4 dial; 280 px keeps the dial below the central 40 % of the screen | 280 / 10 / −135 / 270 / 0.08 |
 | `redlineWarnFraction`, `limiterFlashHz` | colour ramp start, limiter flash | 0.9 / 8 |
 | `minimapSizePx`, `minimapExtentMinM/MaxM`, `minimapExtentSpeedMs` | map size and speed zoom; the road ahead of the marker is (1 + look-ahead) × extent: 1.55 × 650 ≈ 1 km at speed, 250 m at rest | 240 / 160 / 650 / 70 |
-| `minimapLookAhead`, `minimapBehindM`, `minimapStepM`, `minimapRefreshHz` | anchor, tail, sampling, refetch | 0.55 / 120 / 10 / 10 |
+| `minimapLookAhead`, `minimapBehindM`, `minimapStepM`, `minimapRefreshHz`, `minimapTaperFallbackM` | anchor, tail, sampling, refetch, taper length for a road that does not say | 0.55 / 120 / 10 / 10 / 60 |
 | `upcomingLookaheadM`, `upcomingDistanceStepM/Ft`, `upcomingUrgentM` | strip range, rounding (m / ft), highlight | 600 / 10 / 50 / 300 |
 | `upcomingMinAheadM`, `upcomingDropResampleM` | nearer events count as reached; when a row asks for the drop side again | 5 / 5 |
 | `policeTagAbove`, `policeStrobeAbove`, `policePulseHz`, `policeStrobeHz`, `policeBorderPx` | §10.4 thresholds | 0.4 / 0.7 / 1.5 / 4 / 12 |
@@ -181,7 +184,7 @@ object on demand) in the menu scene; `ShopController` with `startVisible` in the
 | `gaugeHeightPx`, `gaugeWidthPx`, `gaugeCautionAt`, `gaugeDangerAt`, `gaugeTop`, `gaugeFadeInS/OutS`, `gaugeLeanFollow` | §7.7 indicator; `gaugeTop` is θ/θ_b at the top of the bar | 80 / 30 / 0.85 / 1.0 / 1.3 / 0.1 / 0.6 / 0.5 |
 | `moneyCountFraction`, `moneyMinRate` | tick-up feel (higher = snappier) | 4 / 60 |
 | `toastCapacity`, `toastMaxVisible`, `toastHoldS`, `toastFadeS`, `toastFontSize`, `toastBottomFraction` | notification toasts (hold + fade = 1.5 s; hold and fade also apply to the popups); the column grows upward from its bottom edge | 6 / 3 / 1.0 / 0.5 / 34 / 0.29 |
-| `showRewardPopups`, `rewardMaxVisible`, `rewardFontSize`, `rewardFlyInS`, `rewardFlyFromPx` | reward popups under the money | on / 3 / 26 / 0.25 / (260, 110) |
+| `showRewardPopups`, `rewardMaxVisible`, `rewardFontSize`, `rewardFlyInS`, `rewardFlyFromPx`, `nearMissSideM` | reward popups under the money; the last two only when the event has no place on the screen or the vehicle is gone | on / 3 / 26 / 0.4 / (260, 110) / 1.5 |
 | `visorOverlay`, `visorMaxAlpha`, `visorThirdPersonOnlyWithHelmetOverlay`, `visorTextureSize`, `visorDropletCount`, `visorSeed` | droplet overlay | on / 0.5 / on / 256 / 180 / 11 |
 
 **PauseMenuController**: `mainMenuSceneName`, `handleInputWithoutDirector`, `confirmDestructive`, `confirmTimeoutS` (3),
@@ -204,10 +207,10 @@ label caching, rating/percent clamps, end-reason titles and descriptions, int ca
 fraction monotonicity, dial angles, arc points in all quadrants, segment counts, limiter duty cycle, redline blend;
 wheelie normalisation, marker/tick coincidence at θ_b, zone thresholds, monotonic colour blend, fade timings;
 minimap heading, projection for every heading (ahead = up, right = right), extent scaling, anchor, inside/clamp,
-road width; count-up convergence (exact landing, monotone, bounded step counts), min rate, retargeting over 5000
+road width, lanes along the tapers; popup flight (from every point of the screen, never over the middle, no jumps); count-up convergence (exact landing, monotone, bounded step counts), min rate, retargeting over 5000
 random steps; toast lifecycle, alpha continuity, overflow, merging, 5000-push bound; police warning tiers, clamps,
 pulse bounds, strobe duty; upcoming arrows/labels/curve classes/rounding/urgency/relevance; settings quality mapping
-round trips (Ultra shares the top level), snapping, cycles, resolution cycling, rain quality; the shop comparison
+round trips, every preset with a level and pipeline asset of its own in the project files, snapping, cycles, resolution cycling, rain quality; the shop comparison
 terms (text, sign, better / worse, units) and the purchase confirmation latch; spatial and reading-order navigation
 (tab rows, card grids, two-column forms, disabled items, wrap), key repeat, the input gate; beaten personal bests and
 their badges; notification kinds; gamepad binding clashes and swaps.
@@ -224,7 +227,7 @@ and a capture suspends navigation; the units action flips the saved unit and def
 `UiNavigationPlayTests` covers the event path: one activation per Submit for a button and a toggle (also while
 suspended), highlight and focus across push / pop, the lock-out, markers surviving focus changes, every shop button in
 the focus group, tab switching, the highlight kept across a purchase and a carousel step, the shop overlay built once;
-the upcoming strip (left lane drop from 400 m, relabelled curves, passed segments, feet), a hidden minimap, the odometer
+the upcoming strip (left lane drop from 400 m, relabelled curves, passed segments, feet), the drawn tapers and a hidden minimap, the odometer
 after the run is credited, a disabled and re-enabled HUD, a replaced bike, the CAUGHT overlay, popup amounts in chill
 mode, the toast column's place, mesh winding, summary badges, the pause menu re-enabled while paused, pad swaps.
 
@@ -236,13 +239,10 @@ mode, the toast column's place, mesh winding, summary badges, the pause menu re-
 * A uGUI `EventSystem` + `StandaloneInputModule` is created only when the `UnityEngine.UI` package is present in
   the player (resolved by reflection; the package is not available to the compile check). Without it UI Toolkit's
   `DefaultEventSystem` delivers the pointer. In both cases keyboard and gamepad navigation is `UiNavigation`'s.
-* The design's "Minimal HUD" is an Inspector/runtime toggle on `HudController` (`minimalHud`), not a persisted setting.
 * Rebinding covers one keyboard key per action and one gamepad control per action. The fixed alternate keys of
   `InputBindings` (arrow keys, left shift) are not rebindable; an alternate gives way when its key is bound to an
   action. Gamepad axis capture reads the ten generic `JoyAxisN` entries of the Input Manager (joystick axes 1–10 of any
   pad). The menu keys of `UiNavigation` are Inspector fields, not part of the rebinding table.
-* The Ultra preset shares the High quality level (the project ships three URP assets): it adds LOD bias and the
-  largest rain budget; under URP the shadow distance belongs to the pipeline asset and stays at High's 150 m.
 * The garage's bike chips select which bike the detail panel shows; the 3D showcase bike behind the menu belongs to
   the Scenes area and changes when that area rebuilds it for the new selection.
 * Money toasts and the money/distance counters allocate one short string per displayed change (≤ 30/s during a
@@ -251,11 +251,9 @@ mode, the toast column's place, mesh winding, summary badges, the pause menu re-
   with `IWeatherState.VisorDroplets` and does not simulate droplets running down the visor (the Camera area's
   `HelmetOverlay` does, in first person).
 * Minimap traffic dots come from `TrafficManager.Active` (the pooled civilian list) and police dots from
-  `PoliceSystem`'s pool; vehicles from other sources are not shown. Lane-drop tapers are marked at the taper start
-  as orange dots rather than drawn as tapers.
+  `PoliceSystem`'s pool; vehicles from other sources are not shown.
 * The cause line quotes the crash speed and what was hit by layer (traffic, police car, roadside) from
   `RunSummary.crashSpeedMs` / `crashObjectTag`; the vehicle type ("a box truck") is not recorded.
-* Reward popups fly in from a fixed offset on the road side, not from the event's own screen position (design §13.1).
 * Notification texts written by other areas ("10 KM  +$500") are not converted in MPH mode.
 * Scene names default to `MainMenu` / `Gameplay` / `Shop`; a scene missing from the build settings is reported in
   the console and the menu stays where it is (the shop then opens as an overlay).

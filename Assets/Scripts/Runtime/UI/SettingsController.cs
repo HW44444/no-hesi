@@ -108,13 +108,19 @@ namespace NoHesi.UI
             if (dirtyTimer <= 0f) FlushSave();
         }
 
+        /// <summary>Text of the status line under the settings ("Saved", "Changed", ...; empty before the screen was built).</summary>
+        public string StatusText => statusLabel != null ? statusLabel.text : "";
+
+        /// <summary>Writes the changed settings and says whether that worked: a SaveSystem never throws, it leaves the reason in LastError.</summary>
         void FlushSave()
         {
             if (!dirty) return;
             dirty = false;
             var save = GameServices.Save;
             if (save != null) save.Save();
-            if (statusLabel != null && visible) statusLabel.text = "Saved";
+            if (statusLabel == null || !visible) return;
+            bool failed = save is SaveSystem file && file.LastError.Length > 0;
+            statusLabel.text = save == null ? "" : failed ? "Applied, but could not be saved to disk" : "Saved";
         }
 
         static GameSettingsData CurrentSettings()
@@ -160,6 +166,8 @@ namespace NoHesi.UI
             ToggleRow("Wheelie assist", s.wheelieAssist, v => { var d = CurrentSettings(); d.wheelieAssist = v; Commit(d); });
             ToggleRow("Traction control (bikes with the tier 3 ECU)", s.tractionControl, v => { var d = CurrentSettings(); d.tractionControl = v; Commit(d); });
             ToggleRow("Chill mode (easier, half money; from the next run)", s.chill, v => { var d = CurrentSettings(); d.chill = v; Commit(d); });
+            ToggleRow("Expert steering (you push the bars: countersteer)", s.expertSteering, v => { var d = CurrentSettings(); d.expertSteering = v; Commit(d); });
+            ToggleRow("Minimal HUD (speed, police and wheelie arc only)", s.minimalHud, v => { var d = CurrentSettings(); d.minimalHud = v; Commit(d); });
             ToggleRow("Show minimap", s.showMinimap, v => { var d = CurrentSettings(); d.showMinimap = v; Commit(d); });
 
             // ---- Graphics ----
@@ -183,6 +191,7 @@ namespace NoHesi.UI
             // ---- Controls ----
             Section("CONTROLS");
             SliderRow("Steer sensitivity", steerSensitivityMin, steerSensitivityMax, s.steerSensitivity, v => { var d = CurrentSettings(); d.steerSensitivity = SettingsMath.Snap(v, steerSensitivityMin, steerSensitivityMax, 0.05f); Commit(d); });
+            SliderRow("Gamepad rumble", 0f, 1f, s.rumbleIntensity, v => { var d = CurrentSettings(); d.rumbleIntensity = SettingsMath.Snap(v, 0f, 1f, volumeStep); Commit(d); });
             ToggleRow("Invert rider weight", s.invertRiderWeight, v => { var d = CurrentSettings(); d.invertRiderWeight = v; Commit(d); });
             if (showBindings) BuildBindings();
 
@@ -695,29 +704,14 @@ namespace NoHesi.UI
     }
 
     /// <summary>
-    /// Applies the display part of <see cref="GameSettingsData"/> to Unity. <see cref="Apply"/> (the Settings
-    /// screen, on every change): the quality level of the preset, vsync and frame cap, the same values the scene
-    /// bootstraps apply at scene start. <see cref="ApplyPresetExtras"/>: the project ships three quality levels,
-    /// so the Ultra preset is the top level with the LOD bias and (built-in pipeline) shadow distance scaled up;
-    /// the unscaled values are put back before the level changes and when the application quits, so the scaling
-    /// never accumulates (QualitySettings edits persist in the Editor). <see cref="ApplyResolution"/>: resolution
-    /// and fullscreen, only when the player changes them (Unity itself restores the last screen mode at launch).
+    /// Applies the display part of <see cref="GameSettingsData"/> to Unity. <see cref="Apply"/> (the Settings screen, on
+    /// every change): the quality level of the preset, vsync and frame cap, the same values the scene bootstraps apply
+    /// at scene start. <see cref="ApplyResolution"/>: resolution and fullscreen, only when the player changes them (Unity
+    /// itself restores the last screen mode at launch).
     /// </summary>
     public static class DisplaySettingsApplier
     {
-        static bool ultraApplied, quitHooked;
-        static float baseLodBias, baseShadowDistance;
-
-        /// <summary>True while the Ultra scales are on top of the current quality level.</summary>
-        public static bool UltraApplied => ultraApplied;
-
-        [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
-        static void ResetStatics()
-        {
-            ultraApplied = false; quitHooked = false;
-        }
-
-        /// <summary>Quality level (with the Ultra extras), vsync and frame cap.</summary>
+        /// <summary>Quality level, vsync and frame cap.</summary>
         public static void Apply(GameSettingsData s)
         {
             if (s == null) return;
@@ -725,36 +719,10 @@ namespace NoHesi.UI
             if (levels > 0)
             {
                 int level = SettingsMath.QualityLevelFor(s.graphicsTier, levels);
-                if (QualitySettings.GetQualityLevel() != level)
-                {
-                    RestoreUltra();                       // the scaled values belong to the level being left
-                    QualitySettings.SetQualityLevel(level, true);
-                }
+                if (QualitySettings.GetQualityLevel() != level) QualitySettings.SetQualityLevel(level, true);
             }
-            ApplyPresetExtras(s);
             QualitySettings.vSyncCount = s.vsync ? 1 : 0;
             Application.targetFrameRate = s.vsync ? -1 : (s.targetFrameRate > 0 ? s.targetFrameRate : -1);
-        }
-
-        /// <summary>
-        /// The Ultra preset's extras on top of the active quality level. Does nothing unless that level is the one
-        /// the saved preset maps to (a scene whose bootstrap was told not to touch the display keeps its level and
-        /// gets no extras), and never changes the level, vsync or frame cap itself.
-        /// </summary>
-        public static void ApplyPresetExtras(GameSettingsData s)
-        {
-            if (s == null) return;
-            int levels = QualitySettings.names != null ? QualitySettings.names.Length : 0;
-            bool wantUltra = s.graphicsTier == GraphicsTier.Ultra && levels > 0
-                             && QualitySettings.GetQualityLevel() == SettingsMath.QualityLevelFor(GraphicsTier.Ultra, levels);
-            if (!wantUltra) { RestoreUltra(); return; }
-            if (ultraApplied) return;
-            baseLodBias = QualitySettings.lodBias;
-            baseShadowDistance = QualitySettings.shadowDistance;
-            QualitySettings.lodBias = baseLodBias * SettingsMath.UltraLodBiasScale;
-            QualitySettings.shadowDistance = baseShadowDistance * SettingsMath.UltraShadowDistanceScale;
-            ultraApplied = true;
-            if (!quitHooked) { quitHooked = true; Application.quitting += RestoreUltra; }
         }
 
         /// <summary>Switches to the saved resolution (0 × 0 = the display's native one) and fullscreen mode.</summary>
@@ -767,14 +735,6 @@ namespace NoHesi.UI
             if (w <= 0 || h <= 0) return;
             if (Screen.width == w && Screen.height == h && Screen.fullScreen == s.fullscreen) return;
             Screen.SetResolution(w, h, s.fullscreen);
-        }
-
-        static void RestoreUltra()
-        {
-            if (!ultraApplied) return;
-            QualitySettings.lodBias = baseLodBias;
-            QualitySettings.shadowDistance = baseShadowDistance;
-            ultraApplied = false;
         }
     }
 }

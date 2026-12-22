@@ -84,11 +84,15 @@ namespace NoHesi.Tests.Scenes
         [Test]
         public void LoopCurvature_IsOneOverRadius_AndUnderTheLeanCap()
         {
-            var s = new PhysicsTestTrackSettings { LoopRadiusM = 320f };
+            var s = new PhysicsTestTrackSettings();
             float k = PhysicsTestTrack.LoopCurvature(s);
-            Assert.AreEqual(1f / 320f, k, 1e-7f);
+            Assert.AreEqual(1f / 410f, k, 1e-7f, "the default radius is the one that is built, not a value the cap overrides");
             Assert.LessOrEqual(k, PhysicsTestTrack.CurvatureCap(s));
-            Assert.AreEqual(RoadLayoutGenerator.MaxSafeCurvature(60f, 50f), PhysicsTestTrack.CurvatureCap(s), 1e-9f);
+            var layout = new RoadLayoutGenerator(1).Settings;
+            Assert.AreEqual(layout.MaxLeanDeg, s.MaxLeanDeg, 1e-6f, "the road layout's own limits");
+            Assert.AreEqual(layout.DesignSpeedMs, s.DesignSpeedMs, 1e-6f);
+            Assert.AreEqual(1f / 450f, PhysicsTestTrack.LoopCurvature(new PhysicsTestTrackSettings { LoopRadiusM = 450f }), 1e-7f);
+            Assert.AreEqual(RoadLayoutGenerator.MaxSafeCurvature(60f, 42f), PhysicsTestTrack.CurvatureCap(s), 1e-9f);
         }
 
         [Test]
@@ -105,12 +109,12 @@ namespace NoHesi.Tests.Scenes
         [Test]
         public void LoopLength_GivesTheRequestedTurnThroughTheMeanCurvature()
         {
-            var s = new PhysicsTestTrackSettings { LoopRadiusM = 320f, LoopTurnDeg = 150f, CurveEaseFraction = 0.25f };
+            var s = new PhysicsTestTrackSettings { LoopRadiusM = 450f, LoopTurnDeg = 150f, CurveEaseFraction = 0.25f };
             float length = PhysicsTestTrack.LoopLengthM(s);
             float meanK = PhysicsTestTrack.LoopCurvature(s) * PhysicsTestTrack.MeanCurvatureFraction(s);
             Assert.AreEqual(0.75f, PhysicsTestTrack.MeanCurvatureFraction(s), 1e-6f);
             Assert.AreEqual(150f * MathUtil.Deg2Rad, meanK * length, 1e-4f, "turn = mean curvature x length");
-            Assert.AreEqual(150f * MathUtil.Deg2Rad * 320f / 0.75f, length, 1e-2f);
+            Assert.AreEqual(150f * MathUtil.Deg2Rad * 450f / 0.75f, length, 1e-2f);
         }
 
         [Test]

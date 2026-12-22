@@ -48,7 +48,7 @@ namespace NoHesi.Scenes
         [Tooltip("Procedural audio rig (engine, bike, world, police, crash).")] public bool enableAudio = true;
         [Tooltip("Traffic manager with near-miss and lane-split detectors.")] public bool enableTraffic = true;
         [Tooltip("Police threat and pursuit cars.")] public bool enablePolice = true;
-        [Tooltip("Rider camera (chase/helmet, helmet overlay, motion blur driver, minimap camera).")] public bool enableCamera = true;
+        [Tooltip("Rider camera (chase/helmet, helmet overlay, motion blur driver).")] public bool enableCamera = true;
         [Tooltip("Bind the motion blur driver to a URP volume. Off (or without URP) the camera's speed lines take over.")] public bool enableMotionBlurVolume = true;
         [Tooltip("UI Toolkit root, HUD, pause menu and run summary.")] public bool enableUi = true;
         [Tooltip("Player tracker: streaming and world-bounds crash.")] public bool enablePlayerTracker = true;
@@ -172,7 +172,7 @@ namespace NoHesi.Scenes
             });
             if (enablePolice) Police = BootstrapUtil.AddConfigured<PoliceSystem>("Police", null, p => p.seed = roller.DeriveSeed(5));
 
-            // 7. Camera (builds its own helmet overlay, motion blur driver and minimap camera)
+            // 7. Camera (builds its own helmet overlay and motion blur driver; the minimap is the HUD's, drawn from the road)
             if (enableCamera)
             {
                 var camGo = new GameObject("RiderCamera");

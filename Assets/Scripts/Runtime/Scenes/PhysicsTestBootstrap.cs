@@ -21,7 +21,7 @@ namespace NoHesi.Scenes
         [Header("Track")]
         [Tooltip("Flat straight from the start pose to the loop (m). Design: 3 km.")] public float straightLengthM = 3000f;
         [Tooltip("The straight is planned in pieces of this length (m, whole metres; 0 = one piece). Each piece is its own road segment, so only the pieces near the start are built at once and the rest streams in and culls separately.")] public float straightPieceM = 500f;
-        [Tooltip("Radius of the constant-radius loop (m); clamped so the lean needed at the design speed stays under the cap.")] public float loopRadiusM = 320f;
+        [Tooltip("Radius of the constant-radius loop (m); raised if needed so the lean at the road's design speed stays under its limit (216 km/h at 42 degrees: 408 m).")] public float loopRadiusM = 410f;
         [Tooltip("Total turn of the loop (deg, + right). Clamped to a half turn (180): beyond it the tail would head back across the main straight.")] [Range(-180f, 180f)] public float loopTurnDeg = 180f;
         [Tooltip("Straight after the loop (m).")] public float tailStraightM = 600f;
         [Tooltip("Lanes in the direction of travel (1..4).")] [Range(1, 4)] public int lanes = 3;
@@ -51,7 +51,7 @@ namespace NoHesi.Scenes
         [Header("Presentation")]
         [Tooltip("Apply the saved graphics tier, v-sync and frame cap (the boot scene does this too; this scene is normally opened directly).")] public bool applyDisplaySettings = true;
         [Tooltip("Time of day of the test scene.")] public TimeOfDayPreset timeOfDay = TimeOfDayPreset.Day;
-        [Tooltip("Rider camera (chase/helmet, minimap).")] public bool enableCamera = true;
+        [Tooltip("Rider camera (chase/helmet).")] public bool enableCamera = true;
         [Tooltip("Bind the motion blur driver to a URP volume. Off (or without URP) the camera's speed lines take over.")] public bool enableMotionBlurVolume = true;
         [Tooltip("UI Toolkit root and HUD.")] public bool enableHud = true;
         [Tooltip("Procedural audio rig (engine, bike, crash).")] public bool enableAudio = true;

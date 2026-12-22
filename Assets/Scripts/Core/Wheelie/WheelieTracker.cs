@@ -11,7 +11,9 @@ namespace NoHesi.Core
     ///
     /// Landing quality maps the design's §7.6 pitch-rate bands onto 0..1: 1 at no rate, CleanLandingQuality (0.75) at
     /// LandingCleanRateDegS (60°/s), SlamLandingQuality (0.25) at LandingSlamRateDegS (140°/s) and on down to 0, so
-    /// 'quality ≤ 0.25' in the scorer and the economy is exactly the design's Slam (> 140°/s).
+    /// 'quality ≤ 0.25' in the economy is exactly the design's Slam (> 140°/s). The other half of §7.6, the fork bottoming in
+    /// the 0.1 s after the touchdown, is the landing judge's (LandingModel, stepped by the crash system): the wheelie does not
+    /// end while the judge is still watching, and its verdict caps the quality, so what is paid is what was judged.
     /// </summary>
     public sealed class WheelieTracker
     {
@@ -61,6 +63,12 @@ namespace NoHesi.Core
             public float BalanceAngleDeg;     // current balance point for the rider position
             public bool LoopOut;              // the loop-out detector fired this step
             public bool Crashed;              // any other crash
+            /// <summary>The landing judge is still watching the fork after this touchdown: the wheelie does not end before it has
+            /// decided. Leave false without a judge.</summary>
+            public bool LandingJudgePending;
+            /// <summary>The judge's latest verdict. Only read when it was seen watching since this touchdown (an older verdict belongs
+            /// to an older landing).</summary>
+            public LandingQuality JudgedLanding;
         }
 
         /// <summary>Landing quality at the Clean / Hard boundary (LandingCleanRateDegS).</summary>
@@ -93,6 +101,7 @@ namespace NoHesi.Core
         float durationS, sumPitch, sumSpeed, sumBalance, sumErr, errTime, maxAngle;
         bool wasGrounded;
         bool touchedDown;
+        bool judgeWatched;                  // the landing judge has been watching this touchdown
         float touchdownRate, touchdownSpeed, minSpeedSinceTouchdown, lastAirRate;
         float touchdownDistance, touchdownDuration;
         WheelieResult lastResult;
@@ -159,6 +168,7 @@ namespace NoHesi.Core
             durationS = sumPitch = sumSpeed = sumBalance = sumErr = errTime = maxAngle = 0f;
             wasGrounded = true;
             touchedDown = false;
+            judgeWatched = false;
             touchdownRate = touchdownSpeed = minSpeedSinceTouchdown = lastAirRate = 0f;
             touchdownDistance = touchdownDuration = 0f;
         }
@@ -236,7 +246,8 @@ namespace NoHesi.Core
                         wasGrounded = true;
                         groundedS += dt;
                         if (i.SpeedMs < minSpeedSinceTouchdown) minSpeedSinceTouchdown = i.SpeedMs;
-                        if (groundedS >= cfg.EndGroundedS)
+                        if (i.LandingJudgePending) judgeWatched = true;
+                        if (groundedS >= cfg.EndGroundedS && !i.LandingJudgePending)
                         {
                             Finalize(i, false, false);
                             return Event.Ended;
@@ -244,7 +255,7 @@ namespace NoHesi.Core
                         return Event.Updated;
                     }
                     // Airborne (again): a brief touch was a hop, keep going.
-                    if (wasGrounded) { touchedDown = false; groundedS = 0f; wasGrounded = false; }
+                    if (wasGrounded) { touchedDown = false; judgeWatched = false; groundedS = 0f; wasGrounded = false; }
                     Accumulate(i, dt);
                     airborneS += dt;
                     return Event.Updated;
@@ -286,6 +297,10 @@ namespace NoHesi.Core
             return MathUtil.Clamp01(rateTerm * speedTerm);
         }
 
+        /// <summary>Best landing quality a judged landing can have: a Hard one is at most CleanLandingQuality, a Slam at most SlamLandingQuality.</summary>
+        public static float QualityCap(LandingQuality judged)
+            => judged == Core.LandingQuality.Slam ? SlamLandingQuality : judged == Core.LandingQuality.Hard ? CleanLandingQuality : 1f;
+
         void Finalize(in Input i, bool loopedOut, bool crashed)
         {
             var r = new WheelieResult();
@@ -308,7 +323,7 @@ namespace NoHesi.Core
             {
                 r.LandingPitchRateDegS = MathUtil.Max(0f, -touchdownRate);
                 float speedDelta = MathUtil.Max(0f, touchdownSpeed - minSpeedSinceTouchdown);
-                r.LandingQuality = LandingQuality(r.LandingPitchRateDegS, speedDelta);
+                r.LandingQuality = MathUtil.Min(LandingQuality(r.LandingPitchRateDegS, speedDelta), judgeWatched ? QualityCap(i.JudgedLanding) : 1f);
             }
             else
             {

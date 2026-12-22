@@ -70,7 +70,9 @@ Three regimes. **Locked**: clutch engaged, rear wheel grounded, wheel rpm above 
 the wheel through `spec.OverallRatio(gear)` and the full `spec.EngineTorque(rpm, throttle)` (drive or
 engine braking) goes to the wheel. **Slipping**: launch, clutch pulled, neutral or airborne – the crank integrates
 with `spec.engineInertia`, the clutch transmits up to a capacity that ramps with rpm above idle
-(`ClutchBite/FullIdleMultiple`) so the bike launches from 0 and never stalls (an idle governor holds idle). A free
+(`ClutchBite/FullIdleMultiple`) so the bike launches from 0 and never stalls (an idle governor holds idle). With launch control
+(`spec.launchControlRpm`, ECU tier 3) the revs are capped there while the throttle is pinned off the line, and the bite
+window moves up to it once they have reached it (lever in, waiting); from idle the ordinary bite applies. A free
 airborne wheel is spun up without 100 Hz chatter. **Shifting** (design §6.7 shift cut; any bike with `quickshifter`
 < 1, for `shiftTimeS`): the ignition is cut to the quickshifter fraction, that fraction of the engine torque still
 reaches the wheel, and the revs are matched to the new gear – falling on the way up, blipped on the way down – so they
@@ -78,7 +80,7 @@ arrive on the wheel-imposed rpm exactly as the shift ends and the clutch re-lock
 clutch simply opened: an upshift flared into the limiter and then put 1.67× the locked torque through the wheel for
 0.36 s; an automatic downshift hit the rear tyre with 3–4× its grip.) A full quickshifter (1) never unlocks.
 Rev limiter: soft throttle cut over `LimiterSoftBandRpm` below the redline, total above it. Automatic box:
-up at 95 % redline once the wheel-derived rpm has stayed there for `UpshiftDwellS` (0.05 s, so one sample of wheelspin
+up at 95 % redline, or where the soft limiter begins to cut if a wide band puts that lower, once the wheel-derived rpm has stayed there for `UpshiftDwellS` (0.05 s, so one sample of wheelspin
 does not change gear), down below 45 % if the lower gear stays under 90 %, anti-hunt interval 0.35 s; manual
 `ShiftUp`/`ShiftDown` always honoured, over-rev downshifts refused, neutral only below 1.5 m/s.
 **Traction control** (ECU tier 3, `spec.tractionControlSlip`): the controller feeds the rear wheel's forward slip to
@@ -303,7 +305,8 @@ axis (design §6.8; −0.03 winglets ≈ −65 N at 60 m/s, steadier front, whee
 **Landing effects** (requested by the Crash area): `landingJitterAmplitudeDeg` (4), `landingJitterHz` (9),
 `landingSpeedLossS` (0.25).
 
-**Rumble** (`RumbleDriver` on the bike, `build.addRumbleDriver`): `intensity` slider, `tuning.*` (engine load → low
+**Rumble** (`RumbleDriver` + `PadVibration` on the bike; the saved `rumbleIntensity` overwrites `intensity`, and the saved
+`expertSteering` overwrites `lean.expertInvertSteer`, both through `RiderAssistApplier`; `build.addRumbleDriver`): `intensity` slider, `tuning.*` (engine load → low
 motor, tyre slip → high motor, bumps, gear-change, near-miss and police-threat pulses).
 
 **Other**: `acceptAssistInput` – accept the WheelieSystem's assist shaping (there is no assist torque or pitch damping
@@ -390,10 +393,9 @@ PlayMode: `BikeTestRig.CreateFlatGround`, `CreateBike`, `AttachScriptedInput`, `
   thresholds are the first thing to tune in PlayMode if low-sides come too early or too late. Because the lean target
   now respects the grip, a low-side needs the rider to overload the tyres (brake or throttle at the lean limit, a
   slippery patch mid-corner), not merely to hold the stick over.
-* **Rumble output.** The legacy Input Manager has no vibration API and the Input System package is not available to
-  the compile check, so `RumbleDriver` stops at published motor values (`LowMotor`/`HighMotor` on the driver, which
-  registers itself as a `GameServices` service) for an input backend to send to the pad. Its `intensity` slider and
-  `lean.expertInvertSteer` are Inspector fields; `GameSettingsData` (Shared) has no entries for them yet.
+* **Rumble output.** The legacy Input Manager has no vibration API, so `PadVibration` sends the motor values through
+  XInput: Xbox-type pads on Windows 8 and later. Other pads and platforms stay still; `PadVibration.Motors` takes another
+  `IPadMotors`. Which pad is in use is guessed from whose state changed last (`PadActivity`, Core).
 * The crosswind needs an `IRoadNetwork` whose samples set `OnBridge`; without a road service there is no wind.
 * Unity is not installed: none of the PlayMode scenarios has run. The new ones (ABS in the wet, shift without
   quickshifter, driveline inertia, traction control on a bare bike, sheltered surface, frame clearance, walking mode)

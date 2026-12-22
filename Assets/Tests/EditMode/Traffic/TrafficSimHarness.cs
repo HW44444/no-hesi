@@ -31,6 +31,7 @@ namespace NoHesi.Tests.Traffic
             public float Distance, Speed, LengthM = 2.1f, WidthM = 0.8f;
             /// <summary>Lateral position in lane widths of the frame of <see cref="LateralLanes"/>.</summary>
             public float LateralLanes;
+            public bool Siren;
         }
 
         public readonly List<Vehicle> Vehicles = new List<Vehicle>();
@@ -91,7 +92,7 @@ namespace NoHesi.Tests.Traffic
                 var o = Obstacles[i];
                 int lane = frame.Lane((int)MathUtil.Round(o.LateralLanes), 0);
                 float lateral = frame.Lateral(o.LateralLanes, 0);
-                Registry.Add(new LaneEntry { Id = o.Id, Lane = lane, TargetLane = lane, Distance = o.Distance, Speed = o.Speed, Length = o.LengthM, HalfWidth = o.WidthM * 0.5f, Lateral = lateral, HeadingLateral = lateral });
+                Registry.Add(new LaneEntry { Id = o.Id, Lane = lane, TargetLane = lane, Distance = o.Distance, Speed = o.Speed, Length = o.LengthM, HalfWidth = o.WidthM * 0.5f, Lateral = lateral, HeadingLateral = lateral, Siren = o.Siren });
             }
             Registry.Build();
             for (int i = 0; i < Vehicles.Count; i++)

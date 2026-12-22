@@ -9,7 +9,9 @@ namespace NoHesi.Tests.Scenes
         [TestCase(GraphicsTier.Low, 3, 0)]
         [TestCase(GraphicsTier.Medium, 3, 1)]
         [TestCase(GraphicsTier.High, 3, 2)]
-        [TestCase(GraphicsTier.High, 6, 5)]
+        [TestCase(GraphicsTier.High, 4, 2)]
+        [TestCase(GraphicsTier.Ultra, 4, 3)]
+        [TestCase(GraphicsTier.High, 6, 4)]
         [TestCase(GraphicsTier.Medium, 1, 0)]
         public void QualityLevel_FollowsTheTier(GraphicsTier tier, int count, int expected)
         {

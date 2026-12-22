@@ -22,7 +22,7 @@ namespace NoHesi.EditorTools
     /// the runtime probes by name). Existing assets are updated in place so their GUIDs survive.</item>
     /// <item>No Hesi/Rebuild Scenes: writes the five scenes (one GameObject with the bootstrap each) with
     /// EditorSceneManager and registers them in the build settings, as a safety net for the hand-written YAML.</item>
-    /// <item>No Hesi/Regenerate URP Assets: rebuilds the three quality-tier pipeline assets and the renderer through the
+    /// <item>No Hesi/Regenerate URP Assets: rebuilds the four quality-tier pipeline assets and the renderer through the
     /// URP API (only when the URP package is installed), keeping the GUIDs the project settings reference.</item>
     /// <item>No Hesi/Generate Build Support Assets: the assets a player build needs because every material and the UI
     /// panel are created in code, so nothing else references their shaders: one template material per shader variant
@@ -160,6 +160,7 @@ namespace NoHesi.EditorTools
             WriteTier("URP-Low", renderer, 40f, 1, 1, false, 0.85f, false, 1024, false, 4);
             WriteTier("URP-Medium", renderer, 80f, 2, 2, true, 1f, true, 2048, false, 8);
             WriteTier("URP-High", renderer, 150f, 4, 4, true, 1f, true, 4096, true, 8);
+            WriteTier("URP-Ultra", renderer, 200f, 4, 8, true, 1f, true, 4096, true, 8);
             AssetDatabase.SaveAssets();
             AssetDatabase.Refresh();
             Debug.Log("[No Hesi] URP assets regenerated under " + SettingsFolder);

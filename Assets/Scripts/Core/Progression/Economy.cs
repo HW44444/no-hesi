@@ -71,6 +71,23 @@ namespace NoHesi.Core
         public float ComboMaxMultiplier = 2f;
     }
 
+    /// <summary>Every factor that went into a wheelie's money (<see cref="Economy.PriceWheelie"/>), for toasts and tests.</summary>
+    public struct WheelieBreakdown
+    {
+        public bool LoopedOut;
+        /// <summary>Ended by a crash that was not a loop-out: nothing is paid.</summary>
+        public bool Crashed;
+        public float AngleFactor;
+        public float SpeedFactor;
+        public long DurationBonus;
+        public float LandingScale;
+        /// <summary>The caller's payout scale (the wheelie assist's 60 %, design §7.8).</summary>
+        public float AssistScale;
+        /// <summary>distance · rate · angle · speed, before scaling.</summary>
+        public double DistanceMoney;
+        public long Total;
+    }
+
     /// <summary>
     /// Money, rewards, run summaries and shop transactions. Pure logic: every method either returns a
     /// number or mutates the <see cref="SaveData"/> it is handed and reports a <see cref="PurchaseResult"/>.
@@ -157,21 +174,33 @@ namespace NoHesi.Core
             return Math.Min(s.WheelieDurationBonusMax, blocks * s.WheelieDurationBonusPerBlock);
         }
 
+        /// <summary>A landed wheelie whose touchdown was a slam. Loop-outs and crashes were never landed and are not slams.</summary>
+        public bool IsSlam(in WheelieResult w) => !w.LoopedOut && !w.Crashed && w.LandingQuality <= s.WheelieSlamLandingQuality;
+
         /// <summary>
-        /// wheelieMoney = distance · 2 · angleFactor · speedFactor + durationBonus. A loop-out forfeits it,
-        /// a slam landing halves it. Missing averages fall back to the max angle and a neutral speed factor.
+        /// The one wheelie price of the game (design §7.9): distance · 2 · angleFactor · speedFactor + durationBonus. A
+        /// loop-out forfeits it, and so does a wheelie ended by any other crash (it was never landed); a slam landing halves
+        /// it; 'payoutScale' is the caller's own factor (the wheelie assist pays 60 %, §7.8). Missing averages fall back to the
+        /// max angle and a neutral speed factor.
         /// </summary>
-        public long Reward(in WheelieResult w)
+        public WheelieBreakdown PriceWheelie(in WheelieResult w, float payoutScale = 1f)
         {
-            if (w.LoopedOut || w.Crashed) return 0;   // looped out, or ended by a crash before it was ever landed
+            var b = new WheelieBreakdown { LoopedOut = w.LoopedOut, Crashed = w.Crashed, LandingScale = 1f, AssistScale = 1f };
+            if (w.LoopedOut || w.Crashed) return b;
             float avgAngle = w.AverageAngleDeg > 0f ? w.AverageAngleDeg : w.MaxAngleDeg * s.WheelieAverageFromMaxFraction;
             float balance = w.BalancePointDeg > 0f ? w.BalancePointDeg : s.WheelieDefaultBalancePointDeg;
-            float speedFactor = w.AverageSpeedMs > 0f ? WheelieSpeedFactor(w.AverageSpeedMs) : 1f;
-            double raw = MathUtil.Max(0f, w.DistanceM) * (double)s.WheelieMoneyPerMeter * WheelieAngleFactor(avgAngle, balance) * speedFactor;
-            raw += WheelieDurationBonus(w.DurationS);
-            if (w.LandingQuality <= s.WheelieSlamLandingQuality) raw *= s.WheelieSlamPayoutScale;
-            return RoundMoney(raw);
+            b.AngleFactor = WheelieAngleFactor(avgAngle, balance);
+            b.SpeedFactor = w.AverageSpeedMs > 0f ? WheelieSpeedFactor(w.AverageSpeedMs) : 1f;
+            b.DurationBonus = WheelieDurationBonus(w.DurationS);
+            b.DistanceMoney = MathUtil.Max(0f, w.DistanceM) * (double)s.WheelieMoneyPerMeter * b.AngleFactor * b.SpeedFactor;
+            if (IsSlam(w)) b.LandingScale = MathUtil.Clamp01(s.WheelieSlamPayoutScale);
+            b.AssistScale = MathUtil.Clamp01(payoutScale);
+            b.Total = RoundMoney((b.DistanceMoney + b.DurationBonus) * b.LandingScale * b.AssistScale);
+            return b;
         }
+
+        /// <summary>Money of a wheelie at the full payout (see <see cref="PriceWheelie"/>).</summary>
+        public long Reward(in WheelieResult w) => PriceWheelie(in w).Total;
 
         // ------------------------------------------------------------------ near misses & lane splits
 

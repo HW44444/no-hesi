@@ -10,9 +10,9 @@ namespace NoHesi.UI
     /// Main menu (design §13.2): "NO HESI" title, Ride / Garage / Shop / Stats / Settings / Quit, wallet,
     /// selected bike card with rating bars and best distance. Garage (owned-bike carousel), Stats and Settings
     /// open as overlays; scenes load through <see cref="UiScenes"/>, and when the shop scene is not in the
-    /// build the shop opens as an overlay in this scene instead. If the save had to be reset because the file
-    /// was damaged, a notice with an OK button says so here (design §12.6), since the load happened in the boot
-    /// scene where nothing could show it.
+    /// build the shop opens as an overlay in this scene instead. If the save could not be loaded normally (reset,
+    /// restored from the backup, or not readable), a notice with an OK button says so here (design §12.6), since the
+    /// load happened in the boot scene where nothing could show it.
     /// </summary>
     [DefaultExecutionOrder(410)]
     public sealed class MainMenuController : MonoBehaviour
@@ -30,7 +30,7 @@ namespace NoHesi.UI
         [Tooltip("Card font size.")] public float cardFontSize = 26f;
 
         [Header("Notices")]
-        [Tooltip("Show a dismissible notice when the save file was damaged and had to be reset (SaveSystem's pending recovery notice).")] public bool showSaveRecoveryNotice = true;
+        [Tooltip("Show a dismissible notice when the save could not be loaded normally (the SaveSystem's pending notice and its title: reset, restored from the backup, or not opened).")] public bool showSaveRecoveryNotice = true;
 
         VisualElement layer;
         UiNavigation.FocusGroup group;
@@ -41,12 +41,14 @@ namespace NoHesi.UI
         Label walletLabel, bestLabel;
         VisualElement notice;
         UiNavigation.FocusGroup noticeGroup;
-        string pendingNotice;
+        string pendingNotice, pendingNoticeTitle;
         bool built;
 
         public bool IsBuilt => built;
-        /// <summary>True while the "save was reset" notice is on screen.</summary>
+        /// <summary>True while the notice about the save is on screen.</summary>
         public bool IsNoticeShown => notice != null;
+        /// <summary>Title of the notice waiting for its OK ("" when there is none).</summary>
+        public string NoticeTitle => pendingNotice != null ? pendingNoticeTitle : "";
 
         void OnEnable() { Build(); }
         void OnDisable() { Teardown(); }
@@ -130,21 +132,21 @@ namespace NoHesi.UI
         }
 
         /// <summary>
-        /// The save is loaded in the boot scene, where no screen exists; if that load had to throw a damaged file
-        /// away, the notice is still pending and is shown here until the player acknowledges it.
+        /// The save is loaded in the boot scene, where no screen exists; if that load was not a normal one, the notice is still
+        /// pending and is shown here until the player acknowledges it.
         /// </summary>
         void ShowSaveRecoveryNotice(UiRoot ui)
         {
             if (!showSaveRecoveryNotice) return;
             var saveSystem = SaveSystem.Instance;
-            if (pendingNotice == null && saveSystem != null && saveSystem.ConsumeRecoveryNotice(out string message) && !string.IsNullOrEmpty(message)) pendingNotice = message;
+            if (pendingNotice == null && saveSystem != null && saveSystem.ConsumeRecoveryNotice(out string noticeTitle, out string message) && !string.IsNullOrEmpty(message)) { pendingNotice = message; pendingNoticeTitle = noticeTitle ?? ""; }
             if (pendingNotice == null || notice != null) return;
 
             notice = UiStyle.MakeOverlay(UiStyle.Overlay);
             var panel = UiStyle.MakePanel(32f, UiStyle.PanelBgSolid, 12f);
             panel.style.alignItems = Align.Center;
             panel.style.maxWidth = 900;
-            panel.Add(UiStyle.MakeLabel("SAVE FILE RESET", cardFontSize * 1.5f, UiStyle.Amber, FontStyle.Bold, TextAnchor.MiddleCenter));
+            panel.Add(UiStyle.MakeLabel(pendingNoticeTitle, cardFontSize * 1.5f, UiStyle.Amber, FontStyle.Bold, TextAnchor.MiddleCenter));
             var text = UiStyle.MakeLabel(pendingNotice, cardFontSize, UiStyle.Text, FontStyle.Normal, TextAnchor.MiddleCenter);
             text.style.whiteSpace = WhiteSpace.Normal; text.style.marginTop = 12; text.style.marginBottom = 18;
             panel.Add(text);

@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using NoHesi.Core;
+using NoHesi.Core.Traffic;
 using UnityEngine;
 
 namespace NoHesi.Environment
@@ -334,6 +335,13 @@ namespace NoHesi.Environment
             r.Surface = SurfaceFor(ref r);
             return r;
         }
+
+        public bool HasOppositeCarriageway => true;
+        public float MedianWidthM => 2f * medianHalfWidth;
+        public float LaneTaperLengthM => taperLengthM;
+
+        public int ClosedLanesAt(float distanceAlong)
+            => spline != null && spline.SampleAt(distanceAlong, ref tmp) ? LaneFrame.InsetLanes(tmp.CenterOffset, medianHalfWidth, laneWidth, tmp.LaneCount) : 0;
 
         public int OppositeLaneCount(float distanceAlong) => spline != null ? spline.LaneCountAt(distanceAlong, 1) : 1;
 

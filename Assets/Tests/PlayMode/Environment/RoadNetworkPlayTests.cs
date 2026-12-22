@@ -336,5 +336,43 @@ namespace NoHesi.Tests.PlayMode.Environment
             }
             Assert.Greater(solidPalms, 10);
         }
+
+        /// <summary>A road that only has the members every stand-in needs.</summary>
+        sealed class PlainRoad : IRoadNetwork
+        {
+            public RoadSample Sample(Vector3 worldPosition) => SampleAt(worldPosition.z);
+            public RoadSample SampleAt(float d) => new RoadSample { Valid = true, DistanceAlong = d, Center = Vector3.forward * d, Forward = Vector3.forward, Right = Vector3.right, Up = Vector3.up, LaneCount = 3, LaneWidth = 3.6f };
+            public float GeneratedLength => 1000f;
+            public void EnsureGenerated(float distanceAlong) { }
+            public void ReleaseBefore(float distanceAlong) { }
+            public void GetUpcomingEvents(float distanceAlong, float lookaheadM, List<RoadEvent> results) { results.Clear(); }
+            public void GetCenterline(float distanceAlong, float behindM, float aheadM, float stepM, List<Vector3> results) { results.Clear(); }
+        }
+
+        [UnityTest]
+        public IEnumerator CrossSection_IsAnsweredThroughTheInterface()
+        {
+            road.SetPlan(new[] { RoadSegmentPlan.Straight(400f, 3), RoadSegmentPlan.LaneDrop(200f, 3, LaneSide.Left), RoadSegmentPlan.Straight(1600f, 2) });
+            var network = road;
+            yield return null;
+            IRoadNetwork r = network;
+            Assert.IsTrue(r.HasOppositeCarriageway);
+            Assert.AreEqual(2f * network.medianHalfWidth, r.MedianWidthM, 1e-4f);
+            Assert.AreEqual(network.taperLengthM, r.LaneTaperLengthM, 1e-4f);
+            Assert.AreEqual(0, r.ClosedLanesAt(100f));
+            Assert.AreEqual(1, r.ClosedLanesAt(700f), "the lane next to the median is closed after a left drop");
+            var here = r.SampleAt(100f); var there = r.SampleOpposite(100f);
+            Assert.IsTrue(there.Valid);
+            Assert.Less(Vector3.Dot(here.Forward, there.Forward), -0.99f);
+            Assert.AreEqual(3f * network.laneWidth + 2f * network.medianHalfWidth, Vector3.Distance(here.Center, there.Center), 0.05f);
+
+            IRoadNetwork plain = new PlainRoad();
+            Assert.IsFalse(plain.HasOppositeCarriageway);
+            Assert.IsFalse(plain.SampleOpposite(100f).Valid);
+            Assert.AreEqual(0, plain.ClosedLanesAt(100f));
+            Assert.AreEqual(RoadSegmentKind.Straight, plain.SegmentKindAt(100f));
+            Assert.IsTrue(float.IsPositiveInfinity(plain.MedianWidthM));
+            Assert.AreEqual(60f, NoHesi.Traffic.Carriageway.TaperLength(plain, 60f), "a road that does not say: the caller's fallback");
+        }
     }
 }

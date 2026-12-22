@@ -139,6 +139,27 @@ namespace NoHesi.Tests.PlayMode.UI
         }
 
         [UnityTest]
+        public IEnumerator Hud_MinimalSetting_KeepsOnlySpeedPoliceAndWheelie_Live()
+        {
+            var save = RegisterSave();
+            SpawnPlayer(30f);
+            var h = SpawnHud();
+            yield return null;
+            Assert.AreEqual(UnityEngine.UIElements.DisplayStyle.Flex, h.Tachometer.style.display.value);
+            save.data.settings.minimalHud = true;                 // switched on in the pause menu
+            h.ForceTextRefresh();
+            Assert.IsTrue(h.minimalHud);
+            Assert.AreEqual(UnityEngine.UIElements.DisplayStyle.None, h.Tachometer.style.display.value);
+            Assert.AreEqual("108", h.SpeedText, "the speed stays");
+            save.data.settings.minimalHud = false;
+            h.ForceTextRefresh();
+            Assert.AreEqual(UnityEngine.UIElements.DisplayStyle.Flex, h.Tachometer.style.display.value);
+            h.SetMinimalHud(true);
+            h.ForceTextRefresh();
+            Assert.IsTrue(h.minimalHud, "set from code: the save is no longer asked");
+        }
+
+        [UnityTest]
         public IEnumerator Hud_SurvivesWithoutAnyServices()
         {
             var h = SpawnHud();

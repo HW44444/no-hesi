@@ -21,7 +21,7 @@ Create files only inside your own area folders (plus the matching test folders).
 
 ```bash
 Tools/CompileCheck/compile.sh                # full compile against real UnityEngine reference assemblies: Core, Runtime, Scenes, Editor, PlayMode tests
-Tools/CompileCheck/compile.sh Physics Wheelie  # Core + Runtime/Shared + the listed areas only (use while others are mid-edit)
+Tools/CompileCheck/compile.sh Physics        # Core + Runtime/Shared + the listed areas and the areas their code needs (use while others are mid-edit)
 Tools/CoreTests/test.sh                      # all EditMode tests under dotnet + NUnit
 Tools/CoreTests/test.sh --filter Name~Wheelie
 ```
@@ -70,6 +70,7 @@ You may extend `BikeSpec`, `MotorcycleTelemetry`, `RunSummary` and the info stru
 * `event Action<MotorcycleTelemetry> TelemetryUpdated` (raised at the end of every controller FixedUpdate, before PhysX integrates the step).
 * `void SetCrashed(bool)` – disables control/driving forces when the crash system takes over.
 * `float CurrentGripMultiplier` – from `GameServices.Weather` (default 1).
+Beside it `RumbleDriver` (motor values from the telemetry) and `PadVibration` (sends them to the pad in use; XInput on Windows).
 Core: `EngineModel` (rpm, torque, gears, limiter, shift logic), `LeanModel` (target lean, countersteer shaping, lean torque PD with speed-dependent gains, self-righting), `TireModel` (combined-slip friction curve → `WheelFrictionCurve` values and load sensitivity), `WeightTransferModel`.
 
 ### Wheelie (`Runtime/Wheelie`, `Core/Wheelie`)
@@ -79,7 +80,7 @@ Core: `EngineModel` (rpm, torque, gears, limiter, shift logic), `LeanModel` (tar
 `RiderRagdoll` (procedural capsule ragdoll with `CharacterJoint`s, attached to `RiderAnchor` by a `ConfigurableJoint`/kinematic follow while riding), `CrashSystem` (collision impulse thresholds, the mounted rider's head/torso contact sensors, extreme lean, loop-out, low-side and wheelie-landing detection; separates rider, applies impulse, raises `RunEvents.RaiseCrashed`, calls `SetCrashed(true)`), `CrashSeverity`, `CrashDetector`, `LandingModel` (Core). Also `CrashCamera` hooks are consumed by Camera area.
 
 ### Traffic (`Runtime/Traffic`, `Core/Traffic`)
-`TrafficManager` (pool, spawning around the player by distance along `IRoadNetwork`, density from `IRunClock.Difficulty01`), `TrafficVehicle` (kinematic Rigidbody moving along lanes, `TrafficBrain` Core state machine: follow/lane-change/merge/mistake, turn-signal state exposed for visuals), `VehicleArchetype` data (Core `VehicleCatalog` with the nine types), `VehicleBuilder` (primitive visuals + box collider + signal lights), `NearMissDetector` and `LaneSplitDetector` (raise `RunEvents`). Vehicles have tag `Traffic`, layer `Traffic`; the player bike collides with them physically (non-kinematic bike vs kinematic traffic → bike loses).
+`TrafficManager` (pool, spawning around the player by distance along `IRoadNetwork`, density from `IRunClock.Difficulty01`; `ReportPoliceCar` puts the police cars among the vehicles the drivers see), `TrafficVehicle` (kinematic Rigidbody moving along lanes, `TrafficBrain` Core state machine: follow/lane-change/merge/mistake, turn-signal state exposed for visuals), `VehicleArchetype` data (Core `VehicleCatalog` with the nine types), `VehicleBuilder` (primitive visuals + box collider + signal lights), `NearMissDetector` and `LaneSplitDetector` (raise `RunEvents`). Vehicles have tag `Traffic`, layer `Traffic`; the player bike collides with them physically (non-kinematic bike vs kinematic traffic → bike loses).
 
 ### Environment (`Runtime/Environment`, `Core/Environment`)
 `RoadNetwork : MonoBehaviour, IRoadNetwork` (streamed procedural segments: straights, curves, elevation, lane count changes 1–4, tunnels, bridges, overpasses; mesh + `MeshCollider` on layer Road; lane markings; barriers), `CityGenerator` (buildings, neon, streetlights near the road, pooled per segment), `WeatherSystem : IWeatherState` (time of day, sky/fog/light, rain scaling with player speed, wetness, visor droplets value), `RainEffects` (particle rain, spray, visor overlay hooks for Camera/UI), `SurfaceProvider`. Core: `RoadLayoutGenerator` (seeded segment plan), `RainModel` (speed→intensity→grip curves).

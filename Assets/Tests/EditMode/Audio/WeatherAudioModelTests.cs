@@ -187,5 +187,22 @@ namespace NoHesi.Tests.Audio
             System.Array.Copy(b, head, head.Length); System.Array.Copy(b, b.Length - tail.Length, tail, 0, tail.Length);
             Assert.Greater(Synth.Rms(head), Synth.Rms(tail) * 5f, "over within a few milliseconds");
         }
+
+        [Test]
+        public void RainBed_IsAudibleAtAStandstill_AndRisesWithTheSpeed()
+        {
+            // The real rain model's published intensity for a downpour (R = 1) and a drizzle (R = 0.2).
+            float Level(float rain, float kmh) => WeatherAudioModel.RainBedLevel(new RainModel().SpeedFactor.Evaluate(Units.KmhToMs(kmh)) * rain / 3f, 0.5f);
+            Assert.AreEqual(0.577f, Level(1f, 0f), 0.005f);
+            Assert.AreEqual(0.730f, Level(1f, 100f), 0.005f);
+            Assert.AreEqual(1f, Level(1f, 300f), 0.005f);
+            Assert.Greater(Level(0.2f, 0f), 0.2f, "a drizzle is heard");
+            float prev = -1f;
+            for (float v = 0f; v <= 300f; v += 10f) { float l = Level(1f, v); Assert.Greater(l, prev); prev = l; }
+            Assert.AreEqual(0f, WeatherAudioModel.RainBedLevel(0f, 0.5f));
+            Assert.AreEqual(1f, WeatherAudioModel.RainBedLevel(7f, 0.5f));
+            Assert.AreEqual(0.4f, WeatherAudioModel.RainBedLevel(0.4f, 1f), 1e-6f, "proportional");
+            Assert.AreEqual(1f, WeatherAudioModel.RainBedLevel(1f, -3f), 1e-6f);
+        }
     }
 }

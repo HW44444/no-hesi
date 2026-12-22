@@ -36,6 +36,8 @@ namespace NoHesi.Core.Scenes
         public float ElapsedS => elapsed;
         /// <summary>Script phase index (0 = first phase); meaning depends on the scenario.</summary>
         public int Phase => phase;
+        /// <summary>The scenario has reached its grip step (<see cref="ScenarioDefinition.GripStep"/>): from here to the end of the run the road is wet and the ABS off.</summary>
+        public bool GripStepActive => running && def.GripStep && phase >= 2;
         public ScenarioMetrics Metrics => m;
         public ScenarioResult Result => result;
         /// <summary>Live measurement readout kept in step with Metrics.</summary>
@@ -290,6 +292,11 @@ namespace NoHesi.Core.Scenes
                 if (phaseTime >= t.LowSideSettleS) NextPhase();
                 else return new RiderInput { Throttle = throttle, Steer = BalanceSteer(s) };
             }
+            if (phase == 1)
+            {
+                if (MathUtil.Abs(s.LeanDeg) < t.LowSideGripStepLeanDeg && phaseTime < t.LowSideLeanTimeoutS) return new RiderInput { Throttle = throttle, Steer = 1f };
+                NextPhase();
+            }
             return new RiderInput { Throttle = 0f, Steer = 1f, FrontBrake = t.LowSideFrontBrake };
         }
 
@@ -390,7 +397,7 @@ namespace NoHesi.Core.Scenes
                 case ScenarioKind.MaxLean: return phase == 0 ? "settling" : (phase == 1 ? "ramping" : "holding");
                 case ScenarioKind.WheelieInitiation: return phase == 0 ? "lifting" : "landing";
                 case ScenarioKind.BalanceHold: return phase == 0 ? "lifting" : "balancing";
-                case ScenarioKind.LowSide: return phase == 0 ? "settling" : "overloading";
+                case ScenarioKind.LowSide: return phase == 0 ? "settling" : (phase == 1 ? "leaning" : "wet patch, front brake");
                 default: return "running";
             }
         }

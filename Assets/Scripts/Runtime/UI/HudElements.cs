@@ -69,6 +69,25 @@ namespace NoHesi.UI
             for (int i = 1; i + 1 < count; i++) AddDisc(points[i], width * 0.5f, color, 6);
         }
 
+        /// <summary>
+        /// Road ribbon: a polyline whose width changes from point to point, in 'color' except where the width shrinks (a
+        /// lane-drop taper), which is drawn in 'narrowing'.
+        /// </summary>
+        public void AddRibbon(List<Vector2> points, List<float> widths, Color32 color, Color32 narrowing)
+        {
+            int count = Mathf.Min(points.Count, widths.Count);
+            for (int i = 0; i + 1 < count; i++)
+            {
+                Vector2 p0 = points[i], p1 = points[i + 1], d = p1 - p0;
+                float len = d.magnitude;
+                if (len < 1e-4f) continue;
+                Vector2 n = new Vector2(-d.y, d.x) / len;
+                bool shrinks = widths[i + 1] < widths[i] - 1e-3f;
+                AddQuad(p0 - n * (widths[i] * 0.5f), p1 - n * (widths[i + 1] * 0.5f), p1 + n * (widths[i + 1] * 0.5f), p0 + n * (widths[i] * 0.5f), shrinks ? narrowing : color);
+                if (i > 0) AddDisc(p0, widths[i] * 0.5f, shrinks || widths[i] < widths[i - 1] - 1e-3f ? narrowing : color, 6);
+            }
+        }
+
         public void AddDisc(Vector2 c, float r, Color32 color, int segments = 12)
         {
             if (segments < 3) segments = 3;
@@ -222,7 +241,8 @@ namespace NoHesi.UI
 
     /// <summary>
     /// Minimap drawn from the road centreline: the map is centred on the player, rotated so the heading
-    /// points up, and scaled with speed. Traffic, police and lane-drop markers are projected the same way.
+    /// points up, and scaled with speed. The road is as wide as its lanes, and lane-drop tapers are drawn in orange
+    /// (design §13.1). Traffic and police markers are projected the same way.
     /// Callers fill the world-space arrays (no allocation) and the element projects on repaint.
     /// </summary>
     public sealed class MinimapElement : VisualElement
@@ -230,27 +250,28 @@ namespace NoHesi.UI
         readonly UiMeshBuffer mesh = new UiMeshBuffer(6000, 9000);
         readonly List<Vector2> projected = new List<Vector2>(512);
 
+        readonly List<float> widths = new List<float>(512);
+
         public readonly List<Vector3> Centerline = new List<Vector3>(512);
+        /// <summary>Lanes at each point of the centreline (fractional inside a taper); a missing entry reads as the last one.</summary>
+        public readonly List<float> Lanes = new List<float>(512);
         public Vector3[] Traffic = new Vector3[128];
         public int TrafficCount;
         public Vector3[] Police = new Vector3[8];
         public int PoliceCount;
-        public Vector3[] Hazards = new Vector3[8];
-        public int HazardCount;
 
         public Vector3 PlayerPosition;
         public float HeadingRad;
         public float ExtentM = 300f;
         public float LookAheadFraction = 0.55f;
-        public int LaneCount = 3;
         public float LaneWidthM = 3.6f;
-        public float RoadMinPx = 3f, RoadMaxPx = 14f;
-        public float TrafficDotPx = 3.5f, PoliceDotPx = 4.5f, HazardPx = 5f, PlayerPx = 9f;
+        public float RoadMinPx = 2f, RoadMaxPx = 14f;
+        public float TrafficDotPx = 3.5f, PoliceDotPx = 4.5f, PlayerPx = 9f;
         public Color RoadColor = new Color(0.85f, 0.9f, 1f, 0.75f);
         public Color PlayerColor = UiStyle.Cyan;
         public Color TrafficColor = new Color(1f, 1f, 1f, 0.9f);
         public Color PoliceColor = UiStyle.PoliceBlue;
-        public Color HazardColor = UiStyle.Amber;
+        public Color TaperColor = UiStyle.Amber;
 
         public MinimapElement() { pickingMode = PickingMode.Ignore; generateVisualContent += OnGenerate; }
 
@@ -264,17 +285,18 @@ namespace NoHesi.UI
             float cy = MinimapMath.PlayerCenterY(size, LookAheadFraction) + (r.height - size) * 0.5f;
             mesh.Clear();
 
-            projected.Clear();
+            projected.Clear(); widths.Clear();
+            float lanes = 3f;
             for (int i = 0; i < Centerline.Count; i++)
             {
                 var p = Centerline[i];
                 MinimapMath.Project(p.x - PlayerPosition.x, p.z - PlayerPosition.z, HeadingRad, ppm, cx, cy, out float px, out float py);
                 projected.Add(new Vector2(px, py));
+                if (i < Lanes.Count) lanes = Lanes[i];
+                widths.Add(MinimapMath.RoadWidthPx(lanes, LaneWidthM, ppm, RoadMinPx, RoadMaxPx));
             }
-            float roadW = MinimapMath.RoadWidthPx(LaneCount, LaneWidthM, ppm, RoadMinPx, RoadMaxPx);
-            mesh.AddPolyline(projected, projected.Count, roadW, RoadColor);
+            mesh.AddRibbon(projected, widths, RoadColor, TaperColor);
 
-            for (int i = 0; i < HazardCount && i < Hazards.Length; i++) Dot(Hazards[i], HazardPx, HazardColor, ppm, cx, cy, size, true);
             for (int i = 0; i < TrafficCount && i < Traffic.Length; i++) Dot(Traffic[i], TrafficDotPx, TrafficColor, ppm, cx, cy, size, false);
             for (int i = 0; i < PoliceCount && i < Police.Length; i++) Dot(Police[i], PoliceDotPx, PoliceColor, ppm, cx, cy, size, true);
 

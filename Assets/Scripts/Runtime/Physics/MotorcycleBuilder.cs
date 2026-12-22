@@ -43,7 +43,7 @@ namespace NoHesi
             [Tooltip("Direction of WheelCollider's JointSpring.targetPosition. The Unity manual says 1 = fully extended and 0 = fully compressed, so by default (unticked) the builder sets the rest point to 1 - sag/travel: the wheel rests 'sag' into its travel with droop below and compression travel above. Tick only if the editor shows the wheels parked at the wrong end (telemetry SuspensionFront01/Rear01 near 1 at rest); the rest point is then sag/travel.")] public bool targetPositionZeroIsExtended = false;
 
             [Header("Haptics")]
-            [Tooltip("Add a RumbleDriver to the bike (gamepad rumble from engine load, tyre slip, bumps, near misses and police threat; its intensity slider and tuning live on that component).")] public bool addRumbleDriver = true;
+            [Tooltip("Add a RumbleDriver and a PadVibration to the bike (gamepad rumble from engine load, tyre slip, bumps, near misses and police threat; its intensity slider and tuning live on that component).")] public bool addRumbleDriver = true;
 
             [Header("Anchors (local, origin on the ground at mid-wheelbase)")]
             [Tooltip("Rider seat anchor offset from (0, seatHeight, 0).")] public Vector3 riderAnchorOffset = new Vector3(0f, 0f, -0.15f);
@@ -151,7 +151,11 @@ namespace NoHesi
 
             controller.BindHierarchy(rb, front, rear, riderAnchor, headAnchor, chaseAnchor, frontVisual, rearVisual);
 
-            if (s.addRumbleDriver && go.GetComponent<RumbleDriver>() == null) go.AddComponent<RumbleDriver>();
+            if (s.addRumbleDriver)
+            {
+                if (go.GetComponent<RumbleDriver>() == null) go.AddComponent<RumbleDriver>();
+                if (go.GetComponent<PadVibration>() == null) go.AddComponent<PadVibration>();
+            }
         }
 
         const int CombineMinimum = 2;

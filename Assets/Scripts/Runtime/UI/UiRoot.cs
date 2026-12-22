@@ -29,7 +29,6 @@ namespace NoHesi.UI
         [Tooltip("Sort order of the panel among other UI documents.")] public float sortingOrder = 0f;
         [Tooltip("Resources path of the ThemeStyleSheet (the project ships Assets/Resources/UnityDefaultRuntimeTheme.tss). Not found → null theme and a warning; the inline styles keep every control usable.")] public string themeResourcePath = "UnityDefaultRuntimeTheme";
         [Tooltip("Keep the document alive across scene loads (off: each scene bootstrap creates its own).")] public bool persistAcrossScenes = false;
-        [Tooltip("When the saved quality preset is Ultra and its quality level is the active one, add the preset's extras (LOD bias, shadow distance) when the document is built, so they hold in every scene. The level, vsync and frame cap themselves are the scene bootstrap's to apply.")] public bool applyPresetExtras = true;
 
         [Header("Font")]
         [Tooltip("Built-in font tried first (Unity 2022+ ships LegacyRuntime.ttf).")] public string builtinFontPrimary = "LegacyRuntime.ttf";
@@ -123,11 +122,6 @@ namespace NoHesi.UI
                 if (navigation == null) navigation = gameObject.AddComponent<UiNavigation>();
             }
             if (createLegacyEventSystem) TryCreateLegacyEventSystem();
-            if (applyPresetExtras)
-            {
-                var save = GameServices.Save;
-                if (save != null && save.Data != null) DisplaySettingsApplier.ApplyPresetExtras(save.Data.settings);
-            }
         }
 
         /// <summary>Creates an absolute full-screen, non-picking container under the parent (or the root).</summary>

@@ -60,6 +60,7 @@ namespace NoHesi.Traffic
         [Tooltip("Steepest path sideways: metres across per metre driven. A slow vehicle changes lane slowly, a standing one not at all.")] [Range(0.05f, 0.6f)] public float maxLateralSlope = D.MaxLateralSlope;
         [Tooltip("Below this speed no voluntary lane change starts unless there is room ahead to steer out (m/s).")] public float minLaneChangeSpeedMs = D.MinLaneChangeSpeedMs;
         [Tooltip("Room needed to steer out from behind a stopped obstacle (m, bumper to bumper).")] public float pullOutRoomM = D.PullOutRoomM;
+        [Tooltip("Reaction time of a driver with a police siren behind in the same lane (s; each driver takes between this and twice this), who then moves to a lane with a safe gap. 0 = civilians ignore sirens.")] [Min(0f)] public float sirenReactionS = D.SirenReactionS;
 
         public TrafficBrainSettings ToSettings() => new TrafficBrainSettings
         {
@@ -76,7 +77,7 @@ namespace NoHesi.Traffic
             StartleChance = startleChance, StartleBrakeS = startleBrakeS, StartleDecelMs2 = startleDecelMs2, StartleCooldownS = startleCooldownS,
             ObstacleSpeedMs = obstacleSpeedMs, LaneSplitChance = laneSplitChance, LaneSplitHoldS = laneSplitHoldS, LaneSplitRampS = laneSplitRampS,
             LaneSplitLaneFraction = laneSplitLaneFraction, LaneSplitSpeedAdvantageMs = laneSplitSpeedAdvantageMs, LaneSplitLookaheadM = laneSplitLookaheadM,
-            MaxLateralSlope = maxLateralSlope, MinLaneChangeSpeedMs = minLaneChangeSpeedMs, PullOutRoomM = pullOutRoomM
+            MaxLateralSlope = maxLateralSlope, MinLaneChangeSpeedMs = minLaneChangeSpeedMs, PullOutRoomM = pullOutRoomM, SirenReactionS = sirenReactionS
         };
     }
 

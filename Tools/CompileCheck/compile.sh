@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Compile-checks the Unity assemblies against real UnityEngine reference assemblies using dotnet.
 #   Tools/CompileCheck/compile.sh                 # Core + Runtime + Scenes + Editor + PlayMode tests
-#   Tools/CompileCheck/compile.sh Physics Wheelie # Core + Runtime/Shared + Runtime/Physics + Runtime/Wheelie only
+#   Tools/CompileCheck/compile.sh Physics         # Core + Runtime/Shared + Runtime/Physics only
+#   Tools/CompileCheck/compile.sh Wheelie         # ... + Runtime/Wheelie and the areas its code refers to (deps_of below)
 #   Tools/CompileCheck/compile.sh Scenes          # Core + all Runtime + the NoHesi.Scenes assembly (add Editor for NoHesi.Editor)
 # The projects mirror the Unity assembly definitions: Runtime/Scenes is its own assembly (NoHesi.Scenes) on top of
 # NoHesi.Runtime, and NoHesi.Scenes / NoHesi.Editor are compiled with UNITY_RENDER_PIPELINE_UNIVERSAL against the
@@ -33,6 +34,32 @@ build_editor() {
 }
 # Scenes and Editor are assemblies of their own, not folders of NoHesi.Runtime: asking for either builds the whole
 # runtime (they reference all of it) and then the assembly itself.
+# Which other areas' types each area's code uses. An area is built together with everything it needs, directly or not;
+# add a name here when an area build reports a type of another area as missing.
+deps_of() {
+  case "$1" in
+    Audio) echo "Crash Environment Physics Traffic" ;;
+    Camera) echo "Audio Crash Environment Physics Progression Traffic UI" ;;
+    Crash) echo "Physics Police Traffic Wheelie" ;;
+    Environment) echo "Traffic" ;;
+    Police) echo "Audio Crash Progression Traffic" ;;
+    Progression) echo "Physics Police" ;;
+    Traffic) echo "Crash Environment" ;;
+    UI) echo "Audio Camera Physics Police Progression Traffic Wheelie" ;;
+    Wheelie) echo "Crash Physics" ;;
+  esac
+}
+with_deps() {
+  local todo="$*" done="" a
+  while [ -n "${todo// /}" ]; do
+    set -- $todo
+    a="$1"; shift; todo="$*"
+    case " $done " in *" $a "*) continue ;; esac
+    done="$done $a"
+    todo="$todo $(deps_of "$a")"
+  done
+  echo "$done"
+}
 runtime_areas=""
 want_scenes=0
 want_editor=0
@@ -49,7 +76,7 @@ if [ -n "$AREAS" ] && [ $want_scenes -eq 0 ]; then
   {
     echo '<Project><ItemGroup>'
     echo "  <Compile Include=\"$HERE/../../Assets/Scripts/Runtime/Shared/**/*.cs\" />"
-    for a in $runtime_areas; do echo "  <Compile Include=\"$HERE/../../Assets/Scripts/Runtime/$a/**/*.cs\" />"; done
+    for a in $(with_deps $runtime_areas); do echo "  <Compile Include=\"$HERE/../../Assets/Scripts/Runtime/$a/**/*.cs\" />"; done
     echo '</ItemGroup></Project>'
   } > "$props"
   build NoHesi.Runtime -p:AreaBuild=true

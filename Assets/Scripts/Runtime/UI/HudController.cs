@@ -12,8 +12,8 @@ namespace NoHesi.UI
     /// <summary>
     /// In-run HUD (design §13.1): digital speedometer with unit label and minimum-speed readout, gear,
     /// tachometer arc with redline zone, odometer and run distance, wallet and animated run money with
-    /// combo, minimap drawn from the road centreline (rotates with the heading, traffic / police / lane-drop
-    /// markers), upcoming-turn strip, police warning (pulsing red/blue border, threat bar, SPEED UP),
+    /// combo, minimap drawn from the road centreline (rotates with the heading, orange lane-drop tapers, traffic /
+    /// police markers), upcoming-turn strip, police warning (pulsing red/blue border, threat bar, SPEED UP),
     /// wheelie balance gauge (visible only while the front wheel is up; purely descriptive), notification
     /// toasts (top centre, above the central 40 % of the screen the design keeps clear), reward popups that fly
     /// in beside the money readout, and a rain/visor droplet overlay. Gauges repaint every frame; text is coalesced at
@@ -32,7 +32,8 @@ namespace NoHesi.UI
         [Tooltip("Speed digits font size.")] public float speedFontSize = 112f;
         [Tooltip("Unit / small label font size.")] public float smallFontSize = 24f;
         [Tooltip("Gear label font size.")] public float gearFontSize = 60f;
-        [Tooltip("Keep only speed, police warning and wheelie gauge (design 'Minimal HUD').")] public bool minimalHud = false;
+        [Tooltip("Keep only speed, police warning and wheelie gauge (design 'Minimal HUD'). Overwritten from the saved setting while useSavedMinimalHud is on and there is a save.")] public bool minimalHud = false;
+        [Tooltip("Follow the saved 'Minimal HUD' setting (off: the value above, or the one set with SetMinimalHud).")] public bool useSavedMinimalHud = true;
         [Tooltip("Read the speed unit from the saved settings every text tick (off: the unit set with SetUnits).")] public bool useSavedUnits = true;
         [Tooltip("Flip MPH / KM/H when the units action is pressed during a run (RiderInput.UnitsToggle, design §3.1) and store it in the save.")] public bool handleUnitsToggle = true;
         [Tooltip("Toast the new unit when it is toggled in-run.")] public bool toastUnitsToggle = true;
@@ -55,6 +56,7 @@ namespace NoHesi.UI
         [Tooltip("Road sampled this far behind the player (m).")] public float minimapBehindM = 120f;
         [Tooltip("Centreline sample spacing (m).")] public float minimapStepM = 10f;
         [Tooltip("Centreline refresh rate (Hz); markers and rotation update every frame.")] public float minimapRefreshHz = 10f;
+        [Tooltip("Lane-drop taper length drawn for a road that does not state its own (m).")] public float minimapTaperFallbackM = 60f;
 
         [Header("Upcoming events")]
         [Tooltip("Lookahead for the upcoming strip (m).")] public float upcomingLookaheadM = 600f;
@@ -62,7 +64,7 @@ namespace NoHesi.UI
         [Tooltip("Distance readout rounding in MPH mode, where the strip counts in feet (ft).")] public float upcomingDistanceStepFt = 50f;
         [Tooltip("Distance at which the next event is drawn at full brightness (m).")] public float upcomingUrgentM = 300f;
         [Tooltip("A strip row asks the road for the lane-drop side again when its event has moved by more than this (m), i.e. when the row shows another taper.")] public float upcomingDropResampleM = 5f;
-        [Tooltip("Events nearer than this (m) are no longer listed or marked on the minimap: the road reports the curve / tunnel / taper the bike is already in at 0 m for its whole length.")] public float upcomingMinAheadM = 5f;
+        [Tooltip("Events nearer than this (m) are no longer listed: the road reports the curve / tunnel / taper the bike is already in at 0 m for its whole length.")] public float upcomingMinAheadM = 5f;
 
         [Header("Police warning")]
         [Tooltip("Threat above which the POLICE tag and meter show.")] [Range(0f, 1f)] public float policeTagAbove = 0.4f;
@@ -105,8 +107,9 @@ namespace NoHesi.UI
         [Tooltip("Show reward popups for near misses, lane splits and wheelies.")] public bool showRewardPopups = true;
         [Tooltip("Reward popups drawn at once under the money readout.")] [Range(1, 6)] public int rewardMaxVisible = 3;
         [Tooltip("Reward popup font size.")] public float rewardFontSize = 26f;
-        [Tooltip("Seconds a popup takes to fly in to its place by the money (unscaled).")] public float rewardFlyInS = 0.25f;
-        [Tooltip("Where a popup starts relative to its resting place (px, +x right, +y down): it flies in from the road side of the screen toward the money readout.")] public Vector2 rewardFlyFromPx = new Vector2(260f, 110f);
+        [Tooltip("Seconds a popup takes to fly from the event on the road to its place by the money (unscaled).")] public float rewardFlyInS = 0.4f;
+        [Tooltip("Start relative to the resting place (px, +x right, +y down) of a popup whose event has no place on the screen (no camera, or pushed from code).")] public Vector2 rewardFlyFromPx = new Vector2(260f, 110f);
+        [Tooltip("Distance beside the bike (m) a near-miss popup comes from when the passed vehicle is not known any more.")] public float nearMissSideM = 1.5f;
 
         [Header("Visor / rain overlay")]
         [Tooltip("Draw a droplet overlay whose opacity follows IWeatherState.VisorDroplets.")] public bool visorOverlay = true;
@@ -138,6 +141,9 @@ namespace NoHesi.UI
         TachometerElement tach;
         MinimapElement minimap;
         WheelieGaugeElement gauge;
+        /// <summary>Lane changes on the stretch the minimap shows: where each taper starts (m) and the lanes it adds (+) or drops (−).</summary>
+        readonly float[] taperStarts = new float[12], taperChanges = new float[12];
+
         /// <summary>The labels of one toast queue and what each currently shows (so text is only rebuilt on change).</summary>
         sealed class ToastView
         {
@@ -276,7 +282,8 @@ namespace NoHesi.UI
         /// <summary>Rebuilds every text now (tests; otherwise texts refresh at textRefreshHz).</summary>
         public void ForceTextRefresh() { ResolveServices(); UpdateTexts(Time.unscaledDeltaTime); }
 
-        public void SetMinimalHud(bool minimal) { minimalHud = minimal; ApplyVisibility(); }
+        /// <summary>Fixes the minimal HUD on or off (and stops reading it from the save).</summary>
+        public void SetMinimalHud(bool minimal) { useSavedMinimalHud = false; minimalHud = minimal; ApplyVisibility(); }
 
         // ------------------------------------------------------------------ build
 
@@ -490,6 +497,7 @@ namespace NoHesi.UI
         void ApplyVisibility()
         {
             if (!built) return;
+            if (useSavedMinimalHud && save != null && save.Data != null) minimalHud = save.Data.settings.minimalHud;
             bool full = !minimalHud;
             UiStyle.SetVisible(topLeftColumn, full);
             UiStyle.SetVisible(topRight, full);
@@ -759,22 +767,8 @@ namespace NoHesi.UI
             {
                 minimapTimer = 0f;
                 var sample = road.Sample(pos);
-                float along = sample.Valid ? sample.DistanceAlong : 0f;
-                if (sample.Valid) { minimap.LaneCount = sample.LaneCount; minimap.LaneWidthM = sample.LaneWidth; }
-                float ahead = minimap.ExtentM * 2f;
-                road.GetCenterline(along, minimapBehindM, ahead, Mathf.Max(1f, minimapStepM), minimap.Centerline);
-                // Hazards: upcoming lane drops as orange markers.
-                events.Clear();
-                road.GetUpcomingEvents(along, ahead, events);
-                int h = 0;
-                for (int i = 0; i < events.Count && h < minimap.Hazards.Length; i++)
-                {
-                    // A taper whose start has been passed reports 0 m: the marker would sit under the player triangle.
-                    if (events[i].Kind != UpcomingEventFormat.KindLaneDrop || events[i].DistanceAheadM <= upcomingMinAheadM) continue;
-                    var hs = road.SampleAt(along + events[i].DistanceAheadM);
-                    if (hs.Valid) minimap.Hazards[h++] = hs.Center;
-                }
-                minimap.HazardCount = h;
+                if (sample.Valid) minimap.LaneWidthM = sample.LaneWidth;
+                FillMinimapRoad(sample.Valid ? sample.DistanceAlong : 0f, minimap.ExtentM * 2f);
             }
 
             int n = 0;
@@ -803,6 +797,42 @@ namespace NoHesi.UI
             minimap.MarkDirtyRepaint();
         }
 
+        /// <summary>
+        /// The road on the minimap: the centreline and how many lanes it has at each point. The lanes come from the count at
+        /// the near end and the lane changes the road announces from there on, each spread over the length of its taper.
+        /// </summary>
+        void FillMinimapRoad(float along, float ahead)
+        {
+            float step = Mathf.Max(1f, minimapStepM), behind = Mathf.Max(0f, minimapBehindM);
+            // At the very start of the road there is less of it behind the bike: begin where it begins, so the points keep their distances.
+            var first = road.SampleAt(along - behind);
+            while (!first.Valid && behind > 0f) { behind = Mathf.Max(0f, behind - step); first = road.SampleAt(along - behind); }
+            road.GetCenterline(along, behind, ahead, step, minimap.Centerline);
+            minimap.Lanes.Clear();
+            float from = along - behind;
+            float taper = road.LaneTaperLengthM > 0f ? road.LaneTaperLengthM : minimapTaperFallbackM;
+            int lanes = first.Valid ? first.LaneCount : 3;
+            events.Clear();
+            road.GetUpcomingEvents(from, behind + ahead, events);
+            int changes = 0;
+            for (int i = 0; i < events.Count && changes < taperStarts.Length; i++)
+            {
+                bool drop = events[i].Kind == UpcomingEventFormat.KindLaneDrop;
+                if (!drop && events[i].Kind != UpcomingEventFormat.KindLaneGain) continue;
+                float change = drop ? -events[i].Magnitude : events[i].Magnitude;
+                if (events[i].DistanceAheadM <= 0f)
+                {
+                    // The road reports the stretch it is in at 0 m for its whole length: count what is left of the change, if anything.
+                    var after = road.SampleAt(from + taper);
+                    if (!after.Valid || after.LaneCount == lanes) continue;
+                    change = after.LaneCount - lanes;
+                }
+                taperStarts[changes] = from + events[i].DistanceAheadM;
+                taperChanges[changes++] = change;
+            }
+            for (int i = 0; i < minimap.Centerline.Count; i++) minimap.Lanes.Add(MinimapMath.LanesAt(lanes, taperStarts, taperChanges, changes, taper, from + i * step));
+        }
+
         void UpdateVisor(float speed)
         {
             if (visor == null || !visorOverlay) return;
@@ -824,8 +854,8 @@ namespace NoHesi.UI
 
         /// <summary>
         /// Shows the newest toasts of a queue in its labels (oldest of them first). The queue may hold more than
-        /// there are labels; the older ones age out unseen. With <paramref name="flyS"/> &gt; 0 a new toast slides in
-        /// from <paramref name="flyFrom"/> to its place.
+        /// there are labels; the older ones age out unseen. With <paramref name="flyS"/> &gt; 0 a new toast flies in
+        /// from where its event is on the screen, or without one from <paramref name="flyFrom"/> beside its place.
         /// </summary>
         void DrawToasts(ToastQueue queue, ToastView view, float now, float flyS, Vector2 flyFrom)
         {
@@ -852,12 +882,17 @@ namespace NoHesi.UI
                     view.Fly[i] = -1f;
                 }
                 l.style.opacity = t.Alpha;
-                float fly = ToastQueue.FlyOffset01(t.Age, flyS);
-                if (fly != view.Fly[i])
-                {
-                    view.Fly[i] = fly;
-                    l.style.translate = new Translate(flyFrom.x * fly, flyFrom.y * fly, 0f);
-                }
+                float fly = ToastQueue.FlyOffset01(t.FlyAge, flyS);
+                if (fly == view.Fly[i]) continue;
+                view.Fly[i] = fly;
+                if (fly <= 0f || !t.HasOrigin) { l.style.translate = new Translate(flyFrom.x * fly, flyFrom.y * fly, 0f); continue; }
+                // Its place is where the layout puts it, which is known one frame after the label came up: until then it is not drawn.
+                float labelW = l.layout.width, labelH = l.layout.height;
+                if (!(labelW > 1f) || !(labelH > 1f)) { l.style.opacity = 0f; view.Fly[i] = -1f; continue; }
+                Vector2 home = l.parent.LocalToWorld(l.layout.position);
+                Rect screen = root.worldBound;
+                PopupFlight.Position(t.OriginX - labelW * 0.5f, t.OriginY - labelH * 0.5f, home.x, home.y, screen.width, screen.height, labelW, labelH, fly, out float x, out float y);
+                l.style.translate = new Translate(x - home.x, y - home.y, 0f);
             }
         }
 
@@ -949,7 +984,8 @@ namespace NoHesi.UI
             // Upcoming events.
             UpdateUpcoming();
 
-            // Minimap visibility follows the setting.
+            // The layout follows the settings (they can change in the pause menu).
+            if (useSavedMinimalHud && save != null && save.Data != null && save.Data.settings.minimalHud != minimalHud) ApplyVisibility();
             if (!minimalHud && save != null && save.Data != null) SetMinimapShown(save.Data.settings.showMinimap);
         }
 
@@ -1035,14 +1071,48 @@ namespace NoHesi.UI
 
         // Rewards go beside the money readout (design §13.1), not into the centre column: in dense traffic they
         // come several a second, exactly when the middle of the screen has to stay readable.
-        void OnNearMiss(NearMissInfo n) { if (RewardsCount) rewards.Push("NEAR MISS", Time.unscaledTime, ToastKind.NearMiss, Paid(n.Reward)); }
-        void OnLaneSplit(LaneSplitInfo l) { if (RewardsCount) rewards.Push("LANE SPLIT", Time.unscaledTime, ToastKind.LaneSplit, Paid(l.Reward)); }
+        void OnNearMiss(NearMissInfo n)
+        {
+            if (!RewardsCount) return;
+            // From the vehicle that was passed; it is behind the camera already when the bike is fast.
+            Vector3 at = PlayerPoint(n.SideSign * nearMissSideM);
+            if (n.SideSign != 0f && traffic != null)
+            {
+                var active = traffic.Active;
+                for (int i = 0; i < active.Count; i++) if (active[i] != null && active[i].Id == n.VehicleId) { at = active[i].transform.position; break; }
+            }
+            PushReward("NEAR MISS", ToastKind.NearMiss, Paid(n.Reward), at, n.SideSign);
+        }
+
+        void OnLaneSplit(LaneSplitInfo l) { if (RewardsCount) PushReward("LANE SPLIT", ToastKind.LaneSplit, Paid(l.Reward), PlayerPoint(0f), 0f); }
+
+        /// <summary>A point beside the bike (m to its right).</summary>
+        Vector3 PlayerPoint(float rightM)
+        {
+            var t = player != null ? player.Transform : null;
+            return t != null ? t.position + t.right * rightM : Vector3.zero;
+        }
+
+        /// <summary>
+        /// Pushes a reward popup that flies in from a world position. An event behind the camera has no place on the screen:
+        /// it comes in from the edge on the side it was on.
+        /// </summary>
+        void PushReward(string text, ToastKind kind, long amount, Vector3 world, float side)
+        {
+            var rider = RiderCamera.Current;
+            var cam = rider != null ? rider.Camera : Camera.main;
+            Rect screen = root != null ? root.worldBound : default;
+            if (cam == null || player == null || !(screen.width > 1f) || !(screen.height > 1f)) { rewards.Push(text, Time.unscaledTime, kind, amount); return; }
+            Vector3 v = cam.WorldToViewportPoint(world);
+            if (v.z <= 0.1f) v = new Vector3(side < 0f ? 0f : side > 0f ? 1f : 0.5f, 0.15f, 1f);
+            rewards.Push(text, Time.unscaledTime, kind, amount, Mathf.Clamp01(v.x) * screen.width, (1f - Mathf.Clamp01(v.y)) * screen.height);
+        }
 
         void OnWheelieEnded(WheelieResult w)
         {
             // Ended by a crash or a loop-out: nothing was landed, nothing is paid, and the crash system announces it.
             if (!RewardsCount || w.Crashed || w.LoopedOut) return;
-            rewards.Push("WHEELIE", Time.unscaledTime, ToastKind.Wheelie, Paid(w.Reward));
+            PushReward("WHEELIE", ToastKind.Wheelie, Paid(w.Reward), PlayerPoint(0f), 0f);
         }
 
         /// <summary>Popups on, and the run (when a director keeps one) still pays: tricks after its end are not credited.</summary>

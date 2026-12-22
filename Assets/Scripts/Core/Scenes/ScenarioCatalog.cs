@@ -44,6 +44,12 @@ namespace NoHesi.Core.Scenes
         public float TimeoutS;
         /// <summary>The runner registers a wet weather state (grip floor) for the scenario.</summary>
         public bool Wet;
+        /// <summary>
+        /// The road turns wet and the ABS is switched off in the middle of the run (ScenarioRunnerModel.GripStepActive): the lean
+        /// target respects the grip the tyres have and the ABS lets a locking wheel go, so on a constant surface no input of
+        /// the rider's is a guaranteed fall. A dry-road lean that meets a wet patch with the front brake on is.
+        /// </summary>
+        public bool GripStep;
         /// <summary>The runner places a solid wall ahead of the start pose.</summary>
         public bool NeedsWall;
         /// <summary>Distance of the wall ahead of the start pose (m).</summary>
@@ -79,7 +85,7 @@ namespace NoHesi.Core.Scenes
             new ScenarioDefinition { Kind = ScenarioKind.BalanceHold, Name = "Balance hold", Description = "Lift, then hold the wheelie below the balance point with throttle and rear brake for 8 s.", StartSpeedMs = 10f, TimeoutS = 9f, Target = "front up >= 3 s, no loop-out" },
             new ScenarioDefinition { Kind = ScenarioKind.LoopOut, Name = "Loop-out", Description = "Throttle held past the balance point with no brake.", StartSpeedMs = 8f, TimeoutS = 6f, Target = "loop-out crash within 5 s" },
             new ScenarioDefinition { Kind = ScenarioKind.Collision120, Name = "Collision at 120 km/h", Description = "Hold 120 km/h into a concrete wall.", StartSpeedMs = 33.33f, TimeoutS = 8f, NeedsWall = true, WallDistanceM = 150f, Target = "crash, impact >= 25 m/s" },
-            new ScenarioDefinition { Kind = ScenarioKind.LowSide, Name = "Low-side", Description = "Full steer plus front brake on a wet road at 90 km/h.", StartSpeedMs = 25f, TimeoutS = 6f, Wet = true, NeedsOpenArea = true, Target = "crash while leaned" }
+            new ScenarioDefinition { Kind = ScenarioKind.LowSide, Name = "Low-side", Description = "Lean over on the dry at 90 km/h, then a wet patch and the front brake without ABS.", StartSpeedMs = 25f, TimeoutS = 6f, GripStep = true, NeedsOpenArea = true, WarmTyres = true, Target = "crash while leaned" }
         };
 
         public static ScenarioDefinition[] All => all;
@@ -139,6 +145,10 @@ namespace NoHesi.Core.Scenes
         public float CollisionPassMinImpactMs = 25f;
         public float CollisionSettleAfterCrashS = 0.5f;
         public float LowSideSettleS = 0.5f;
+        /// <summary>Lean (deg) at which the road turns wet: more than a wet tyre holds, and past the crash system's 30° front-washout gate.</summary>
+        public float LowSideGripStepLeanDeg = 40f;
+        /// <summary>...or after this long at full steer (s), if the bike never gets there.</summary>
+        public float LowSideLeanTimeoutS = 3f;
         public float LowSideFrontBrake = 0.6f;
         public float LowSidePassMinLeanDeg = 20f;
         public float BalanceSteerAngleGain = 0.08f;

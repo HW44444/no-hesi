@@ -18,9 +18,9 @@ namespace NoHesi.Tests.Wheelie
         public void WorkedExample_Pays679_DesignRoundsTo676()
         {
             var w = Example();
-            Assert.AreEqual(1.5045f, S.AngleFactor(32f, 48.7f), 1e-3f);
-            Assert.AreEqual(1.1607f, S.SpeedFactor(Units.KmhToMs(105f)), 1e-3f);
-            Assert.AreEqual(50, S.DurationBonus(6.2f));
+            Assert.AreEqual(1.5045f, Economy.Default.WheelieAngleFactor(32f, 48.7f), 1e-3f);
+            Assert.AreEqual(1.1607f, Economy.Default.WheelieSpeedFactor(Units.KmhToMs(105f)), 1e-3f);
+            Assert.AreEqual(50, Economy.Default.WheelieDurationBonus(6.2f));
             Assert.AreEqual(679, S.Reward(w), "180·2·1.5045·1.1607 + 50 = 678.65");
             Assert.AreEqual(676, S.Reward(w), 5, "the design text rounds the factors to 1.50 and 1.16");
             Assert.AreEqual(Economy.Default.Reward(w), S.Reward(w), "the Progression economy prices it the same");
@@ -97,35 +97,35 @@ namespace NoHesi.Tests.Wheelie
         [TestCase(-3f, 0L)]
         public void DurationBonus_50PerFullFiveSeconds_Max400(float duration, long expected)
         {
-            Assert.AreEqual(expected, S.DurationBonus(duration));
+            Assert.AreEqual(expected, Economy.Default.WheelieDurationBonus(duration));
         }
 
         [Test]
         public void AngleFactor_ClampsBetween1And2_AndIsMonotonic()
         {
-            Assert.AreEqual(1f, S.AngleFactor(5f, 48f), 1e-6f);
-            Assert.AreEqual(1f, S.AngleFactor(15f, 48f), 1e-6f);
-            Assert.AreEqual(1.5f, S.AngleFactor(31.5f, 48f), 1e-5f);
-            Assert.AreEqual(2f, S.AngleFactor(48f, 48f), 1e-6f);
-            Assert.AreEqual(2f, S.AngleFactor(80f, 48f), 1e-6f);
-            float prev = S.AngleFactor(0f, 48f);
+            Assert.AreEqual(1f, Economy.Default.WheelieAngleFactor(5f, 48f), 1e-6f);
+            Assert.AreEqual(1f, Economy.Default.WheelieAngleFactor(15f, 48f), 1e-6f);
+            Assert.AreEqual(1.5f, Economy.Default.WheelieAngleFactor(31.5f, 48f), 1e-5f);
+            Assert.AreEqual(2f, Economy.Default.WheelieAngleFactor(48f, 48f), 1e-6f);
+            Assert.AreEqual(2f, Economy.Default.WheelieAngleFactor(80f, 48f), 1e-6f);
+            float prev = Economy.Default.WheelieAngleFactor(0f, 48f);
             for (float a = 1f; a <= 60f; a += 1f)
             {
-                float cur = S.AngleFactor(a, 48f);
+                float cur = Economy.Default.WheelieAngleFactor(a, 48f);
                 Assert.GreaterOrEqual(cur, prev);
                 prev = cur;
             }
-            Assert.AreEqual(2f, S.AngleFactor(20f, 15f), 1e-6f, "a degenerate balance point (span floored to 1°) still yields a clamped factor");
+            Assert.AreEqual(2f, Economy.Default.WheelieAngleFactor(20f, 15f), 1e-6f, "a degenerate balance point (span floored to 1°) still yields a clamped factor");
         }
 
         [Test]
         public void SpeedFactor_ClampsBetween1And1_5()
         {
-            Assert.AreEqual(1f, S.SpeedFactor(0f), 1e-6f);
-            Assert.AreEqual(1f, S.SpeedFactor(Units.KmhToMs(60f)), 1e-5f);
-            Assert.AreEqual(1.25f, S.SpeedFactor(Units.KmhToMs(130f)), 1e-4f);
-            Assert.AreEqual(1.5f, S.SpeedFactor(Units.KmhToMs(200f)), 1e-5f);
-            Assert.AreEqual(1.5f, S.SpeedFactor(Units.KmhToMs(300f)), 1e-5f);
+            Assert.AreEqual(1f, Economy.Default.WheelieSpeedFactor(0f), 1e-6f);
+            Assert.AreEqual(1f, Economy.Default.WheelieSpeedFactor(Units.KmhToMs(60f)), 1e-5f);
+            Assert.AreEqual(1.25f, Economy.Default.WheelieSpeedFactor(Units.KmhToMs(130f)), 1e-4f);
+            Assert.AreEqual(1.5f, Economy.Default.WheelieSpeedFactor(Units.KmhToMs(200f)), 1e-5f);
+            Assert.AreEqual(1.5f, Economy.Default.WheelieSpeedFactor(Units.KmhToMs(300f)), 1e-5f);
         }
 
         [Test]
@@ -155,15 +155,30 @@ namespace NoHesi.Tests.Wheelie
         [Test]
         public void CustomSettings_AreApplied()
         {
-            var cfg = WheelieScorer.Settings.Default;
-            cfg.MoneyPerMeter = 4f;
-            cfg.AssistPayoutScale = 0.5f;
-            cfg.DurationBonusPerBlock = 100;
-            var s = new WheelieScorer(cfg);
+            var custom = new Economy(new EconomySettings { WheelieMoneyPerMeter = 4f, WheelieDurationBonusPerBlock = 100 });
+            var s = new WheelieScorer(0.5f, custom);
             var w = new WheelieResult { DistanceM = 10f, DurationS = 5f, AverageAngleDeg = 10f, BalancePointDeg = 47f, LandingQuality = 1f };
             Assert.AreEqual(140, s.Reward(w));
             Assert.AreEqual(70, s.Reward(w, true));
-            Assert.AreEqual(4f, s.Config.MoneyPerMeter, 1e-6f);
+            Assert.AreSame(custom, s.Prices);
+        }
+
+        [Test]
+        public void TunedEconomy_PricesTheLiveEstimateAndTheRunSummaryAlike()
+        {
+            // The SaveSystem installs its tuned economy after the wheelie system has built its scorer: no copy may be kept.
+            var original = Economy.Default;
+            var w = Example();
+            try
+            {
+                Economy.Default = new Economy(new EconomySettings { WheelieMoneyPerMeter = 6f, WheelieSlamPayoutScale = 0.25f });
+                Assert.AreEqual(1936, S.Reward(w), "3 × 628.65 + 50");
+                Assert.AreEqual(Economy.Default.Reward(w), S.Reward(w));
+                w.LandingQuality = 0.1f;
+                Assert.AreEqual(484, S.Reward(w), "the tuned slam share");
+            }
+            finally { Economy.Default = original; }
+            Assert.AreEqual(339, S.Reward(w), "the design defaults are back");
         }
     }
 }

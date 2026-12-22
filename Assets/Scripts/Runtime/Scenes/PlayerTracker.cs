@@ -27,6 +27,8 @@ namespace NoHesi.Scenes
         [Tooltip("Seconds off the drivable surface before the run ends.")] public float offRoadGraceS = 3f;
         [Tooltip("Lateral allowance beyond the outer lane edge on either side of the road (m): the shoulder and the barrier. Past it the bike is over the barrier.")] public float offRoadMarginM = 4f;
         [Tooltip("Height above/below the road surface that counts as off the surface (m).")] public float maxHeightAboveRoadM = 6f;
+        [Tooltip("Crash severity (0..1) of riding off the road, before the equipped gear takes its share off.")] [Range(0f, 1f)] public float offRoadSeverity = 0.6f;
+        [Tooltip("Crash severity (0..1) of falling out of the world, before the equipped gear takes its share off.")] [Range(0f, 1f)] public float fellSeverity = 1f;
         [Tooltip("Toast shown when the bike leaves the world.")] public string fellMessage = "OFF THE ROAD";
 
         readonly WorldBoundsModel model = new WorldBoundsModel();
@@ -135,7 +137,8 @@ namespace NoHesi.Scenes
                 LeanDeg = t.LeanDeg,
                 PitchDeg = t.PitchDeg,
                 WasWheelie = t.WheelieActive,
-                Severity = verdict == WorldBoundsModel.Verdict.Fell ? 1f : 0.6f,
+                // Whoever announces a crash puts the gear protection into the severity (the crash system keeps the number as it is).
+                Severity = CrashSeverity.ApplyProtection(verdict == WorldBoundsModel.Verdict.Fell ? fellSeverity : offRoadSeverity, CrashSystem.GearProtection01()),
                 ObjectTag = "World"
             };
             RunEvents.RaiseCrashed(info);

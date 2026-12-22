@@ -50,6 +50,12 @@ namespace NoHesi.Scenes
         public void EnsureGenerated(float distanceAlong) => inner.EnsureGenerated(distanceAlong);
         public void ReleaseBefore(float distanceAlong) => inner.ReleaseBefore(distanceAlong);
         public void GetUpcomingEvents(float distanceAlong, float lookaheadM, List<RoadEvent> results) => inner.GetUpcomingEvents(distanceAlong, lookaheadM, results);
+        public bool HasOppositeCarriageway => inner.HasOppositeCarriageway;
+        public RoadSample SampleOpposite(float distanceAlong) => inner.SampleOpposite(distanceAlong);
+        public float MedianWidthM => inner.MedianWidthM;
+        public int ClosedLanesAt(float distanceAlong) => inner.ClosedLanesAt(distanceAlong);
+        public float LaneTaperLengthM => inner.LaneTaperLengthM;
+        public RoadSegmentKind SegmentKindAt(float distanceAlong) => inner.SegmentKindAt(distanceAlong);
         public void GetCenterline(float distanceAlong, float behindM, float aheadM, float stepM, List<Vector3> results) => inner.GetCenterline(distanceAlong, behindM, aheadM, stepM, results);
     }
 }

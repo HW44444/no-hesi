@@ -104,7 +104,8 @@ never fire below the offset, and a negative value behaves like 0.
 the rear wheel on the ground** for `StartAirborneS` (0.5 s, design §7.9) and pitch exceeds `StartPitchDeg` (8°): a
 jump with both wheels in the air does not count towards it (once a wheelie has counted, the rear skipping over a
 crest does not interrupt it); `Updated` every step; `Ended`
-when the front has been back down for `EndGroundedS` (0.1 s), or at once on a loop-out or crash. A touch shorter
+when the front has been back down for `EndGroundedS` (0.1 s) and the landing judge has decided (below), or at once on a
+loop-out or crash. A touch shorter
 than 0.1 s is a hop: the wheelie continues, and a lift that has not counted yet keeps its airborne time (the
 unloaded front skips along the ground as it comes up). Lifts that never reach `Active` produce nothing, with one
 exception: a loop-out. Going over backwards is a wheelie however short, so it ends as a counted, looped-out
@@ -121,13 +122,22 @@ rateQuality    = 1 at 0°/s → 0.75 at 60°/s (Clean | Hard) → 0.25 at 140°/
 ```
 where `speedLost` is the speed drop during the 0.1 s confirmation window. The two rates are the design's §7.6
 bands and the Crash area's `LandingModel` defaults (a test asserts they are equal), so "quality ≤ 0.25" in the
-scorer and the economy is exactly a design Slam. In the 1-D model a held wheelie lands at about 118°/s when the
+economy is exactly a design Slam. In the 1-D model a held wheelie lands at about 118°/s when the
 rider rolls off to 10 % throttle and 138°/s with the throttle shut (both Hard, paid in full); shutting the
 throttle and stamping on the rear brake lands at about 190°/s (Slam, half). Loop-outs and crashes give quality 0.
 
+*The landing judge.* The pitch rate is half of design §7.6; the other half is the fork bottoming in the 0.1 s after the
+touchdown, which the Crash area's `LandingModel` watches. `Input.LandingJudgePending` holds the end of the wheelie while
+the judge is watching this touchdown, and its verdict caps the quality (`QualityCap`: Slam ≤ 0.25, Hard ≤ 0.75). So a
+landing the fork upgrades to a Slam pays half, and the event comes about 0.02 s later than without a judge.
+Distance, duration and the landing rate are still those of the touchdown; a washout inside the window ends the wheelie as
+`Crashed`, a hop continues it. Without a crash system the rate decides alone.
+
 ### WheelieScorer (Core)
 
-design §7.9, with the Progression economy's defaults so both price a wheelie identically:
+The formula and its numbers live in the Progression area's `Economy` (`PriceWheelie`, tuned on the SaveSystem's
+`economyTuning`) and nowhere else; the scorer adds the assist's share and asks `Economy.Default` on every call, so the
+toast, the HUD's live estimate and the run summary always agree. design §7.9:
 `money = distance·2·angleFactor·speedFactor + durationBonus`; `angleFactor = lerp(1, 2, (θ_avg − 15°)/(θ_b − 15°))`,
 `speedFactor = lerp(1, 1.5, (v_avg − 60 km/h)/140 km/h)`, `durationBonus = 50 per full 5 s (max 400)`.
 A loop-out pays 0, and so does a wheelie that ended in any other crash (`WheelieResult.Crashed`: it was never
@@ -174,7 +184,7 @@ Purely feel: no speed loss, no crash.
 `[DefaultExecutionOrder(50)]`, `GetComponent<MotorcycleController>()` in `Awake` (falls back to
 `GameServices.Player`), registers itself as `GameServices.Get<WheelieSystem>()`. Reads `Telemetry` and `LastInput`
 every FixedUpdate. Loop-out raises `RunEvents.Crashed` with `Cause = LoopOut, WasWheelie = true, Severity =
-0.5 + v/40` exactly once, and (Inspector toggle) calls `SetCrashed(true)` so the drive stops even without the
+0.5 + v/40` (gear protection taken off) exactly once, and (Inspector toggle) calls `SetCrashed(true)` so the drive stops even without the
 Crash system. A `Crashed` event raised by anyone else ends the wheelie too: as a loop-out when its cause is
 `LoopOut` (the crash system's own pitch rule got there first: forfeited, `LoopedOut`, no second event), otherwise
 as `Crashed` (unpaid, no WHEELIE toast). `ResetTo` on the controller (odometer going backwards, or crashed → not
@@ -246,10 +256,10 @@ the controller; nothing here duplicates it. No allocations per step (structs onl
 **Tracking** (`tracking.*`): `startAirborneS` (0.5), `startPitchDeg` (8), `endGroundedS` (0.1),
 `balanceErrorMinPitchDeg` (15), `landingCleanRateDegS` (60) / `landingSlamRateDegS` (140) – the §7.6 bands in
 deg/s; keep them equal to the Crash area's `LandingModel` rates – `landingSpeedDeltaScaleMs` (5),
-`landingSpeedDeltaWeight` (0.5).
+`landingSpeedDeltaWeight` (0.5). `waitForLandingJudge` (on): pay only after the crash system has judged the fork.
 
-**Scoring** (`scoring.*`): the §7.9 constants; change them together with `EconomySettings` or the summary
-screen will disagree with the toasts. Leave `slamLandingQuality` at 0.25 and move the slam *rate* instead.
+**Scoring**: `scoring.assistPayoutScale` (0.6). The §7.9 constants are on the SaveSystem (`economyTuning`, Wheelies).
+Leave its `wheelieSlamLandingQuality` at 0.25 and move the slam *rate* here instead.
 
 **Landing**: `landingNudgeRateDegS` (60) – nose-down rate from which the rider is thrown forward;
 `landingNudgeFullRateDegS` (140), `landingNudgeM` (0.08), `landingNudgeDurationS` (0.3).
@@ -282,13 +292,14 @@ of truth for counts, loop-outs and wheelie money.
 
 ## 4. Tests
 
-EditMode (`Tools/CoreTests/test.sh --filter FullyQualifiedName~NoHesi.Tests.Wheelie`, 113 tests): geometry
+EditMode (`Tools/CoreTests/test.sh --filter FullyQualifiedName~NoHesi.Tests.Wheelie`, 116 tests): geometry
 (scenario 1, rigid and with the rear squat), lift thresholds (2), loop-out / brake recovery integration (3), the
 design table from one spec with the asymmetric rider range, every moment's sign, rider direction effects,
 recoverable/loop-out flags, ease scaling, the per-bike shift time, a 5000-step closed-loop hold; the detector's
 timed rule including a zero confirm time; the tracker's full sequences (0.5 s start, jumps, hops while lifting
 and while active, loop-out before and after counting, crash, crash inside the landing window, 50 wheelies in a row)
-and the landing bands (139°/s pays in full, 141°/s pays half, by the scorer and by `Economy.Default`); the scorer's
+the landing judge (a fork that bottoms after the touchdown makes it a Slam, an older verdict does not count, a crash
+while it is watching) and the landing bands (139°/s pays in full, 141°/s pays half, by the scorer and by `Economy.Default`); the scorer's
 worked example (cross-checked against `Economy.Default.Reward`) and the unpaid crash; the assist's envelope, its
 anticipation and the pinned-throttle fade; the tank-slapper rule.
 

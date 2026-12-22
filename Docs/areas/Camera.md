@@ -87,8 +87,7 @@ containing "Head" = head); without any, the camera orbits the bike. Positions ar
 
 The view turns towards the crash and levels out at `lookDampLambda` (7 /s) from the riding pose, so there is no cut. In
 first person it rides the head body (rotation smoothed at 10 /s) for `headCamS` first and then detaches: design §4.3 has
-no exception for the helmet view, and 2.5 s inside a tumbling head is not readable. `CrashSystem.CrashCameraFocus` (the
-unbounded midpoint) is not used by the camera.
+no exception for the helmet view, and 2.5 s inside a tumbling head is not readable.
 
 Impact shake (`ImpactShakeModel`, design §8.3): offset up to 0.15 m and roll up to 3.5° at severity 1, proportional to
 the severity, fading out quadratically to exactly zero over 0.6 s.

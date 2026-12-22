@@ -85,6 +85,23 @@ namespace NoHesi
         void GetUpcomingEvents(float distanceAlong, float lookaheadM, List<RoadEvent> results);
         /// <summary>Points for the minimap, sampled every stepM from -behindM to +aheadM around distanceAlong.</summary>
         void GetCenterline(float distanceAlong, float behindM, float aheadM, float stepM, List<Vector3> results);
+
+        // The cross-section beyond the player's carriageway. The defaults describe a stand-in road (skid pad, tests): one
+        // straight highway carriageway whose lanes only come and go on the right.
+
+        /// <summary>True when the road has an oncoming carriageway (<see cref="SampleOpposite"/> answers).</summary>
+        bool HasOppositeCarriageway => false;
+        /// <summary>Sample of the oncoming carriageway at a distance along the network, in its own direction of travel (not Valid without one).</summary>
+        RoadSample SampleOpposite(float distanceAlong) => default;
+        /// <summary>Width of the median between the two carriageways' innermost lanes (m); +∞ without an oncoming one.</summary>
+        float MedianWidthM => float.PositiveInfinity;
+        /// <summary>Lanes closed between the median and lane 0 at a distance: the same number for both carriageways, which mirror each
+        /// other. It says by how much the lane numbers shift where the lane count changes on the left.</summary>
+        int ClosedLanesAt(float distanceAlong) => 0;
+        /// <summary>Length of the lane-drop tapers (m); the integer lane count switches at the middle of one. 0 = the road does not say.</summary>
+        float LaneTaperLengthM => 0f;
+        /// <summary>Archetype of the road at a distance (city streets and boulevards carry oncoming traffic, design §9.2).</summary>
+        RoadSegmentKind SegmentKindAt(float distanceAlong) => RoadSegmentKind.Straight;
     }
 
     public enum WeatherKind { Clear, Overcast, Rain }

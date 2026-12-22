@@ -25,6 +25,8 @@ namespace NoHesi.Core.Traffic
         public bool BehindIsVehicle;
         /// <summary>The line between our lane and this one is taken beside us (another bike, or a body too wide to pass there).</summary>
         public bool LineBlocked;
+        /// <summary>A police car with its siren on is coming up behind us in this lane.</summary>
+        public bool SirenBehind;
 
         public static LaneGaps Missing => new LaneGaps { Exists = false, GapAhead = float.PositiveInfinity, GapBehind = float.PositiveInfinity };
         public static LaneGaps Empty => new LaneGaps { Exists = true, GapAhead = float.PositiveInfinity, GapBehind = float.PositiveInfinity };
@@ -191,6 +193,9 @@ namespace NoHesi.Core.Traffic
         public float MinLaneChangeSpeedMs = 3f;
         /// <summary>Room needed to steer out from behind a stopped obstacle (m, bumper to bumper).</summary>
         public float PullOutRoomM = 12f;
+        /// <summary>A driver with a siren behind in the own lane needs between this and twice this long to react (s), then changes
+        /// lane as soon as there is a safe gap; nobody pulls out in front of a siren. 0 or less = civilians ignore sirens.</summary>
+        public float SirenReactionS = 0.7f;
     }
 
     /// <summary>
@@ -214,6 +219,8 @@ namespace NoHesi.Core.Traffic
         float signalTimer, signalRequired;
         float blend;             // raw 0..1 progress of the lateral move
         float evalTimer;
+        float sirenTimer, sirenReaction = 1f;
+        int yieldCount;
         bool signalShown;        // false for unsignalled changes
         bool forced;             // RequestLaneChange(force): ignore gap checks and never abort
 
@@ -256,6 +263,7 @@ namespace NoHesi.Core.Traffic
             phase = Phase.None;
             signalTimer = 0f; signalRequired = s.SignalTimeS; blend = 0f;
             evalTimer = rng.Range(0f, s.OvertakeEvalIntervalS);   // stagger evaluations across vehicles
+            sirenTimer = 0f; sirenReaction = 1f + (seed & 0xff) / 255f; yieldCount = 0;      // not from rng: the rest of the traffic stays the same with and without police
             signalShown = true;
             mistake = MistakeKind.None; mistakeTimer = 0f; mistakeDuration = 0f; mistakeCooldown = 0f; driftSign = 1f;
             mistakeCount = 0; mistakeStartedThisStep = false;
@@ -289,6 +297,8 @@ namespace NoHesi.Core.Traffic
         /// <summary>True while a lane split is in progress (including the ramps).</summary>
         public bool IsLaneSplitting => splitting;
         public int LaneSplitCount => laneSplitCount;
+        /// <summary>Lane changes started to let a siren pass.</summary>
+        public int YieldCount => yieldCount;
         /// <summary>Where the vehicle is, as a fractional lane index (a whole number is a lane centre).</summary>
         public float LateralLanes => MathUtil.Lerp(lane, targetLane, MathUtil.SmoothStep(blend)) + residual + manoeuvreOffset / laneWidth;
         /// <summary>Where the current manoeuvre takes it: the target lane, the lane line of a split, else the centre of its lane.</summary>
@@ -386,6 +396,7 @@ namespace NoHesi.Core.Traffic
             TickMistake(dt, in inp, v, dropKnown ? endingLane : -1, d);
             if (startleCooldown > 0f) startleCooldown -= dt;
             if (startleTimer > 0f) startleTimer -= dt;
+            sirenTimer = inp.Own.SirenBehind && s.SirenReactionS > 0f ? sirenTimer + dt : 0f;
             TickLaneSplit(dt, in inp, v, headway);
 
             // ---- desired speed
@@ -463,6 +474,10 @@ namespace NoHesi.Core.Traffic
                 {
                     int to = inp.LaneDropsOnLeft ? lane + 1 : lane - 1;
                     if (to >= 0 && to < laneCount) BeginChange(to, TrafficState.Merging, s.SignalTimeS, true);
+                }
+                else if (sirenTimer >= s.SirenReactionS * sirenReaction && sirenTimer > 0f && !splitting && MakeWay(in inp, v, headwayScale, dropKnown ? endingLane : -1))
+                {
+                    yieldCount++;
                 }
                 else if (mistake == MistakeKind.None && !splitting)
                 {
@@ -650,20 +665,43 @@ namespace NoHesi.Core.Traffic
             {
                 int to = preferred < lane ? lane - 1 : lane + 1;
                 ref readonly LaneGaps g = ref (to < lane ? ref inp.Left : ref inp.Right);
-                if (to != endingLane && g.Exists && GapAcceptable(in g, v, headwayScale, 1f) && (float.IsInfinity(g.GapAhead) || g.AheadSpeed >= desired - s.OvertakeSpeedDeficitMs))
+                if (to != endingLane && g.Exists && !HeedsSiren(in g) && GapAcceptable(in g, v, headwayScale, 1f) && (float.IsInfinity(g.GapAhead) || g.AheadSpeed >= desired - s.OvertakeSpeedDeficitMs))
                     BeginChange(to, TrafficState.ChangingLane, s.SignalTimeS, true);
             }
         }
 
         bool TryLane(int to, in LaneGaps g, float v, float headwayScale, float leaderSpeed, int endingLane)
         {
-            if (to < 0 || to >= laneCount || to == endingLane || !g.Exists) return false;
+            if (to < 0 || to >= laneCount || to == endingLane || !g.Exists || HeedsSiren(in g)) return false;
             // The new lane is worth it when it is empty, its leader is faster than ours, or its leader is far away.
             bool faster = float.IsInfinity(g.GapAhead) || g.AheadSpeed > leaderSpeed + 1f || g.GapAhead > s.FarLeaderGapM;
             if (!faster) return false;
             if (!GapAcceptable(in g, v, headwayScale, 1f)) return false;
             BeginChange(to, TrafficState.ChangingLane, s.SignalTimeS, true);
             return true;
+        }
+
+        /// <summary>Nobody pulls out in front of a siren.</summary>
+        bool HeedsSiren(in LaneGaps g) => g.SirenBehind && s.SirenReactionS > 0f;
+
+        /// <summary>
+        /// Clears the lane for a police car coming up behind: to the right when there is a safe gap, else to the left. The
+        /// new lane need not be faster, but it must not end and must not have a siren coming either. With no gap the driver
+        /// stays in lane and keeps the pace (slowing down would only hold the police up) and tries again.
+        /// </summary>
+        bool MakeWay(in BrainInputs inp, float v, float headwayScale, int endingLane)
+        {
+            if (laneCount < 2 || v < s.MinLaneChangeSpeedMs || !RoomToSteerOut(in inp, v)) return false;
+            for (int side = 1; side >= -1; side -= 2)
+            {
+                int to = lane + side;
+                if (to < 0 || to >= laneCount || to == endingLane) continue;
+                ref readonly LaneGaps g = ref (side < 0 ? ref inp.Left : ref inp.Right);
+                if (g.SirenBehind || !GapAcceptable(in g, v, headwayScale, 1f)) continue;
+                BeginChange(to, TrafficState.ChangingLane, s.SignalTimeS, true);
+                return true;
+            }
+            return false;
         }
 
         void BeginChange(int to, TrafficState kind, float signalTime, bool showSignal)
@@ -686,6 +724,7 @@ namespace NoHesi.Core.Traffic
             phase = Phase.None;
             state = TrafficState.Cruise;
             evalTimer = 0f;
+            sirenTimer = 0f;          // this step's inputs still describe the lane we have just left
             forced = false;
             signalShown = true;
         }

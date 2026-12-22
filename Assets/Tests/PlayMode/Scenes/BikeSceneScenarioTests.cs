@@ -256,6 +256,32 @@ namespace NoHesi.Tests.PlayMode
         }
 
         [UnityTest]
+        public IEnumerator LowSide_CrashesOnTheWetPatch_AndPutsTheAbsAndTheWeatherBack()
+        {
+            SpawnScene();
+            yield return null;
+            var runner = bootstrap.Runner;
+            var live = GameServices.Weather;
+            float abs = bootstrap.Bike.Spec.absStrength;
+            Assert.Greater(abs, 0f);
+            bool sawStep = false;
+            ScenarioMetrics m = default;
+            yield return RunScenario(ScenarioKind.LowSide, r => m = r, () =>
+            {
+                if (!runner.Model.IsRunning) return;
+                Assert.AreEqual(runner.Model.GripStepActive, runner.WetWeatherActive, "dry until the wet patch");
+                Assert.AreEqual(runner.Model.GripStepActive ? 0f : abs, bootstrap.Bike.Spec.absStrength, 1e-6f);
+                sawStep |= runner.Model.GripStepActive;
+            });
+            Assert.IsTrue(sawStep);
+            Assert.IsTrue(m.Crashed, "a leaned bike on a wet patch with the front wheel locked goes down");
+            Assert.GreaterOrEqual(Mathf.Abs(m.LeanAtCrashDeg), runner.thresholds.LowSidePassMinLeanDeg);
+            Assert.AreEqual(abs, bootstrap.Bike.Spec.absStrength, 1e-6f);
+            Assert.IsFalse(runner.AbsSwitchedOff);
+            Assert.AreSame(live, GameServices.Weather);
+        }
+
+        [UnityTest]
         public IEnumerator WetScenario_SwapsTheWeatherForTheRun_AndRestoresIt()
         {
             SpawnScene();
@@ -397,11 +423,18 @@ namespace NoHesi.Tests.PlayMode
             save.Load();
             save.Data.settings.wheelieAssist = true;
             save.Data.settings.stabilityAssist = true;
+            save.Data.settings.expertSteering = true;
+            save.Data.settings.rumbleIntensity = 0.25f;
             SpawnScene(b => b.referenceAssists = false);
             yield return null;
             yield return BikeTestRig.SimulateSeconds(0.5f);
             Assert.IsTrue(bootstrap.Wheelie.AssistEnabled, "the saved wheelie assist");
             Assert.IsTrue(bootstrap.Bike.stabilityAssist, "the saved stability assist");
+            Assert.IsTrue(bootstrap.Bike.lean.expertInvertSteer, "the saved Expert steering");
+            Assert.AreEqual(0.25f, bootstrap.Bike.GetComponent<RumbleDriver>().intensity, 1e-6f, "the saved rumble intensity");
+            save.Data.settings.rumbleIntensity = 0f;
+            yield return BikeTestRig.SimulateSeconds(0.5f);
+            Assert.AreEqual(0f, bootstrap.Bike.GetComponent<RumbleDriver>().intensity, "a change reaches the bike without a new scene");
         }
     }
 }

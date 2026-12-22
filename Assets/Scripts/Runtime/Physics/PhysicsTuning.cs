@@ -8,7 +8,7 @@ namespace NoHesi
     [Serializable]
     public sealed class EngineTuning
     {
-        [Tooltip("Automatic upshift when the wheel-derived rpm reaches this fraction of the redline.")] public float upshiftRpmFraction = EngineModel.Settings.Default.UpshiftRpmFraction;
+        [Tooltip("Automatic upshift when the wheel-derived rpm reaches this fraction of the redline. Never inside the soft limiter band: with a wider band it shifts where the cut begins.")] public float upshiftRpmFraction = EngineModel.Settings.Default.UpshiftRpmFraction;
         [Tooltip("Automatic downshift when the wheel-derived rpm falls below this fraction of the redline.")] public float downshiftRpmFraction = EngineModel.Settings.Default.DownshiftRpmFraction;
         [Tooltip("An automatic downshift is only taken if the rpm afterwards stays below this fraction of the redline.")] public float downshiftMaxRpmFraction = EngineModel.Settings.Default.DownshiftMaxRpmFraction;
         [Tooltip("Minimum seconds between automatic shifts (anti-hunting).")] public float minShiftIntervalS = EngineModel.Settings.Default.MinShiftIntervalS;

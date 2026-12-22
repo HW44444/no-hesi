@@ -380,6 +380,56 @@ namespace NoHesi.Tests.Physics
         }
 
         [Test]
+        public void LaunchControl_BitesHigher_OnlyOnceTheRevsHaveReachedTheLaunchRpm()
+        {
+            var plain = new BikeSpec();
+            var spec = new BikeSpec { launchControlRpm = 9000f };
+            float Capacity(EngineModel e, float throttle, float clutch) { e.Step(throttle, clutch, false, false, 0f, true, Dt); return e.ClutchEngagement; }
+
+            // From idle with the lever out: the same clutch as a bike without launch control, step for step.
+            var a = new EngineModel(plain); var b = new EngineModel(spec);
+            for (int i = 0; i < 40; i++) Assert.AreEqual(Capacity(a, 1f, 0f), Capacity(b, 1f, 0f), 1e-5f, "step " + i);
+            Assert.IsTrue(b.LaunchControlActive);
+
+            // Staged: the revs wait at the launch rpm, and when the lever comes out they stay up there instead of being pulled down to the bite point.
+            var staged = new EngineModel(spec);
+            for (int i = 0; i < 200; i++) staged.Step(1f, 1f, false, false, 0f, true, Dt);
+            Assert.That(staged.Rpm, Is.InRange(9000f - 700f, 9001f));
+            for (int i = 0; i < 40; i++) staged.Step(1f, 0f, false, false, 0f, true, Dt);
+            Assert.Greater(staged.Rpm, spec.idleRpm * staged.Config.ClutchFullIdleMultiple + 1000f, "far above the ordinary bite");
+            Assert.Greater(staged.DriveTorqueNm, 0f);
+
+            // Easing the throttle lets go of it: the next launch from idle is an ordinary one again.
+            for (int i = 0; i < 600; i++) staged.Step(0f, 0f, false, false, 0f, true, Dt);
+            Assert.IsFalse(staged.LaunchControlActive);
+            Assert.Less(staged.Rpm, 3000f);
+            float first = Capacity(staged, 1f, 0f);
+            for (int i = 0; i < 60; i++) staged.Step(1f, 0f, false, false, 0f, true, Dt);
+            Assert.Less(staged.Rpm, spec.idleRpm * staged.Config.ClutchFullIdleMultiple + 500f, "the ordinary bite holds the revs down (" + first + ")");
+        }
+
+        [Test]
+        public void AutomaticUpshift_IsNeverInsideTheSoftLimiterBand()
+        {
+            // A band wider than the 5 % above the upshift point used to take the drive away before the box shifted.
+            foreach (float scale in new[] { 1f, 2f, 4f, 8f })
+            {
+                var spec = new BikeSpec { limiterSoftBandScale = scale };
+                var e = new EngineModel(spec);
+                float bandStart = spec.redlineRpm - e.Config.LimiterSoftBandRpm * scale;
+                float expected = MathUtil.Min(spec.redlineRpm * e.Config.UpshiftRpmFraction, bandStart);
+                float RadS(float rpm) => rpm / spec.OverallRatio(1) * Units.RpmToRadS;
+                for (int i = 0; i < 100; i++) e.Step(1f, 0f, false, false, RadS(expected - 100f), true, Dt);
+                Assert.AreEqual(1, e.Gear, "below the upshift point, band x" + scale);
+                Assert.AreEqual(0f, e.RevLimiterCut, 1e-6f);
+                float cut = 0f;
+                for (int i = 0; i < 100 && e.Gear == 1; i++) { cut = MathUtil.Max(cut, e.RevLimiterCut); e.Step(1f, 0f, false, false, RadS(expected + 10f), true, Dt); }
+                Assert.AreEqual(2, e.Gear, "band x" + scale);
+                Assert.Less(cut, 0.05f, "shifted before the limiter bit, band x" + scale);
+            }
+        }
+
+        [Test]
         public void AutomaticUpshift_NeedsTheRpmToStayHigh_AOneSampleSpikeDoesNotChangeGear()
         {
             var spec = Spec();

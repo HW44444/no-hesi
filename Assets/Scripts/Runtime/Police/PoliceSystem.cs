@@ -312,6 +312,13 @@ namespace NoHesi.Police
                 if (b.Lost || !FollowRoad(road, i, dt)) { Despawn(i); continue; }
                 vehicles[i].SetIntensity(t);
                 vehicles[i].SetSiren(!b.Withdrawing && t > 0f);
+                if (traffic == null) continue;
+                // The drivers see the cars like any other vehicle, and make way for a siren.
+                traffic.ReportPoliceCar(new PoliceCarReport
+                {
+                    DistanceAlong = b.DistanceAlong, SpeedMs = b.SpeedMs, Lane = b.LaneFloat, TargetLane = b.TargetLane, InsetLanes = insets[i],
+                    LengthM = settings.CarLengthM, WidthM = visuals.bodySize.x, BrakeMs2 = settings.BrakeMs2, Siren = vehicles[i].SirenOn
+                });
             }
         }
 

@@ -15,8 +15,8 @@ namespace NoHesi.Core.Scenes
         /// can cull them separately.
         /// </summary>
         public float StraightPieceM = 500f;
-        /// <summary>Radius of the loop section (m). Clamped so the curvature stays under the lean-limit cap.</summary>
-        public float LoopRadiusM = 320f;
+        /// <summary>Radius of the loop section (m). Raised to the curvature cap when smaller: 408 m at the road's own limits (216 km/h, 42° of lean).</summary>
+        public float LoopRadiusM = 410f;
         /// <summary>
         /// Total turn of the loop (deg, positive = right), clamped to ±<see cref="PhysicsTestTrack.MaxLoopTurnDeg"/>:
         /// past a half turn the tail heads back towards the main straight and would cross it at grade.
@@ -30,8 +30,8 @@ namespace NoHesi.Core.Scenes
         public float CurveEaseFraction = 0.25f;
         /// <summary>Design speed used for the curvature cap (m/s).</summary>
         public float DesignSpeedMs = 60f;
-        /// <summary>Maximum lean used for the curvature cap (deg).</summary>
-        public float MaxLeanDeg = 50f;
+        /// <summary>Maximum lean used for the curvature cap (deg); the bootstrap passes the road layout's own limit, which this default equals.</summary>
+        public float MaxLeanDeg = 42f;
         /// <summary>Speed hint stored on the straights (m/s).</summary>
         public float SpeedHintMs = 60f;
         /// <summary>Edge length of the square skid pad the steering scenarios run on (m).</summary>

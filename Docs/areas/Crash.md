@@ -237,7 +237,7 @@ builder's material (`frameFriction`, 0.35).
 A `ResetTo` is seen either as crashed → not crashed or, while riding, as the odometer dropping by more than 0.5 m
 (ResetTo zeroes it); both re-arm the detector, the landing judge and the pending contacts, so nothing from before a
 teleport is judged against the pose after it.
-Public: `HasCrashed`, `LastCrash`, `CrashCameraFocus` (mid-point of bike CoM and pelvis), `Ragdoll`, `Detector`,
+Public: `HasCrashed`, `LastCrash`, `Ragdoll`, `Detector`,
 `Protection01`, `static GearProtection01()`, `BrakesLocked`, `LastLandingQuality`, `event LandingJudged`,
 `Bind(controller)`, `SetRagdoll(ragdoll)`, `ResetState()`.
 
@@ -301,7 +301,7 @@ size ranges, colours, `maxSparks` (600); `maxDeformation` (0.18), `maxTiltDeg` (
 
 ## 3. Public API
 
-`CrashSystem`: `Controller`, `Ragdoll`, `Detector`, `HasCrashed`, `LastCrash`, `CrashCameraFocus`, `Protection01`,
+`CrashSystem`: `Controller`, `Ragdoll`, `Detector`, `HasCrashed`, `LastCrash`, `Protection01`,
 `static GearProtection01()`, `BrakesLocked`, `LastLandingQuality`, `event LandingJudged`, `Bind(MotorcycleController)`,
 `SetRagdoll(RiderRagdoll)`, `ResetState()`.
 `RiderRagdoll`: `Mount()`, `Release(Vector3 launchVelocity, Vector3 angularVelocity)`, `Bind(MotorcycleController)`,
@@ -319,13 +319,9 @@ ToCrashCause / LevelFrame / RagdollImpulse / RagdollImpulseAgainst / BikeTumbleK
 `JointLimitMath`, `CrashVec`, the `ReleaseKind` enum and the settings structs.
 Events: `RunEvents.Crashed(CrashInfo)` (once per crash), `RunEvents.Notification(cause text)`.
 
-**Hooks without a consumer yet.** `CrashCameraFocus` (the camera finds the ragdoll through
-`GameServices.Get<RiderRagdoll>()` and the Rider layer instead), `LandingJudged` / `LastLandingQuality` (see the
-landing limitation below), `RiderRagdoll.Impact` (the crash audio scans for non-kinematic Rider-layer bodies when
-`Crashed` fires, which for a crash somebody else raised only finds them because `CrashSystem` subscribed to
-`RunEvents.Crashed` before the audio did, i.e. because `GameplayBootstrap` adds it first; subscribing to `Impact` would
-remove that ordering dependency) and `Protection01`. They are kept because they are the integration points those two
-areas need, not because anything reads them today.
+**Who listens.** The wheelie system reads `Detector.Landing` (is the judge still watching, and what did it decide)
+before it pays a landed wheelie; the crash audio thuds on `RiderRagdoll.Impact`; the camera follows the registered
+ragdoll. `LandingJudged` / `LastLandingQuality` and `Protection01` are for tests and tools.
 
 ## 4. Tests
 
@@ -378,14 +374,8 @@ anatomical ones, with the angular damping set from the severity.
   fall rules.
 * The obstacle's velocity is `attachedRigidbody.GetPointVelocity`; for a kinematic traffic or police car that reports
   none, its own `Velocity` property is used. Anything else kinematic that reports no velocity counts as static.
-* **Two landing judges.** The wheelie payout is graded by the Wheelie area's `WheelieTracker` from the pitch rate at
-  touchdown, and `WheelieEnded` is raised then. `LandingModel` can upgrade the same landing to a Slam 0.1 s later from
-  the fork compression: the bars shake, 8 % of the speed goes and the toast says "Slammed the landing!", but the
-  wheelie has already been paid in full (design §7.9 halves a Slam's money). Fixing it needs the Wheelie area to take
-  its verdict from `CrashSystem.LandingJudged` (delaying the payout by the compression window) or to use `LandingModel`
-  itself; nothing in the Crash area can change a payout that has been raised.
-* Crashes announced by other systems keep the severity they carry. The wheelie system's loop-out has the gear
-  protection in it; the Scenes area's off-road / fell-out-of-the-world end (`PlayerTracker`, severity 0.6 / 1) does not.
+* Crashes announced by other systems keep the severity they carry, so the raiser puts the gear protection in: the wheelie
+  system's loop-out and the Scenes area's off-road / fell-out-of-the-world end (`PlayerTracker`) both do.
 * A `ResetTo` while riding is recognised by the odometer dropping more than 0.5 m, as in the Wheelie area; one within
   the first half metre of a run is not seen (nothing has had time to accumulate by then).
 * Landing grading by fork compression relies on `Telemetry.SuspensionFront01`, i.e. on the WheelCollider resting at
@@ -407,5 +397,3 @@ anatomical ones, with the angular damping set from the severity.
 * `BikeDamageVisual` only reacts to contacts of the frame `BoxCollider`; WheelColliders never report contacts, so a
   bike sliding on its wheels only does not spark (correct: rubber does not spark).
 * Gear protection is read from `GameServices.Save` (`Economy.GetProtection`); without a save service it is 0.
-* `compile.sh Crash` alone cannot build (the area references `MotorcycleController`, `WheelieSystem` and the traffic and
-  police vehicles); use the full build.

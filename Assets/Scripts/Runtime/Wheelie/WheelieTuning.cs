@@ -78,42 +78,11 @@ namespace NoHesi
         };
     }
 
-    /// <summary>Inspector mirror of WheelieScorer.Settings (design §7.9; defaults equal the Progression economy).</summary>
+    /// <summary>What the wheelie system itself decides about the money. The formula's numbers (design §7.9) are the economy's: SaveSystem.economyTuning.</summary>
     [Serializable]
     public sealed class ScorerTuning
     {
-        [Tooltip("Money per metre of wheelie before the factors.")] public float moneyPerMeter = WheelieScorer.Settings.Default.MoneyPerMeter;
-        [Tooltip("Angle factor at the balance point (1 at angleStartDeg).")] public float angleFactorMax = WheelieScorer.Settings.Default.AngleFactorMax;
-        [Tooltip("Average angle (deg) from which the angle factor starts rising.")] public float angleStartDeg = WheelieScorer.Settings.Default.AngleStartDeg;
-        [Tooltip("Speed factor at speedStartKmh + speedRangeKmh.")] public float speedFactorMax = WheelieScorer.Settings.Default.SpeedFactorMax;
-        [Tooltip("Average speed (km/h) from which the speed factor starts rising.")] public float speedStartKmh = WheelieScorer.Settings.Default.SpeedStartKmh;
-        [Tooltip("Speed range (km/h) over which the speed factor rises to its max.")] public float speedRangeKmh = WheelieScorer.Settings.Default.SpeedRangeKmh;
-        [Tooltip("Seconds per duration block.")] public float durationBlockS = WheelieScorer.Settings.Default.DurationBlockS;
-        [Tooltip("Money per full duration block.")] public long durationBonusPerBlock = WheelieScorer.Settings.Default.DurationBonusPerBlock;
-        [Tooltip("Cap on the duration bonus.")] public long durationBonusMax = WheelieScorer.Settings.Default.DurationBonusMax;
-        [Tooltip("Landing quality at or below which the landing is a slam. The tracker puts quality 0.25 at tracking.landingSlamRateDegS, so leave this at 0.25 and tune the rate instead (and keep it equal to the economy's).")] [Range(0f, 1f)] public float slamLandingQuality = WheelieScorer.Settings.Default.SlamLandingQuality;
-        [Tooltip("Payout multiplier for a slam landing.")] [Range(0f, 1f)] public float slamPayoutScale = WheelieScorer.Settings.Default.SlamPayoutScale;
-        [Tooltip("Payout multiplier while the wheelie assist is on (design: 0.6).")] [Range(0f, 1f)] public float assistPayoutScale = WheelieScorer.Settings.Default.AssistPayoutScale;
-        [Tooltip("Balance point assumed when a result carries none.")] public float defaultBalancePointDeg = WheelieScorer.Settings.Default.DefaultBalancePointDeg;
-        [Tooltip("Average angle assumed as a fraction of the max angle when a result carries no average.")] public float averageFromMaxFraction = WheelieScorer.Settings.Default.AverageFromMaxFraction;
-
-        public WheelieScorer.Settings ToSettings() => new WheelieScorer.Settings
-        {
-            MoneyPerMeter = moneyPerMeter,
-            AngleFactorMax = angleFactorMax,
-            AngleStartDeg = angleStartDeg,
-            SpeedFactorMax = speedFactorMax,
-            SpeedStartKmh = speedStartKmh,
-            SpeedRangeKmh = speedRangeKmh,
-            DurationBlockS = durationBlockS,
-            DurationBonusPerBlock = durationBonusPerBlock,
-            DurationBonusMax = durationBonusMax,
-            SlamLandingQuality = slamLandingQuality,
-            SlamPayoutScale = slamPayoutScale,
-            AssistPayoutScale = assistPayoutScale,
-            DefaultBalancePointDeg = defaultBalancePointDeg,
-            AverageFromMaxFraction = averageFromMaxFraction,
-        };
+        [Tooltip("Payout multiplier for a wheelie ridden with the wheelie assist on (design: 0.6). Everything else about wheelie money is tuned on the SaveSystem (Economy Tuning, Wheelies).")] [Range(0f, 1f)] public float assistPayoutScale = WheelieScorer.DefaultAssistPayoutScale;
     }
 
     /// <summary>Inspector mirror of TankSlapperRule.Settings (design §7.4: landing on a stopped front wheel shakes the bars).</summary>

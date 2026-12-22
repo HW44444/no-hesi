@@ -6,7 +6,7 @@ namespace NoHesi.Progression
 {
     /// <summary>
     /// Inspector mirror of the Core <see cref="EconomySettings"/> (design §9.5, §9.6, §12.1), on the <see cref="SaveSystem"/>.
-    /// Wheelie money is not here: the wheelie system prices its own events with its "scoring" group.
+    /// It prices every event of the game: the wheelie system, the traffic detectors and the run summary all ask this economy.
     /// </summary>
     [Serializable]
     public sealed class EconomyTuning
@@ -22,6 +22,21 @@ namespace NoHesi.Progression
         [Header("Milestones")]
         [Tooltip("Run distances (km, ascending) that pay a bonus once per run.")] public float[] milestoneKm = (float[])D.MilestoneKm.Clone();
         [Tooltip("Bonus of each milestone, in the order of milestoneKm.")] public long[] milestoneMoney = (long[])D.MilestoneMoney.Clone();
+
+        [Header("Wheelies")]
+        [Tooltip("Money per metre of wheelie before the factors.")] public float wheelieMoneyPerMeter = D.WheelieMoneyPerMeter;
+        [Tooltip("Angle factor at the balance point (1 at wheelieAngleStartDeg).")] public float wheelieAngleFactorMax = D.WheelieAngleFactorMax;
+        [Tooltip("Average angle (deg) from which the angle factor starts rising.")] public float wheelieAngleStartDeg = D.WheelieAngleStartDeg;
+        [Tooltip("Speed factor at wheelieSpeedStartKmh + wheelieSpeedRangeKmh.")] public float wheelieSpeedFactorMax = D.WheelieSpeedFactorMax;
+        [Tooltip("Average speed (km/h) from which the speed factor starts rising.")] public float wheelieSpeedStartKmh = D.WheelieSpeedStartKmh;
+        [Tooltip("Speed range (km/h) over which the speed factor rises to its maximum.")] public float wheelieSpeedRangeKmh = D.WheelieSpeedRangeKmh;
+        [Tooltip("Seconds per block of the duration bonus.")] public float wheelieDurationBlockS = D.WheelieDurationBlockS;
+        [Tooltip("Money per full block.")] public long wheelieDurationBonusPerBlock = D.WheelieDurationBonusPerBlock;
+        [Tooltip("Cap on the duration bonus.")] public long wheelieDurationBonusMax = D.WheelieDurationBonusMax;
+        [Tooltip("Landing quality at or below which the landing is a slam. The wheelie system's tracker puts a slam at 0.25, so leave this alone and tune its landingSlamRateDegS instead.")] [Range(0f, 1f)] public float wheelieSlamLandingQuality = D.WheelieSlamLandingQuality;
+        [Tooltip("Payout multiplier for a slam landing.")] [Range(0f, 1f)] public float wheelieSlamPayoutScale = D.WheelieSlamPayoutScale;
+        [Tooltip("Balance point (deg) assumed when a wheelie result carries none.")] public float wheelieDefaultBalancePointDeg = D.WheelieDefaultBalancePointDeg;
+        [Tooltip("Average angle assumed as a fraction of the maximum when a wheelie result carries no average.")] [Range(0f, 1f)] public float wheelieAverageFromMaxFraction = D.WheelieAverageFromMaxFraction;
 
         [Header("Near misses")]
         [Tooltip("Money for a near miss at the outer gap and nearMissSpeedStartKmh relative speed.")] public float nearMissBase = D.NearMissBase;
@@ -47,6 +62,11 @@ namespace NoHesi.Progression
         {
             DistanceMoneyPerKm = distanceMoneyPerKm, SpeedBonusMax = speedBonusMax, SpeedBonusStartKmh = speedBonusStartKmh, SpeedBonusRangeKmh = speedBonusRangeKmh,
             MilestoneKm = milestoneKm ?? Array.Empty<float>(), MilestoneMoney = milestoneMoney ?? Array.Empty<long>(),
+            WheelieMoneyPerMeter = wheelieMoneyPerMeter, WheelieAngleFactorMax = wheelieAngleFactorMax, WheelieAngleStartDeg = wheelieAngleStartDeg,
+            WheelieSpeedFactorMax = wheelieSpeedFactorMax, WheelieSpeedStartKmh = wheelieSpeedStartKmh, WheelieSpeedRangeKmh = wheelieSpeedRangeKmh,
+            WheelieDurationBlockS = wheelieDurationBlockS, WheelieDurationBonusPerBlock = wheelieDurationBonusPerBlock, WheelieDurationBonusMax = wheelieDurationBonusMax,
+            WheelieSlamLandingQuality = wheelieSlamLandingQuality, WheelieSlamPayoutScale = wheelieSlamPayoutScale,
+            WheelieDefaultBalancePointDeg = wheelieDefaultBalancePointDeg, WheelieAverageFromMaxFraction = wheelieAverageFromMaxFraction,
             NearMissBase = nearMissBase, NearMissSpeedStartKmh = nearMissSpeedStartKmh, NearMissSpeedPerKmh = nearMissSpeedPerKmh,
             NearMissOuterGapM = nearMissOuterGapM, NearMissInnerGapM = nearMissInnerGapM, NearMissProximityMax = nearMissProximityMax, NearMissWheelieBonus = nearMissWheelieBonus,
             LaneSplitBase = laneSplitBase, LaneSplitTightBonus = laneSplitTightBonus, LaneSplitMaxClearanceM = laneSplitMaxClearanceM, LaneSplitBikeWidthM = laneSplitBikeWidthM,

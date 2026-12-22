@@ -29,6 +29,7 @@ namespace NoHesi.Audio
         [Tooltip("Level of the free front wheel spinning down while it is off the ground.")] public float wheelSpinGain = 0.6f;
         [Tooltip("Level of the front tyre's chirp when it touches down slower than the road.")] public float touchdownChirpGain = 0.5f;
         [Tooltip("Rain-on-helmet bed level at full rain intensity.")] public float rainGain = 0.6f;
+        [Tooltip("Shape of the rain level over the apparent rain intensity: level = intensity ^ this. 0.5 = the physical one (many drops add up like noise): a downpour is 58 % at a standstill, 73 % at 100 km/h and 100 % at 300 km/h. 1 = proportional: quiet until the bike is fast.")] [Range(0.1f, 2f)] public float rainLevelExponent = 0.5f;
         [Tooltip("Rain level multiplier in first person (drops hit the visor).")] public float rainFirstPersonBoost = 1.5f;
         [Tooltip("Rain level left inside tunnels (design: tunnel entry cuts the rain): what still drums on the portal and the tyres bring in.")] [Range(0f, 1f)] public float rainTunnelFactor = 0.1f;
         [Tooltip("Smoothing rate of the rain level (1/s).")] public float rainSmoothing = 8f;
@@ -231,7 +232,7 @@ namespace NoHesi.Audio
             var weatherSystem = weather as WeatherSystem;
             UpdateTunnel(weatherSystem, dt);
             float rain = weatherSystem != null ? weatherSystem.OpenAirRainIntensity : (weather != null ? weather.RainIntensity : 0f);
-            float rainLevel = Mathf.Clamp01(rain) * rainGain * (FirstPerson ? rainFirstPersonBoost : 1f) * Mathf.Lerp(1f, rainTunnelFactor, tunnel01);
+            float rainLevel = WeatherAudioModel.RainBedLevel(rain, rainLevelExponent) * rainGain * (FirstPerson ? rainFirstPersonBoost : 1f) * Mathf.Lerp(1f, rainTunnelFactor, tunnel01);
             rainLevelSmooth = MathUtil.Damp(rainLevelSmooth, rainLevel, rainSmoothing, dt);
             rainSrc.volume = Mathf.Clamp01(rainLevelSmooth * env);
             rainSrc.pitch = Mathf.Lerp(0.9f, 1.15f, Mathf.Clamp01(speed / 60f));

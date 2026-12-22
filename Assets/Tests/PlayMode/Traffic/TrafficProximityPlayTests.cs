@@ -68,6 +68,25 @@ namespace NoHesi.Tests.PlayMode.Traffic
         }
 
         [UnityTest]
+        public IEnumerator AReportedPoliceCar_IsAVehicleToTheDrivers_ForOneStep_AndTheyMakeWayForItsSiren()
+        {
+            PlacePlayer(400f, 0, 0f, 0f);
+            var car = manager.SpawnSpecific(VehicleArchetypeId.Sedan, 140f, 1, 25f);
+            float police = 100f;
+            for (int i = 0; i < 500; i++)
+            {
+                manager.ReportPoliceCar(new PoliceCarReport { DistanceAlong = police, SpeedMs = 25f, Lane = 1f, TargetLane = 1, LengthM = 4.9f, WidthM = 1.9f, BrakeMs2 = 9f, Siren = true });
+                yield return new WaitForFixedUpdate();
+                police += 25f * Time.fixedDeltaTime;
+                if (i == 10) Assert.IsTrue(car.Brain.LaneCount == 3 && manager.Registry.Count == 3, "the car, the player and the police car");
+            }
+            Assert.AreEqual(1, car.Brain.YieldCount);
+            Assert.AreEqual(2, car.Brain.Lane, "out of the way, to the right");
+            yield return new WaitForFixedUpdate(); yield return new WaitForFixedUpdate();
+            Assert.AreEqual(2, manager.Registry.Count, "no report, no police car");
+        }
+
+        [UnityTest]
         public IEnumerator AClosePassPaysOnceAndTheCarDoesNotSlamOnTheBrakes()
         {
             var car = manager.SpawnSpecific(VehicleArchetypeId.Sedan, 140f, 1, 25f);

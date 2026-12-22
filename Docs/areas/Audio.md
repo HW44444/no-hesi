@@ -123,7 +123,9 @@ Two renderers share the model below; `EngineAudio.synthesis` picks one (Auto = r
   the tyre chirps by the difference between road speed and the speed the wheel had in the air (2–14 m/s, weak on wet).
 * Bumps: compression rate of `SuspensionFront01/Rear01` above `BumpRateThreshold` (2.5 travel/s) while grounded
   fires a thud (gain from the rate, per-wheel cooldown, extension ignored). `StepContact` runs once per physics step.
-* Rain: `rainGain ×` the rain under the open sky (`WeatherSystem.OpenAirRainIntensity`), × 1.5 in first person, faded to
+* Rain: `rainGain ×` the rain under the open sky (`WeatherSystem.OpenAirRainIntensity`) to the power of
+  `rainLevelExponent` (0.5: the intensity is a drop rate, a third of full for a downpour at a standstill, and the
+  amplitude of noise goes with the root of the rate), × 1.5 in first person, faded to
   `rainTunnelFactor` with the tunnel amount, smoothed, pitch rising a little with speed, helmet low-pass in first person.
   `IWeatherState.RainIntensity` itself falls to 0 in one step at the portal, so it is used only without a WeatherSystem.
 * Tunnel amount (`AudioMix.Tunnel01`): `WeatherSystem.Tunnel01`, else a road sample every 0.1 s, smoothed. The listener's
@@ -162,8 +164,7 @@ Two renderers share the model below; `EngineAudio.synthesis` picks one (Auto = r
 
 ### Crash (`ImpactAudioModel`, `CrashAudio`)
 
-* `RunEvents.Crashed` → impact one-shot, gain `lerp(0.45, 1, Severity)`, pitch lower for heavier hits; the
-  rider-layer rigidbodies within `riderSearchRadiusM` are cached (`OverlapSphereNonAlloc`, no allocation).
+* `RunEvents.Crashed` → impact one-shot, gain `lerp(0.45, 1, Severity)`, pitch lower for heavier hits.
 * `CollisionImpulseRelay` (added to the player's root by CrashAudio) forwards `OnCollisionEnter` impulses:
   secondary impacts above `ImpulseMinNs` (150 N·s), full at 4000 N·s, 0.15 s cooldown. The CrashSystem raises the crash
   of a collision one physics step after the callback, so an impulse is held for `ImpactHoldSteps` (2) and discarded if
@@ -171,8 +172,10 @@ Two renderers share the model below; `EngineAudio.synthesis` picks one (Auto = r
 * Scrape loop while `IsCrashed`, the frame touched something within `contactMemoryS` (the relay's `OnCollisionStay`) and
   its sliding speed along that surface is above `ScrapeMinSpeedMs` (2 m/s), full at 20 m/s. A riderless bike still
   rolling, or one in the air, does not scrape.
-* Ragdoll thuds: in `FixedUpdate` each cached body's velocity is fed to the model; a change ≥ `ThudDeltaVMin`
-  (2.5 m/s) in one step thuds (per-body 0.25 s and global 0.06 s cooldowns). No Crash-area type is referenced.
+* Ragdoll thuds: `CrashAudio` listens to `RiderRagdoll.Impact` (the registered ragdoll), which every released body part
+  raises when it hits something; from `ThudDeltaVMin` (2.5 m/s of impulse per kilogram) it thuds, at most once per
+  `ThudCooldownS` (0.06 s: the parts of a body landing together are one). Independent of `RunEvents.Crashed` and of who
+  subscribed to it first.
 
 ### Mix
 
@@ -227,7 +230,7 @@ scenes, ignores the listener pause and bypasses the listener's effects.
 | `…tyres.frontRollShare`, `spinMaxGain`, `spinFullSpeedMs`; `BikeAudio.wheelSpinGain`, `touchdownChirpGain` | Wheelie: lost rolling noise, free front wheel, landing chirp | 0.4, 0.6, 50 m/s; 0.6, 0.5 |
 | `…tyres.wetCrossfadeStart` | Wetness where squeal becomes hiss | 0.2 |
 | `…tyres.bumpRateThreshold` / `bumpRateFull` | Suspension compression rate for a thud | 2.5 / 8 travel/s |
-| `BikeAudio.rainGain`, `rainFirstPersonBoost`, `rainTunnelFactor` | Rain bed level | 0.6, 1.5, 0.1 |
+| `BikeAudio.rainGain`, `rainLevelExponent`, `rainFirstPersonBoost`, `rainTunnelFactor` | Rain bed level | 0.6, 0.5, 1.5, 0.1 |
 | `WorldAudio.dronePoolSize`, `droneMinDistanceM`, `droneMaxDistanceM`, `droneDoppler` | Vehicle drones | 8, 4 m, 90 m, 1 |
 | `WorldAudio.tuning.humRadiusM`, `humFullCount`, `humMaxGain` | Hum bed | 120 m, 12, 0.5 |
 | `WorldAudio.humGain`, `droneGain` | Traffic levels | 0.6, 0.45 |
@@ -242,9 +245,9 @@ scenes, ignores the listener pause and bypasses the listener's effects.
 | `CrashAudio.tuning.crashGainMin/Max`, `crashPitchHeavy/Light` | Crash impact scaling by severity | 0.45–1, 0.75–1.15 |
 | `…tuning.impulseMinNs` / `impulseFullNs` | Relay impact threshold / full gain | 150 / 4000 N·s |
 | `…tuning.scrapeMinSpeedMs` / `scrapeFullSpeedMs` / `scrapeMaxGain` | Slide scrape | 2 / 20 m/s, 0.8 |
-| `…tuning.thudDeltaVMin` / `thudDeltaVFull` | Ragdoll thud sensitivity | 2.5 / 10 m/s |
+| `…tuning.thudDeltaVMin` / `thudDeltaVFull`, `thudCooldownS` | Ragdoll thud sensitivity | 2.5 / 10 m/s, 0.06 s |
 | `…tuning.impactHoldSteps`, `CrashAudio.contactMemoryS` | Wait for the crash event of the same hit; scrape across bounces | 2 steps, 0.08 s |
-| `CrashAudio.crashSuppressS`, `riderSearchRadiusM`, `maxRiderBodies` | Relay suppression, ragdoll search | 0.3 s, 12 m, 16 |
+| `CrashAudio.crashSuppressS` | Relay suppression after the crash event | 0.3 s |
 | `ListenerMix.limiterThreshold`, `limiterReleaseS` | Output limiter | 0.8, 0.25 s |
 | `ListenerMix.tunnelWet`, `tunnelDry`, `tunnelDecayS` | Tunnel echo | 0.6, 0.85, 2.8 s |
 | `UiAudio.clickGain`, `focusGain` | Menu sounds (created at runtime; defaults in the script) | 0.5, 0.22 |
@@ -292,6 +295,5 @@ cleanly on their own. The engine layers are expected at `EngineSoundModel.Settin
   the distant threat siren plays.
 * First-person detection and the rider tuck come from the Camera area's `RiderCamera` (`ICameraViewSource`); with
   no rider camera in the scene the saved camera mode is used and the tuck is 0.
-* `AudioRig.EnsureListener` uses `FindFirstObjectByType` once at bootstrap (one allocation, documented); the
-  crash-time ragdoll search is `OverlapSphereNonAlloc` and allocation-free.
+* `AudioRig.EnsureListener` uses `FindFirstObjectByType` once at bootstrap (one allocation, documented).
 * PlayMode tests are compile-checked here and execute only inside Unity.

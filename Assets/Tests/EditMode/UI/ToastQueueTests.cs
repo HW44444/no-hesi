@@ -80,6 +80,14 @@ namespace NoHesi.Tests.UI
             q.Step(2.01f);
             Assert.AreEqual(0, q.Count);
 
+            // The fly-in belongs to the first push: a merge does not send a popup that is in its place back to the start.
+            q.Push("B", 5f, ToastKind.NearMiss, 10, 800f, 600f);
+            q.Step(5.4f); q.Push("B", 5.4f, ToastKind.NearMiss, 10, 100f, 200f); q.Step(5.41f);
+            Assert.AreEqual(0.41f, q.Get(0).FlyAge, 1e-3f);
+            Assert.Less(q.Get(0).Age, 0.2f);
+            Assert.IsTrue(q.Get(0).HasOrigin); Assert.AreEqual(800f, q.Get(0).OriginX); Assert.AreEqual(600f, q.Get(0).OriginY);
+            q.Clear();
+
             // Merged while still fading in: carries on from where it was, no jump.
             q.Push("A", 10f); q.Step(10.05f);
             q.Push("A", 10.05f); q.Step(10.05f);

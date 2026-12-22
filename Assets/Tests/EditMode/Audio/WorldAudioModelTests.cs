@@ -241,7 +241,7 @@ namespace NoHesi.Tests.Audio
         [Test]
         public void CrashImpact_ScalesWithSeverity()
         {
-            var m = new ImpactAudioModel(4);
+            var m = new ImpactAudioModel();
             var light = m.CrashImpact(0f); var heavy = m.CrashImpact(1f); var over = m.CrashImpact(5f);
             Assert.IsTrue(light.Fired && heavy.Fired);
             Assert.Greater(heavy.Gain, light.Gain);
@@ -253,7 +253,7 @@ namespace NoHesi.Tests.Audio
         [Test]
         public void CollisionImpact_HasThresholdAndCooldown()
         {
-            var m = new ImpactAudioModel(4);
+            var m = new ImpactAudioModel();
             Assert.IsFalse(m.CollisionImpact(m.Config.ImpulseMinNs * 0.5f).Fired);
             var hit = m.CollisionImpact(m.Config.ImpulseFullNs);
             Assert.IsTrue(hit.Fired); Assert.AreEqual(1f, hit.Gain, 1e-5f);
@@ -266,7 +266,7 @@ namespace NoHesi.Tests.Audio
         public void HeldImpact_GivesWayToTheCrashEventOfTheSameHit()
         {
             // The real order: collision callback, then the next physics step (this model's step first, then the crash system).
-            var m = new ImpactAudioModel(4);
+            var m = new ImpactAudioModel();
             m.HoldImpact(3000f);
             Assert.IsFalse(m.StepHeldImpact().Fired, "the step in which the crash system decides");
             m.DiscardHeldImpact();
@@ -276,7 +276,7 @@ namespace NoHesi.Tests.Audio
         [Test]
         public void HeldImpact_WithoutACrash_PlaysTheStrongestOnce()
         {
-            var m = new ImpactAudioModel(4);
+            var m = new ImpactAudioModel();
             m.HoldImpact(m.Config.ImpulseMinNs * 0.5f);
             Assert.IsFalse(m.StepHeldImpact().Fired); Assert.IsFalse(m.StepHeldImpact().Fired, "below the threshold");
             m.HoldImpact(500f); m.HoldImpact(m.Config.ImpulseFullNs); m.HoldImpact(800f);
@@ -289,7 +289,7 @@ namespace NoHesi.Tests.Audio
         [Test]
         public void Scrape_OnlyWhileCrashedAndSliding()
         {
-            var m = new ImpactAudioModel(4);
+            var m = new ImpactAudioModel();
             Assert.AreEqual(0f, m.TargetScrapeGain(false, 30f));
             Assert.AreEqual(0f, m.TargetScrapeGain(true, m.Config.ScrapeMinSpeedMs));
             Assert.Greater(m.TargetScrapeGain(true, m.Config.ScrapeMinSpeedMs + 1f), 0f);
@@ -302,42 +302,33 @@ namespace NoHesi.Tests.Audio
         }
 
         [Test]
-        public void BodyThud_FiresOnSharpVelocityChange_WithCooldowns()
+        public void BodyThud_FiresOnAHardEnoughImpact_WithACooldown()
         {
-            var m = new ImpactAudioModel(3);
-            Assert.IsFalse(m.BodyVelocity(0, 0f, -8f, 0f).Fired, "no previous sample");
-            Assert.IsFalse(m.BodyVelocity(0, 0f, -8.5f, 0f).Fired, "small change");
-            var thud = m.BodyVelocity(0, 0f, 0f, 0f);
-            Assert.IsTrue(thud.Fired);
-            Assert.Greater(thud.Gain, 0.5f); Assert.LessOrEqual(thud.Gain, 1f);
-            // Same body: cooldown. Another body right after: global cooldown.
-            Assert.IsFalse(m.BodyVelocity(0, 0f, -8f, 0f).Fired);
-            m.BodyVelocity(1, 0f, -8f, 0f);
-            Assert.IsFalse(m.BodyVelocity(1, 0f, 0f, 0f).Fired);
-            m.Step(false, 0f, m.Config.ThudGlobalCooldownS + 0.01f);
-            Assert.IsFalse(m.BodyVelocity(1, 0f, 0f, 0f).Fired, "no velocity change");
-            Assert.IsTrue(m.BodyVelocity(1, 0f, -8f, 0f).Fired, "global cooldown elapsed, body 1 never fired");
-            Assert.IsFalse(m.BodyVelocity(7, 0f, 0f, 0f).Fired, "out of range body index is ignored");
-        }
-
-        [Test]
-        public void ClearBodies_ForgetsPreviousVelocities()
-        {
-            var m = new ImpactAudioModel(2);
-            m.BodyVelocity(0, 0f, -10f, 0f);
-            m.ClearBodies();
-            Assert.IsFalse(m.BodyVelocity(0, 0f, 0f, 0f).Fired);
+            var m = new ImpactAudioModel();
+            Assert.IsFalse(m.BodyImpact(m.Config.ThudDeltaVMin * 0.9f).Fired, "a brush");
+            var light = m.BodyImpact(m.Config.ThudDeltaVMin + 0.1f);
+            Assert.IsTrue(light.Fired, "a brush does not start the cooldown");
+            Assert.IsFalse(m.BodyImpact(20f).Fired, "the parts landing together are one thud");
+            m.Step(false, 0f, m.Config.ThudCooldownS + 0.01f);
+            var heavy = m.BodyImpact(20f);
+            Assert.IsTrue(heavy.Fired);
+            Assert.AreEqual(1f, heavy.Gain, 1e-5f);
+            Assert.Greater(heavy.Gain, light.Gain);
+            Assert.Less(heavy.Pitch, light.Pitch, "heavier is lower");
+            m.Reset();
+            Assert.IsFalse(m.BodyImpact(float.NaN).Fired);
+            Assert.IsTrue(m.BodyImpact(20f).Fired, "a new run starts without a cooldown");
         }
 
         [Test]
         public void Model_StaysBoundedOverRandomUse()
         {
-            var m = new ImpactAudioModel(6);
+            var m = new ImpactAudioModel();
             var rng = new NoiseRng(21);
             for (int i = 0; i < 20000; i++)
             {
                 m.Step(rng.Next01() < 0.5f, rng.Range(0f, 40f), rng.Range(0f, 0.05f));
-                var r = m.BodyVelocity((int)rng.Range(0f, 6f), rng.Range(-20f, 20f), rng.Range(-20f, 20f), rng.Range(-20f, 20f));
+                var r = m.BodyImpact(rng.Range(0f, 40f));
                 if (r.Fired) { Assert.GreaterOrEqual(r.Gain, 0f); Assert.LessOrEqual(r.Gain, 1f); Assert.Greater(r.Pitch, 0f); }
                 var c = m.CollisionImpact(rng.Range(0f, 10000f));
                 if (c.Fired) { Assert.GreaterOrEqual(c.Gain, 0f); Assert.LessOrEqual(c.Gain, 1f); }

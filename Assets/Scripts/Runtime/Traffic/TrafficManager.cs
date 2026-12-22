@@ -5,6 +5,17 @@ using UnityEngine;
 
 namespace NoHesi.Traffic
 {
+    /// <summary>One police car on the player's carriageway as its own system sees it (<see cref="TrafficManager.ReportPoliceCar"/>).</summary>
+    public struct PoliceCarReport
+    {
+        public float DistanceAlong, SpeedMs;
+        /// <summary>Fractional lane index where the car is, the lane it is heading for, and the lanes closed next to the median there.</summary>
+        public float Lane;
+        public int TargetLane, InsetLanes;
+        public float LengthM, WidthM, BrakeMs2;
+        public bool Siren;
+    }
+
     /// <summary>
     /// Owns the traffic population: an object pool per archetype (pre-warmed), a spawn window around the
     /// player's distance along the road, a lane-sorted registry rebuilt every physics step (allocation
@@ -19,6 +30,8 @@ namespace NoHesi.Traffic
         public const float FallbackLaneDropDistanceM = 120f;
         const string EvLaneDrop = "LaneDrop";
         const int MaxDrops = 16;
+        /// <summary>Registry ids of the reported police cars: vehicles like any other to the drivers, never the id of a civilian.</summary>
+        const int PoliceIdBase = 1 << 20;
 
         [Header("Population")]
         [Tooltip("Vehicles built at start-up and kept in the pools.")] public int prewarmVehicles = 60;
@@ -56,6 +69,9 @@ namespace NoHesi.Traffic
         [Tooltip("Room beside somebody already alongside that drivers accept without braking (m); also what a lane-splitting motorcycle needs.")] public float sideClearanceM = 0.2f;
         [Tooltip("Register the player's bike as an obstacle so traffic behind it keeps a headway.")] public bool playerIsObstacle = true;
 
+        [Header("Police")]
+        [Tooltip("Police cars with the siren on are heard by drivers up to this far ahead of them (m); how those react is brain.sirenReactionS.")] public float sirenRangeM = 70f;
+
         [Header("Crash debris")]
         [Tooltip("After a crash, register the released rider ragdoll (Crash area's RiderRagdoll) as a stopped obstacle so the traffic behind brakes for it (design §9.3 Brake state).")] public bool ragdollIsObstacle = true;
         [Tooltip("Length of the fallen rider along the road as seen by followers (m).")] public float debrisLengthM = 1.8f;
@@ -66,6 +82,7 @@ namespace NoHesi.Traffic
         readonly List<RoadEvent> events = new List<RoadEvent>(32);
         readonly float[] dropStarts = new float[MaxDrops];
         readonly bool[] dropOnLeft = new bool[MaxDrops];
+        readonly List<PoliceCarReport> policeCars = new List<PoliceCarReport>(8);
         int dropCount;
         float halfTaper;
         LaneRegistry registry;
@@ -185,6 +202,12 @@ namespace NoHesi.Traffic
         {
             for (int i = active.Count - 1; i >= 0; i--) Release(active[i]);
         }
+
+        /// <summary>
+        /// Tells the drivers where a police car is. The police system calls it for each of its cars in every physics step
+        /// (it runs after this one); a report counts for the next step only, so a car that is gone is forgotten by itself.
+        /// </summary>
+        public void ReportPoliceCar(in PoliceCarReport car) { policeCars.Add(car); }
 
         /// <summary>Anchor for the spawn window when no player is registered (tests).</summary>
         public void SetAnchorDistance(float distanceAlong) { playerDistance = distanceAlong; }
@@ -307,6 +330,7 @@ namespace NoHesi.Traffic
             for (int i = 0; i < active.Count; i++) Register(active[i]);
             if (playerIsObstacle && hasPlayer) RegisterBody(road, -1, in playerSample, playerSpeed, playerAccel, playerLengthM, playerWidthM, playerBrakeMs2);
             if (ragdollIsObstacle && playerCrashed) RegisterDebris(road);
+            RegisterPolice();
             registry.Build();
             oncomingRegistry.Build();
         }
@@ -365,6 +389,22 @@ namespace NoHesi.Traffic
             if (!s.Valid) return;
             float speed = Vector3.Dot(pelvis.GetPointVelocity(pelvis.worldCenterOfMass), s.Forward);
             RegisterBody(road, -2, in s, speed, 0f, debrisLengthM, debrisWidthM, 0f);
+        }
+
+        void RegisterPolice()
+        {
+            registry.SirenRangeM = sirenRangeM;
+            for (int i = 0; i < policeCars.Count; i++)
+            {
+                var c = policeCars[i];
+                registry.Add(new LaneEntry
+                {
+                    Id = PoliceIdBase + i, Lane = frame.Lane(Mathf.RoundToInt(c.Lane), c.InsetLanes), TargetLane = frame.Lane(c.TargetLane, c.InsetLanes),
+                    MovingLaterally = Mathf.Abs(c.TargetLane - c.Lane) > 0.05f, Distance = c.DistanceAlong, Speed = c.SpeedMs, Length = c.LengthM, HalfWidth = c.WidthM * 0.5f,
+                    Lateral = frame.Lateral(c.Lane, c.InsetLanes), HeadingLateral = frame.Lateral(c.TargetLane, c.InsetLanes), BrakeMs2 = c.BrakeMs2, Siren = c.Siren
+                });
+            }
+            policeCars.Clear();
         }
 
         // ---------------------------------------------------------------- spawning

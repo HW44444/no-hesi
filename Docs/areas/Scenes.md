@@ -67,7 +67,7 @@ seats a new one.
 6. `TrafficManager` (its `laneDropTaperM` is copied from the road's `taperLengthM`, so an Inspector change on the
    road cannot desynchronise the lane-drop handling) + `NearMissDetector` + `LaneSplitDetector`.
 7. `RunDirector` (`autoStart` off), `PoliceSystem`.
-8. `RiderCamera` on its own Camera (builds HelmetOverlay, MotionBlurDriver, MinimapCamera) + `MotionBlurVolumeBinder`,
+8. `RiderCamera` on its own Camera (builds HelmetOverlay and MotionBlurDriver; the minimap is the HUD's centreline map, `createMinimapCamera` is off) + `MotionBlurVolumeBinder`,
    then `BootstrapUtil.EnsureAudioListener(bike)`: the audio rig of step 5 was created before any camera existed, so
    the listener is settled here (the rider camera's own, else the main camera, else the bike when `enableCamera` is
    off). The physics test scene does the same.
@@ -274,15 +274,22 @@ the controller's FixedUpdate at -100 and before the WheelieSystem at 50) owns a 
 aborts any running script, resets the crash system (friction, mass, ragdoll remount), `ResetTo`s the bike at the start
 pose (road or skid pad) with the scenario's start speed, warms the tyres for the scenarios flagged `WarmTyres` (a reset
 leaves them as spawned, 85 % grip: the reference-number scenarios, the wet stop that is compared with the dry one
-and the lean scenarios are measured on warm tyres; the wheelie and crash scenarios keep the spawn state), resets the
+and the lean scenarios are measured on warm tyres; the wheelie and collision scenarios keep the spawn state), resets the
 wheelie state, swaps in a `ScenarioWeather` (fully wet, grip 0.62) for
-wet scenarios and places the wall for the collision scenario, waits `settleBeforeStartS`, then feeds
+wet scenarios (and for the low-side's grip step, below) and places the wall for the collision scenario, waits `settleBeforeStartS`, then feeds
 `ScenarioRunnerModel.Step` the telemetry every physics step and writes the returned `RiderInput` to the scripted
 source. On completion the result goes to the `ScenarioBoard` (console + markers), to `Debug.Log`, and the next queued
 scenario starts after `pauseBetweenRunsS`; when idle the bike is handed back to `GameServices.Input`.
 
+The low-side needs a grip step. The lean target respects the grip the tyres have and the ABS lets a locking wheel go
+completely, so on one constant surface no rider input is a guaranteed fall (full steer and front brake on a wet road,
+the old script, now just corners at 36°). `ScenarioDefinition.GripStep`: the script leans the bike to
+`LowSideGripStepLeanDeg` (40°) on the dry, then `ScenarioRunnerModel.GripStepActive` tells the runner to register the wet
+weather and switch the ABS off while the front brake comes on. `LowSide_IsAGuaranteedFall_ForTheTyreModel` checks with
+the Core models that the bike gets to 40°, that a wet tyre cannot hold it there and that the brake locks the front.
+
 Whenever a session ends (the last scenario completes, Abort, the component is disabled, or the queue is cleared
-during the pause between two runs) the runner restores the weather, removes the wall and hands the bike back, so
+during the pause between two runs) the runner restores the weather and the ABS, removes the wall and hands the bike back, so
 nothing of a scenario stays in the rider's way; the wall used to stay across the straight until the next scenario
 without one. CLEAR rewrites the summary line and only reports "idle" when nothing is running. RESET BIKE (Home)
 puts the bike back on the start line, upright and at rest with the crash and wheelie state cleared, which is the
@@ -313,7 +320,8 @@ later Return, in the same frame as the runner's own handler.
 `aheadM`/`behindM` as above; `offRoadGraceS` 3 s (design §2.4); `offRoadMarginM` 4 m beyond the outer lane edge on
 either side of the road (shoulder 2.5 m + barrier: past it the bike is over the barrier);
 `maxHeightAboveRoadM` 6 m (bridges have their own road sample, so this only triggers when the bike leaves the deck),
-`fellMessage` toast text, `endRunOnFall`/`offRoadRule` toggles. `OffsetFromCentreline` and `Drivable` show what the
+`offRoadSeverity` 0.6 / `fellSeverity` 1 (crash severity before the equipped gear takes its share off, as the wheelie
+system's loop-out does), `fellMessage` toast text, `endRunOnFall`/`offRoadRule` toggles. `OffsetFromCentreline` and `Drivable` show what the
 last check measured.
 
 ### BootBootstrap
@@ -335,7 +343,7 @@ the shop, off in the menu).
 | `straightLengthM` | flat straight before the loop | 3000 |
 | `straightPieceM` | length of the pieces the straight is planned in (0 = one piece) | 500 |
 | `initialBuildAheadM` | pieces that start within this distance of the start pose are built during scene start; the rest follows one per frame | 600 |
-| `loopRadiusM`, `loopTurnDeg`, `tailStraightM` | loop geometry (radius is raised to the curvature cap if needed; the turn is clamped to ±180) | 320, 180, 600 |
+| `loopRadiusM`, `loopTurnDeg`, `tailStraightM` | loop geometry (the radius is raised to the road layout's curvature cap if smaller: 408 m at 216 km/h and 42° of lean; the turn is clamped to ±180) | 410, 180, 600 |
 | `lanes` | lanes per direction | 3 |
 | `buildSkidPad`, `skidPadSizeM`, `skidPadGapM`, `skidPadColor` | the open area for the steering scenarios and its gap to the verge | on, 600, 30 |
 | `buildGround`, `groundSizeM`, `groundDropM`, `groundColor` | safety ground under the test area and how far below the road it lies | on, 16000, 0.15 |

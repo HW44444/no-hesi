@@ -119,7 +119,7 @@ namespace NoHesi.Tests.Progression
                 var stock = BikeCatalog.Get(id);
                 var t3 = UpgradeCatalog.ApplyOne(stock, UpgradeCategory.Ecu, 3);
                 Assert.AreEqual(0f, stock.launchControlRpm, id);
-                Assert.That(t3.launchControlRpm / t3.redlineRpm, Is.InRange(0.379f, 0.551f), id);
+                Assert.That(t3.launchControlRpm / t3.redlineRpm, Is.InRange(0.449f, 0.751f), id);
                 Assert.Greater(t3.limiterSoftBandScale, stock.limiterSoftBandScale, id + ": rev limiter softer");
 
                 // Clutch in, throttle pinned: the revs settle at the launch rpm instead of screaming on the limiter.
@@ -138,11 +138,19 @@ namespace NoHesi.Tests.Progression
                 Assert.Greater(without.Rpm, stock.redlineRpm * 0.95f, id + ": without it the engine hits the limiter");
 
                 Assert.Less(Launch(t3, 60f, true), Launch(t3, 60f, false) - 0.1f, id + ": and letting go from there beats opening the throttle from idle");
+
+                // Never a disadvantage: from idle it leaves the launch alone, and a staged one is as quick as dumping the clutch on the limiter.
+                var t2 = UpgradeCatalog.ApplyOne(stock, UpgradeCategory.Ecu, 2);
+                foreach (float kmh in new[] { 60f, 100f })
+                {
+                    Assert.LessOrEqual(Launch(t3, kmh, false), Launch(t2, kmh, false) + 0.011f, id + ": from idle to " + kmh);
+                    Assert.LessOrEqual(Launch(t3, kmh, true), Launch(t2, kmh, true) + 0.011f, id + ": staged to " + kmh);
+                }
             }
             // The clutch bites higher on the bikes whose launch is short of torque; on the others the front wheel is the limit.
             float Fraction(string id) { var s = UpgradeCatalog.ApplyOne(BikeCatalog.Get(id), UpgradeCategory.Ecu, 3); return s.launchControlRpm / s.redlineRpm; }
-            Assert.AreEqual(0.55f, Fraction("vespo400"), 1e-3f);
-            Assert.AreEqual(0.38f, Fraction("raiton1000r"), 1e-3f);
+            Assert.AreEqual(0.75f, Fraction("vespo400"), 1e-3f);
+            Assert.AreEqual(0.45f, Fraction("raiton1000r"), 1e-3f);
             var eased = new EngineModel(UpgradeCatalog.ApplyOne(Stock(), UpgradeCategory.Ecu, 3)) { Automatic = false };
             for (int i = 0; i < 300; i++) eased.Step(0.5f, 1f, false, false, 0f, true, Dt);
             Assert.IsFalse(eased.LaunchControlActive, "part throttle pulls away normally");

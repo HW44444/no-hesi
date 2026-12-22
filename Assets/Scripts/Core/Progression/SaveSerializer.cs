@@ -98,6 +98,9 @@ namespace NoHesi.Core
             o.Set("gamepadBindings", BindingsToJson(s.gamepadBindings));
             o.Set("startTimeOfDay", s.startTimeOfDay);
             o.Set("startWeather", s.startWeather);
+            o.Set("expertSteering", s.expertSteering);
+            o.Set("rumbleIntensity", s.rumbleIntensity);
+            o.Set("minimalHud", s.minimalHud);
             return o;
         }
 
@@ -281,6 +284,9 @@ namespace NoHesi.Core
             // Free-ride start conditions (design §2.2): -1 = rolled; anything outside the known options reads as rolled.
             s.startTimeOfDay = Scenes.RunConditions.Sanitise(o.GetInt("startTimeOfDay", s.startTimeOfDay), Scenes.RunConditions.TimeOfDayCount);
             s.startWeather = Scenes.RunConditions.Sanitise(o.GetInt("startWeather", s.startWeather), Scenes.RunConditions.WeatherCount);
+            s.expertSteering = o.GetBool("expertSteering", s.expertSteering);
+            s.rumbleIntensity = MathUtil.Clamp01(o.GetFloat("rumbleIntensity", s.rumbleIntensity));
+            s.minimalHud = o.GetBool("minimalHud", s.minimalHud);
             return s;
         }
 
