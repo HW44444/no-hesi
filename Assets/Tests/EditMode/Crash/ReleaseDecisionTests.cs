@@ -64,8 +64,12 @@ namespace NoHesi.Tests.Crash
         {
             var i = Riding(lean: 40f); i.FrontWashout = true;
             Assert.AreEqual(ReleaseKind.LowSide, CrashSeverity.ReleaseDecision(i));
+            i.LeanDeg = 31f;
+            Assert.AreEqual(ReleaseKind.LowSide, CrashSeverity.ReleaseDecision(i), "design §8.2: front slip with lean above 30°");
+            i.LeanDeg = -31f;
+            Assert.AreEqual(ReleaseKind.LowSide, CrashSeverity.ReleaseDecision(i));
             i.LeanDeg = 30f;
-            Assert.AreEqual(ReleaseKind.None, CrashSeverity.ReleaseDecision(i), "35 deg needed");
+            Assert.AreEqual(ReleaseKind.None, CrashSeverity.ReleaseDecision(i), "more than 30° needed");
             i.LeanDeg = 40f; i.SpeedMs = 2f;
             Assert.AreEqual(ReleaseKind.None, CrashSeverity.ReleaseDecision(i), "walking pace slip is noise");
         }
@@ -73,12 +77,22 @@ namespace NoHesi.Tests.Crash
         [Test]
         public void RearSlipSnap_IsHighSide_OnlyWhenLeaned()
         {
-            var i = Riding(lean: 32f); i.RearSlipSnap = true;
+            var i = Riding(lean: 36f); i.RearSlipSnap = true;
             Assert.AreEqual(ReleaseKind.HighSide, CrashSeverity.ReleaseDecision(i));
-            i.LeanDeg = -32f;
+            i.LeanDeg = -36f;
             Assert.AreEqual(ReleaseKind.HighSide, CrashSeverity.ReleaseDecision(i));
+            i.LeanDeg = 34f;
+            Assert.AreEqual(ReleaseKind.None, CrashSeverity.ReleaseDecision(i), "design §8.2: a grip snap is a high-side only while leaned past 35°; at 34° it is still ridable");
             i.LeanDeg = 25f;
             Assert.AreEqual(ReleaseKind.None, CrashSeverity.ReleaseDecision(i));
+        }
+
+        [Test]
+        public void LeanGates_MatchTheDesign()
+        {
+            var t = ReleaseThresholds.Default;
+            Assert.AreEqual(30f, t.FrontSlipLeanDeg, 1e-6f, "front washout: lean > 30°");
+            Assert.AreEqual(35f, t.HighSideLeanDeg, 1e-6f, "high-side: leaned > 35°");
         }
 
         [Test]
@@ -391,6 +405,25 @@ namespace NoHesi.Tests.Crash
             Assert.IsTrue(d.HighSideArmed);
             var gripped = Riding(lean: 40f, rearSlip: 0.05f);
             Assert.AreEqual(ReleaseKind.HighSide, d.Step(in gripped, MaxLean, Dt));
+        }
+
+        [Test]
+        public void RearGripSnap_BetweenThirtyAndThirtyFiveDegrees_IsRiddenOut_AFrontSlideThereIsNot()
+        {
+            // Design §8.2: the high-side needs more than 35° of lean, the front washout more than 30°. Easing off a spinning
+            // rear at 32° must not end the run; a front that keeps sliding at 32° does.
+            var d = new CrashDetector();
+            var sliding = Riding(lean: 32f, rearSlip: 1.5f);
+            for (int n = 0; n < 30; n++) Assert.AreEqual(ReleaseKind.None, d.Step(in sliding, MaxLean, Dt));
+            Assert.IsFalse(d.HighSideArmed, "not even armed below 35°");
+            var gripped = Riding(lean: 32f, rearSlip: 0.05f);
+            Assert.AreEqual(ReleaseKind.None, d.Step(in gripped, MaxLean, Dt));
+
+            d.Reset();
+            var frontSlide = Riding(lean: 32f, frontSlip: 2.0f);
+            ReleaseKind k = ReleaseKind.None;
+            for (int n = 0; n < 20 && k == ReleaseKind.None; n++) k = d.Step(in frontSlide, MaxLean, Dt);
+            Assert.AreEqual(ReleaseKind.LowSide, k, "the front washing out at 32° is a low-side");
         }
 
         [Test]

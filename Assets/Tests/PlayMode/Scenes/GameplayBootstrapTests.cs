@@ -1,12 +1,11 @@
 using System.Collections;
 using System.Collections.Generic;
-using System.IO;
 using NoHesi.Core;
+using NoHesi.Core.Scenes;
 using NoHesi.Progression;
 using NoHesi.Scenes;
 using NUnit.Framework;
 using UnityEngine;
-using UnityEngine.SceneManagement;
 using UnityEngine.TestTools;
 
 namespace NoHesi.Tests.PlayMode
@@ -30,38 +29,16 @@ namespace NoHesi.Tests.PlayMode
         {
             Physics.gravity = new Vector3(0f, -9.81f, 0f);
             Time.timeScale = 1f;
-            before.Clear();
-            before.AddRange(SceneManager.GetActiveScene().GetRootGameObjects());
-
+            SceneTestUtil.Snapshot(before);
             // A save system on a temp file so the test never touches the player's real save.
-            savePath = Path.Combine(Application.temporaryCachePath, "nohesi_bootstrap_test_" + Random.Range(1000, 9999) + ".json");
-            var saveGo = new GameObject("SaveSystem");
-            saveGo.SetActive(false);
-            save = saveGo.AddComponent<SaveSystem>();
-            save.loadOnAwake = false;
-            save.persistAcrossScenes = false;
-            save.saveOnQuit = false;
-            save.saveOnPause = false;
-            save.SavePath = savePath;
-            saveGo.SetActive(true);
+            save = SceneTestUtil.CreateTempSave("nohesi_bootstrap_test_", out savePath, false);
         }
 
         [TearDown]
         public void TearDown()
         {
-            Time.timeScale = 1f;
-            AudioListener.pause = false;
-            if (bootstrapGo != null) Object.Destroy(bootstrapGo);
-            // Destroy everything the bootstrap created (all of it lives at the scene root).
-            foreach (var go in SceneManager.GetActiveScene().GetRootGameObjects())
-            {
-                if (go != null && !before.Contains(go)) Object.Destroy(go);
-            }
-            if (save != null && save.gameObject != null) Object.Destroy(save.gameObject);
-            try { if (File.Exists(savePath)) File.Delete(savePath); } catch (IOException) { }
-            try { if (File.Exists(savePath + ".bak")) File.Delete(savePath + ".bak"); } catch (IOException) { }
-            GameServices.Clear();
-            RunEvents.ClearAll();
+            // Everything the bootstrap created lives at the scene root; destroyed at once so the next test starts clean.
+            SceneTestUtil.DestroyScene(bootstrapGo, before, save, savePath);
             bootstrap = null; bootstrapGo = null; save = null;
         }
 
@@ -173,6 +150,109 @@ namespace NoHesi.Tests.PlayMode
             Assert.Greater(bootstrap.Bike.Telemetry.SpeedMs, 5f, "still rolling");
             Assert.IsFalse(bootstrap.Bike.IsCrashed);
             LogAssert.NoUnexpectedReceived();
+        }
+
+        // ------------------------------------------------------------------ off-road rule (design §2.4 / §9.2)
+
+        const float StreetDistanceM = 400f;
+
+        /// <summary>
+        /// A gameplay scene whose road is a short highway lead-in followed by a two-lane city street (no intersections),
+        /// with the bike turned into a static prop the test can place anywhere and a short off-road grace period.
+        /// </summary>
+        void SpawnOnAStreet()
+        {
+            SpawnBootstrap(camera: false, ui: false, crash: false, wheelie: false, police: false);
+            bootstrap.Road.SetPlan(new List<RoadSegmentPlan>
+            {
+                RoadSegmentPlan.Straight(300f, 2),
+                RoadSegmentPlan.Street(RoadSegmentKind.CityStreet, 800f, 0f, 2, 0f)
+            });
+            BootstrapUtil.MakeStatic(bootstrap.Bike);
+            bootstrap.Tracker.offRoadGraceS = 0.5f;
+            Assert.AreEqual(RoadSegmentKind.CityStreet, bootstrap.Road.SegmentKindAt(StreetDistanceM), "the test stands on the street");
+            Assert.IsTrue(bootstrap.Road.HasOncomingTrafficAt(StreetDistanceM));
+        }
+
+        IEnumerator HoldBikeAt(Vector3 position, float seconds)
+        {
+            float t = 0f;
+            while (t < seconds)
+            {
+                bootstrap.Bike.transform.position = position;
+                t += Time.deltaTime;
+                yield return null;
+            }
+        }
+
+        [UnityTest]
+        public IEnumerator OncomingLaneOfAStreet_IsNotOffTheRoad()
+        {
+            SpawnOnAStreet();
+            yield return null;
+            var road = bootstrap.Road;
+            var tracker = bootstrap.Tracker;
+            for (int lane = 0; lane < road.OppositeLaneCount(StreetDistanceM); lane++)
+            {
+                Vector3 pos = road.OppositeLaneCenter(StreetDistanceM, lane) + Vector3.up * 0.3f;
+                yield return HoldBikeAt(pos, 2f);   // four grace periods
+                var sample = road.Sample(pos);
+                Assert.Less(tracker.OffsetFromCentreline, 0f, "oncoming lane " + lane + " is left of the centreline");
+                Assert.Greater(Mathf.Abs(sample.LateralOffset), sample.LaneCount * sample.LaneWidth * 0.5f + tracker.offRoadMarginM,
+                    "measured from the player's own carriageway this lane lies beyond the old limit, which ended the run here");
+                Assert.AreEqual(0f, tracker.Model.OffRoadTimerS, 1e-4f, "no off-road time accumulates in oncoming lane " + lane);
+                Assert.IsFalse(tracker.CrashRaised, "riding in oncoming lane " + lane + " is not a crash");
+            }
+            Assert.IsFalse(bootstrap.Bike.IsCrashed);
+            // The centre line itself (the flat median between the two directions), for completeness.
+            var centre = road.SampleAt(StreetDistanceM);
+            Vector3 centreline = centre.Center - centre.Right * (centre.LaneCount * centre.LaneWidth * 0.5f + road.medianHalfWidth);
+            yield return HoldBikeAt(centreline + Vector3.up * 0.3f, 1f);
+            Assert.AreEqual(0f, tracker.OffsetFromCentreline, 0.05f);
+            Assert.IsFalse(tracker.CrashRaised);
+        }
+
+        [UnityTest]
+        public IEnumerator TwentyMetresOffTheCarriageway_EndsTheRunAsACrash_AfterTheGrace()
+        {
+            SpawnOnAStreet();
+            yield return null;
+            Assert.IsTrue(bootstrap.Director.IsRunning, "run started");
+            var road = bootstrap.Road;
+            var tracker = bootstrap.Tracker;
+            int crashes = 0;
+            CrashInfo info = default;
+            System.Action<CrashInfo> onCrash = c => { crashes++; info = c; };
+            RunEvents.Crashed += onCrash;
+
+            var s = road.SampleAt(StreetDistanceM);
+            Vector3 off = s.Center + s.Right * (s.LaneCount * s.LaneWidth * 0.5f + 20f) + Vector3.up * 0.3f;
+            yield return HoldBikeAt(off, 0.25f);
+            Assert.IsFalse(tracker.CrashRaised, "inside the grace period nothing happens");
+            Assert.Greater(tracker.Model.OffRoadTimerS, 0f, "but the clock is running");
+            yield return HoldBikeAt(off, 1f);
+            RunEvents.Crashed -= onCrash;
+
+            Assert.IsTrue(tracker.CrashRaised, "off the drivable surface for longer than the grace period");
+            Assert.AreEqual(1, crashes, "one crash event");
+            Assert.AreEqual(CrashCause.Fall, info.Cause);
+            Assert.IsTrue(bootstrap.Bike.IsCrashed, "the bike is taken out of the rider's hands");
+
+            // The run director ends the run through its usual crash path (after its crash delay).
+            float waited = 0f;
+            while (!bootstrap.Director.IsEnded && waited < 8f) { waited += Time.deltaTime; yield return null; }
+            Assert.IsTrue(bootstrap.Director.IsEnded, "the run ended");
+            Assert.AreEqual(RunEndReason.Crashed, bootstrap.Director.Summary.endReason);
+        }
+
+        [UnityTest]
+        public IEnumerator FallingBelowTheFloor_IsAnImmediateCrash()
+        {
+            SpawnOnAStreet();
+            yield return null;
+            var s = bootstrap.Road.SampleAt(StreetDistanceM);
+            yield return HoldBikeAt(s.Center + Vector3.up * (bootstrap.floorY - 5f), 0.1f);
+            Assert.IsTrue(bootstrap.Tracker.CrashRaised, "below the floor: no grace period");
         }
     }
 }

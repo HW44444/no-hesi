@@ -20,6 +20,7 @@ namespace NoHesi.Scenes
         [Tooltip("Distance along the road where the bike is parked (m).")] public float bikeDistanceM = 40f;
         [Tooltip("Lane the bike is parked in (-1 = rightmost, -2 = centre).")] public int bikeLane = -2;
         [Tooltip("Show the selected bike.")] public bool showBike = true;
+        [Tooltip("Seat the rider (in the equipped gear) on the parked bike.")] public bool showRider = false;
         [Tooltip("Time of day of the backdrop.")] public TimeOfDayPreset timeOfDay = TimeOfDayPreset.Sunset;
         [Tooltip("Let the clock run slowly behind the menu.")] public bool continuousTime = true;
         [Tooltip("Real minutes per game day while in the menu (large = slow).")] public float minutesPerDay = 240f;
@@ -92,6 +93,7 @@ namespace NoHesi.Scenes
                     s.transform.position = bikePos;
                     s.position = bikePos;
                     s.yawDeg = bikeRot.eulerAngles.y;
+                    s.showRider = showRider;
                 });
                 Showcase.Rebuild();
                 target = Showcase.transform;
@@ -105,7 +107,7 @@ namespace NoHesi.Scenes
             OrbitCam.SetTarget(target != null ? target : CreateAnchor(bikePos));
             cam.gameObject.AddComponent<AudioSettingsApplier>();
 
-            UiRoot.EnsureExists();
+            BootstrapUtil.EnsureUi();
             Menu = Child("UI").AddComponent<MainMenuController>();
         }
 

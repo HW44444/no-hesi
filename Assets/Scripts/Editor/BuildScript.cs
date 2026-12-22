@@ -52,7 +52,7 @@ namespace NoHesi.EditorTools
                     return;
                 }
             }
-            AssetGenerator.RegisterAlwaysIncludedShaders();
+            AssetGenerator.PrepareBuild();   // also run by the build preprocessor; done here first so the assets exist before the build starts
             string outDir = Path.Combine("Builds", folder);
             Directory.CreateDirectory(outDir);
             var options = new BuildPlayerOptions

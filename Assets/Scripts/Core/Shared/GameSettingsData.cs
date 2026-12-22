@@ -67,6 +67,12 @@ namespace NoHesi.Core
         /// <summary>Gamepad rebinds (action → "button:N" or "axis:Name", a leading '-' on the axis name inverts it).</summary>
         public List<BindingOverride> gamepadBindings = new List<BindingOverride>();
 
+        // ---- Appended for design §2.2 ("Free ride" start conditions; see Core RunConditions) ----
+        /// <summary>Starting time of day of the next run: -1 = rolled with weights (Career), else the TimeOfDayPreset index (Day, Sunset, Night, Sunrise).</summary>
+        public int startTimeOfDay = -1;
+        /// <summary>Starting weather of the next run: -1 = rolled with weights (Career), else the WeatherKind index (Clear, Overcast, Rain).</summary>
+        public int startWeather = -1;
+
         /// <summary>The tier that sizes the rain particle budget: the pinned rain quality, or the quality preset.</summary>
         public GraphicsTier EffectiveRainTier
         {

@@ -32,10 +32,11 @@ namespace NoHesi.Scenes
         [Tooltip("Weights of Day / Sunset / Night / Sunrise when rolling the time of day.")] public float[] timeOfDayWeights = { 1f, 1.5f, 1.2f, 0.8f };
         [Tooltip("Weights of Clear / Overcast / Rain when rolling the weather.")] public float[] weatherWeights = { 2f, 1f, 1f };
         [Tooltip("Rain strength range when the roll lands on rain.")] public float rainStrengthMin = 0.4f, rainStrengthMax = 1f;
-        [Tooltip("Ignore the roll and use forcedTimeOfDay.")] public bool forceTimeOfDay = false;
-        public TimeOfDayPreset forcedTimeOfDay = TimeOfDayPreset.Sunset;
-        [Tooltip("Ignore the roll and use forcedWeather.")] public bool forceWeather = false;
-        public WeatherKind forcedWeather = WeatherKind.Clear;
+        [Tooltip("Use the start conditions the player picked in the Garage (design §2.2 \"Free ride\": GameSettingsData.startTimeOfDay / startWeather) in place of the roll. A condition left on Random is still rolled (\"Career\").")] public bool usePlayerConditions = true;
+        [Tooltip("Ignore both the roll and the player's choice and use forcedTimeOfDay (debugging, tests).")] public bool forceTimeOfDay = false;
+        [Tooltip("Time of day used when forceTimeOfDay is on.")] public TimeOfDayPreset forcedTimeOfDay = TimeOfDayPreset.Sunset;
+        [Tooltip("Ignore both the roll and the player's choice and use forcedWeather (debugging, tests).")] public bool forceWeather = false;
+        [Tooltip("Weather used when forceWeather is on.")] public WeatherKind forcedWeather = WeatherKind.Clear;
         [Tooltip("Let the weather change during the run.")] public bool autoWeather = true;
 
         [Header("Subsystems")]
@@ -49,7 +50,7 @@ namespace NoHesi.Scenes
         [Tooltip("Police threat and pursuit cars.")] public bool enablePolice = true;
         [Tooltip("Difficulty applier (publishes the ramp's outputs).")] public bool enableDifficultyApplier = true;
         [Tooltip("Rider camera (chase/helmet, helmet overlay, motion blur driver, minimap camera).")] public bool enableCamera = true;
-        [Tooltip("Bind the motion blur driver to a URP volume (no-op without URP).")] public bool enableMotionBlurVolume = true;
+        [Tooltip("Bind the motion blur driver to a URP volume. Off (or without URP) the camera's speed lines take over.")] public bool enableMotionBlurVolume = true;
         [Tooltip("UI Toolkit root, HUD, pause menu and run summary.")] public bool enableUi = true;
         [Tooltip("Player tracker: streaming and world-bounds crash.")] public bool enablePlayerTracker = true;
 
@@ -68,6 +69,8 @@ namespace NoHesi.Scenes
         public TimeOfDayPreset ResolvedTimeOfDay { get; private set; }
         public WeatherKind ResolvedWeather { get; private set; }
         public float ResolvedRainStrength { get; private set; }
+        /// <summary>True when at least one start condition came from the player's free-ride choice rather than the roll or an Inspector override.</summary>
+        public bool FreeRideConditions { get; private set; }
         public SaveSystem Save { get; private set; }
         public LegacyInputSource InputSource { get; private set; }
         public WeatherSystem Weather { get; private set; }
@@ -102,9 +105,18 @@ namespace NoHesi.Scenes
             // 2. Conditions
             ResolvedSeed = BootstrapUtil.ResolveSeed(seed);
             roller = new SeededRoller(ResolvedSeed);
-            ResolvedTimeOfDay = forceTimeOfDay ? forcedTimeOfDay : (TimeOfDayPreset)Mathf.Clamp(roller.Pick(timeOfDayWeights), 0, 3);
-            ResolvedWeather = forceWeather ? forcedWeather : (WeatherKind)Mathf.Clamp(roller.Pick(weatherWeights), 0, 2);
+            // All three rolls are always taken, in this order, so a seed gives the same rolled values whichever of them an
+            // override or the player's choice then replaces (the seed is in the run summary for replaying a run).
+            int rolledTime = roller.Pick(timeOfDayWeights);
+            int rolledWeather = roller.Pick(weatherWeights);
             ResolvedRainStrength = Mathf.Clamp(roller.Range(Mathf.Min(rainStrengthMin, rainStrengthMax), Mathf.Max(rainStrengthMin, rainStrengthMax)), 0.05f, 1f);
+            // Design §2.2: "Free ride" starts with the time of day and weather the player picked, "Career" rolls them.
+            int chosenTime = usePlayerConditions && settings != null ? settings.startTimeOfDay : RunConditions.Random;
+            int chosenWeather = usePlayerConditions && settings != null ? settings.startWeather : RunConditions.Random;
+            ResolvedTimeOfDay = forceTimeOfDay ? forcedTimeOfDay : (TimeOfDayPreset)RunConditions.Resolve(chosenTime, RunConditions.TimeOfDayCount, rolledTime);
+            ResolvedWeather = forceWeather ? forcedWeather : (WeatherKind)RunConditions.Resolve(chosenWeather, RunConditions.WeatherCount, rolledWeather);
+            FreeRideConditions = (!forceTimeOfDay && RunConditions.IsChosen(chosenTime, RunConditions.TimeOfDayCount))
+                                 || (!forceWeather && RunConditions.IsChosen(chosenWeather, RunConditions.WeatherCount));
             Weather = BootstrapUtil.AddConfigured<WeatherSystem>("Weather", null, w =>
             {
                 w.preset = ResolvedTimeOfDay;
@@ -171,6 +183,7 @@ namespace NoHesi.Scenes
                 RiderCam = camGo.AddComponent<RiderCamera>();
                 camGo.SetActive(true);
                 if (enableMotionBlurVolume) MotionBlurBinder = camGo.AddComponent<MotionBlurVolumeBinder>();
+                else MotionBlurVolumeBinder.UseSpeedLines(camGo);
             }
             // The audio rig was created before any camera existed, so the listener is settled here: the rider camera's
             // own, or one on the bike when the camera subsystem is off.
@@ -179,7 +192,7 @@ namespace NoHesi.Scenes
             // 8. UI
             if (enableUi)
             {
-                UiRoot.EnsureExists();
+                BootstrapUtil.EnsureUi();
                 var ui = Child("UI");
                 Hud = ui.AddComponent<HudController>();
                 ui.AddComponent<PauseMenuController>();

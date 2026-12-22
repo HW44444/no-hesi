@@ -5,8 +5,8 @@ namespace NoHesi.Tests.Crash
 {
     public class CrashSeverityTests
     {
-        static float Sev(float speed, float impulse = 0f, float angle = 0f, float lean = 0f, bool wheelie = false, float prot = 0f)
-            => CrashSeverity.Severity01(speed, impulse, angle, lean, wheelie, prot);
+        static float Sev(float speed, float impulse = 0f, float angle = 0f, float lean = 0f, bool wheelie = false, float prot = 0f, CrashCause cause = CrashCause.Collision)
+            => CrashSeverity.Severity01(cause, speed, impulse, angle, lean, wheelie, prot);
 
         [TestCase(10f, 0.25f)]
         [TestCase(30f, 0.70f)]
@@ -51,6 +51,13 @@ namespace NoHesi.Tests.Crash
             {
                 float s = Sev(v, 8f, 40f, 50f, true, 0.6f);
                 Assert.GreaterOrEqual(s, prev - 1e-6f, "speed " + v);
+                prev = s;
+            }
+            prev = -1f;
+            for (float v = 0f; v <= 80f; v += 1f)
+            {
+                float s = Sev(v, 2f, 70f, 55f, false, 0.4f, CrashCause.LowSide);
+                Assert.GreaterOrEqual(s, prev - 1e-6f, "low-side at speed " + v);
                 prev = s;
             }
         }
@@ -116,15 +123,71 @@ namespace NoHesi.Tests.Crash
         }
 
         [Test]
-        public void DeepLean_SoftensTheCrash_WheelieWorsensIt()
+        public void ApplyProtection_GivesAnAnnouncedSeverityTheSameGearReduction()
+        {
+            // A system that announces its own crash (the wheelie system's loop-out: 0.5 + v/40) runs its number through this
+            // before raising the event, so full race gear takes the same 30 % off a loop-out as off any other crash.
+            Assert.AreEqual(0.8f, CrashSeverity.ApplyProtection(0.8f, 0f), 1e-6f, "no gear, no change");
+            Assert.AreEqual(0.8f * 0.7f, CrashSeverity.ApplyProtection(0.8f, 1f), 1e-6f);
+            Assert.AreEqual(0.8f * 0.85f, CrashSeverity.ApplyProtection(0.8f, 0.5f), 1e-6f);
+            Assert.AreEqual(0.7f, CrashSeverity.ApplyProtection(3f, 1f), 1e-6f, "the severity is clamped to 1 first");
+            Assert.AreEqual(0f, CrashSeverity.ApplyProtection(-1f, 0.5f), 1e-6f);
+            Assert.AreEqual(CrashSeverity.ApplyProtection(0.6f, 1f), CrashSeverity.ApplyProtection(0.6f, 9f), 1e-6f, "over-protection clamps");
+            var s = CrashSeveritySettings.Default;
+            s.MaxProtectionReduction = 0.5f;
+            Assert.AreEqual(0.3f, CrashSeverity.ApplyProtection(0.6f, 1f, s), 1e-6f);
+            // The same factor Severity01 itself applies.
+            Assert.AreEqual(Sev(30f) * CrashSeverity.ProtectionFactor(0.4f, CrashSeveritySettings.Default), Sev(30f, prot: 0.4f), 1e-6f);
+        }
+
+        [Test]
+        public void DeepLean_SoftensASlide_WheelieWorsensIt()
         {
             float upright = Sev(25f);
-            float slide = Sev(25f, lean: 70f);
+            float slide = Sev(25f, lean: 70f, cause: CrashCause.LowSide);
             Assert.Less(slide, upright);
-            Assert.AreEqual(upright * 0.75f, slide, 1e-4f);
-            Assert.AreEqual(Sev(25f, lean: -70f), slide, 1e-6f, "lean sign is irrelevant");
+            Assert.AreEqual(upright * 0.7f, slide, 1e-4f, "design §8.3: 0.7 for low-sides, the rider slides");
+            Assert.AreEqual(Sev(25f, lean: -70f, cause: CrashCause.LowSide), slide, 1e-6f, "lean sign is irrelevant");
+            Assert.AreEqual(slide, Sev(25f, lean: 70f, cause: CrashCause.ExtremeLean), 1e-6f);
+            Assert.AreEqual(slide, Sev(25f, lean: 70f, cause: CrashCause.Fall), 1e-6f);
+            Assert.AreEqual(upright, Sev(25f, lean: 30f, cause: CrashCause.LowSide), 1e-6f, "a shallow low-side is not yet a slide");
             Assert.Greater(Sev(25f, wheelie: true), upright);
             Assert.AreEqual(upright * 1.3f, Sev(25f, wheelie: true), 1e-4f);
+        }
+
+        [Test]
+        public void HighSidesAndLoopOuts_AreLaunches_NeverSoftenedByTheLean()
+        {
+            // Design §8.3: orientation factor 1.3 for high-sides and loop-outs (rider launched). A high-side happens leaned
+            // over by definition; the slide reduction must not eat into it.
+            float upright = Sev(25f);
+            Assert.AreEqual(upright * 1.3f, Sev(25f, lean: 45f, cause: CrashCause.HighSide), 1e-4f, "a high-side at 45° is 30 % worse than an upright crash");
+            Assert.AreEqual(upright * 1.3f, Sev(25f, lean: 70f, cause: CrashCause.HighSide), 1e-4f, "at any lean");
+            Assert.AreEqual(upright * 1.3f, Sev(25f, cause: CrashCause.LoopOut), 1e-4f);
+            Assert.AreEqual(Sev(25f, cause: CrashCause.HighSide), Sev(25f, wheelie: true, cause: CrashCause.HighSide), 1e-6f, "launched once, not twice");
+            Assert.Greater(Sev(25f, lean: 45f, cause: CrashCause.HighSide), Sev(25f, lean: 45f, cause: CrashCause.LowSide), "the same corner: thrown over the bike is worse than sliding off it");
+        }
+
+        [Test]
+        public void Collisions_AreNotSoftenedByTheLean_AndAWheelieLandingWashoutIsALaunch()
+        {
+            Assert.AreEqual(Sev(25f), Sev(25f, lean: 70f), 1e-6f, "hitting a car while leaned over is still hitting a car");
+            // A landing that washes the front out is a LowSide out of a wheelie: launched, whatever the lean.
+            Assert.AreEqual(Sev(25f) * 1.3f, Sev(25f, lean: 60f, wheelie: true, cause: CrashCause.LowSide), 1e-4f);
+        }
+
+        [Test]
+        public void OrientationFactor_PerCause()
+        {
+            var s = CrashSeveritySettings.Default;
+            Assert.AreEqual(1f, CrashSeverity.OrientationFactor(CrashCause.Collision, 60f, false, s), 1e-6f);
+            Assert.AreEqual(1.3f, CrashSeverity.OrientationFactor(CrashCause.HighSide, 60f, false, s), 1e-6f);
+            Assert.AreEqual(1.3f, CrashSeverity.OrientationFactor(CrashCause.LoopOut, 0f, false, s), 1e-6f);
+            Assert.AreEqual(1.3f, CrashSeverity.OrientationFactor(CrashCause.Collision, 0f, true, s), 1e-6f);
+            Assert.AreEqual(0.7f, CrashSeverity.OrientationFactor(CrashCause.LowSide, 70f, false, s), 1e-6f);
+            Assert.AreEqual(0.85f, CrashSeverity.OrientationFactor(CrashCause.ExtremeLean, 52.5f, false, s), 1e-5f, "half way between 35° and 70°");
+            s.LaunchFactor = 0.5f;
+            Assert.AreEqual(1f, CrashSeverity.OrientationFactor(CrashCause.HighSide, 40f, false, s), 1e-6f, "a launch never reduces the severity");
         }
 
         [Test]
@@ -135,7 +198,8 @@ namespace NoHesi.Tests.Crash
                     for (float ang = -200f; ang <= 200f; ang += 37f)
                         for (float lean = -120f; lean <= 120f; lean += 23f)
                         {
-                            float s = Sev(v, imp, ang, lean, (int)v % 2 == 0, lean / 100f);
+                            var cause = (CrashCause)(MathUtil.Abs((int)(v + ang)) % 6);
+                            float s = Sev(v, imp, ang, lean, (int)v % 2 == 0, lean / 100f, cause);
                             Assert.That(s, Is.InRange(0f, 1f), $"v {v} imp {imp} ang {ang} lean {lean}");
                             Assert.IsFalse(float.IsNaN(s));
                         }
@@ -144,8 +208,9 @@ namespace NoHesi.Tests.Crash
         [Test]
         public void LowSpeedFall_IsMinor()
         {
-            Assert.Less(Sev(3f, 0f, 0f, 75f), 0.35f);
-            Assert.Less(Sev(3f, 1.5f, 60f, 75f), 0.35f);
+            Assert.Less(Sev(3f, 0f, 0f, 75f, cause: CrashCause.Fall), 0.35f);
+            Assert.Less(Sev(3f, 1.5f, 60f, 75f, cause: CrashCause.Fall), 0.35f);
+            Assert.Greater(Sev(3f, 0f, 0f, 75f, cause: CrashCause.Fall), 0f);
         }
 
         [Test]
@@ -160,9 +225,9 @@ namespace NoHesi.Tests.Crash
         {
             var s = CrashSeveritySettings.Default;
             s.SeverityAt10Ms = 0.5f; s.SeverityAt30Ms = 0.8f; s.SeverityAt60Ms = 0.9f; s.MaxProtectionReduction = 0.5f;
-            Assert.AreEqual(0.5f, CrashSeverity.Severity01(10f, 0f, 0f, 0f, false, 0f, s), 1e-6f);
-            Assert.AreEqual(0.9f, CrashSeverity.Severity01(80f, 0f, 0f, 0f, false, 0f, s), 1e-6f);
-            Assert.AreEqual(0.45f, CrashSeverity.Severity01(80f, 0f, 0f, 0f, false, 1f, s), 1e-6f);
+            Assert.AreEqual(0.5f, CrashSeverity.Severity01(CrashCause.Collision, 10f, 0f, 0f, 0f, false, 0f, s), 1e-6f);
+            Assert.AreEqual(0.9f, CrashSeverity.Severity01(CrashCause.Collision, 80f, 0f, 0f, 0f, false, 0f, s), 1e-6f);
+            Assert.AreEqual(0.45f, CrashSeverity.Severity01(CrashCause.Collision, 80f, 0f, 0f, 0f, false, 1f, s), 1e-6f);
         }
 
         [Test]

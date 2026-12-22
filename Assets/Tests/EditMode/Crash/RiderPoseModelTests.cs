@@ -84,6 +84,91 @@ namespace NoHesi.Tests.Crash
             }
         }
 
+        // ---- SolveAbove: the middle joint kept clear of the road ----
+        static readonly PhysicsVec3 Up = new PhysicsVec3(0f, 1f, 0f);
+
+        [Test]
+        public void SolveAbove_WithNothingInTheWay_IsSolve()
+        {
+            var root = V(0.1f, 0.8f, -0.1f);
+            var target = V(0.3f, 0.4f, -0.2f);
+            var pole = root + V(0.15f, 0.2f, 0.6f);
+            var plain = TwoBoneIk.Solve(root, target, pole, 0.43f, 0.42f);
+            var floored = TwoBoneIk.SolveAbove(root, target, pole, 0.43f, 0.42f, Up, 0.1f);
+            var noFloor = TwoBoneIk.SolveAbove(root, target, pole, 0.43f, 0.42f, Up, float.NegativeInfinity);
+            Assert.AreEqual(plain.X, floored.X, 1e-6f); Assert.AreEqual(plain.Y, floored.Y, 1e-6f); Assert.AreEqual(plain.Z, floored.Z, 1e-6f);
+            Assert.AreEqual(plain.X, noFloor.X, 1e-6f); Assert.AreEqual(plain.Y, noFloor.Y, 1e-6f); Assert.AreEqual(plain.Z, noFloor.Z, 1e-6f);
+        }
+
+        [Test]
+        public void SolveAbove_LiftsTheJointExactlyToTheFloor_KeepingTheBoneLengthsAndThePoleSide()
+        {
+            // A leg lying low: hip and foot 0.25 m up, the pole asks for a knee out to +Z and DOWN, under a floor at 0.15.
+            var root = V(0f, 0.25f, 0f);
+            var target = V(0.6f, 0.25f, 0f);
+            var pole = V(0.3f, -0.5f, 0.4f);
+            const float a = 0.43f, b = 0.42f;
+            var plain = TwoBoneIk.Solve(root, target, pole, a, b);
+            Assert.Less(plain.Y, 0.15f, "the pole's own choice is under the floor");
+            var joint = TwoBoneIk.SolveAbove(root, target, pole, a, b, Up, 0.15f);
+            Assert.AreEqual(0.15f, joint.Y, 1e-4f, "turned up just far enough, no further");
+            Assert.AreEqual(a, (joint - root).Magnitude, 1e-4f);
+            Assert.AreEqual(b, (target - joint).Magnitude, 1e-4f);
+            Assert.Greater(joint.Z, 0.05f, "still on the side the pole asked for");
+            var mirrored = TwoBoneIk.SolveAbove(root, target, V(0.3f, -0.5f, -0.4f), a, b, Up, 0.15f);
+            Assert.AreEqual(-joint.Z, mirrored.Z, 1e-4f, "and on the other side for the other pole");
+            Assert.AreEqual(joint.Y, mirrored.Y, 1e-4f);
+        }
+
+        [Test]
+        public void SolveAbove_WhenTheFloorCannotBeCleared_GoesAsHighAsTheChainAllows()
+        {
+            var root = V(0f, 0.1f, 0f);
+            var target = V(0.6f, 0.1f, 0f);
+            var joint = TwoBoneIk.SolveAbove(root, target, V(0.3f, -1f, 0.2f), 0.43f, 0.42f, Up, 5f);
+            Assert.AreEqual(0.43f, (joint - root).Magnitude, 1e-4f);
+            Assert.AreEqual(0.42f, (target - joint).Magnitude, 1e-4f);
+            Assert.AreEqual(0f, joint.Z, 1e-4f, "straight up over the chain: the top of the circle");
+            Assert.Greater(joint.Y, 0.35f);
+        }
+
+        [Test]
+        public void SolveAbove_VerticalChain_AndStraightChain_AreLeftAlone()
+        {
+            // Vertical chain: the whole circle is at one height, nothing can be gained by turning.
+            var root = V(0f, 1f, 0f);
+            var target = V(0f, 0.4f, 0f);
+            var pole = V(0f, 0.7f, 1f);
+            var plain = TwoBoneIk.Solve(root, target, pole, 0.4f, 0.4f);
+            var joint = TwoBoneIk.SolveAbove(root, target, pole, 0.4f, 0.4f, Up, 2f);
+            Assert.AreEqual(plain.Z, joint.Z, 1e-6f);
+            Assert.AreEqual(plain.Y, joint.Y, 1e-6f);
+            // Fully stretched: the joint is on the line, there is no circle to turn on.
+            var far = TwoBoneIk.SolveAbove(V(0f, 0f, 0f), V(2f, 0f, 0f), V(1f, -1f, 0f), 0.4f, 0.4f, Up, 1f);
+            Assert.IsFalse(float.IsNaN(far.X + far.Y + far.Z));
+            Assert.AreEqual(0.4f, far.Magnitude, 1e-3f);
+        }
+
+        [Test]
+        public void SolveAbove_IsContinuous_AsTheFloorComesUp()
+        {
+            var root = V(0f, 0.3f, 0f);
+            var target = V(0.55f, 0.2f, 0.1f);
+            var pole = V(0.3f, -0.4f, 0.5f);
+            PhysicsVec3 prev = TwoBoneIk.SolveAbove(root, target, pole, 0.43f, 0.42f, Up, -1f);
+            for (float floor = -1f; floor <= 0.6f; floor += 0.005f)
+            {
+                var j = TwoBoneIk.SolveAbove(root, target, pole, 0.43f, 0.42f, Up, floor);
+                Assert.IsFalse(float.IsNaN(j.X + j.Y + j.Z));
+                // On a circle of radius r a height step h moves the point at most √(2·r·h) sideways (right at the top): 6 cm here.
+                Assert.Less((j - prev).Magnitude, 0.07f, "no jump at floor " + floor);
+                Assert.LessOrEqual(j.Y - prev.Y, 0.005f + 1e-4f, "the joint rises no faster than the floor does");
+                Assert.AreEqual(0.43f, (j - root).Magnitude, 1e-3f);
+                Assert.GreaterOrEqual(j.Y, prev.Y - 1e-5f, "a higher floor never lowers the joint");
+                prev = j;
+            }
+        }
+
         [Test]
         public void CrashVec_Helpers()
         {
@@ -187,6 +272,87 @@ namespace NoHesi.Tests.Crash
                         Assert.LessOrEqual(MathUtil.Abs(o.TorsoRollDeg), 60f);
                         Assert.LessOrEqual(MathUtil.Abs(o.HeadRollDeg), 90f);
                     }
+        }
+
+        // ---- bars in reach ----
+        // The ragdoll's default geometry in the bike's side view, relative to the torso pivot (up, forward), metres:
+        // shoulders 0.43 from the pivot, shoulder 0.09 inboard of the hand, arm 0.30 + 0.27.
+        const float ShoulderRadius = 0.43f, Lateral = 0.09f, Arm = 0.57f;
+
+        static float ShoulderToHand(float pitchDeg, float handUp, float handForward)
+        {
+            float up = ShoulderRadius * MathUtil.Cos(pitchDeg * MathUtil.Deg2Rad), fwd = ShoulderRadius * MathUtil.Sin(pitchDeg * MathUtil.Deg2Rad);
+            return MathUtil.Sqrt((handUp - up) * (handUp - up) + (handForward - fwd) * (handForward - fwd) + Lateral * Lateral);
+        }
+
+        [Test]
+        public void WeightBack_TheBarsAreOutOfReach_UntilTheTorsoComesForward()
+        {
+            // Rider weight −1 with the default pose and bike: pivot 0.07 lower and 0.10 further back, torso at 18°.
+            var pose = new RiderPoseModel().Compute(-1f, 0f, 20f);
+            Assert.AreEqual(18f, pose.TorsoPitchDeg, 1e-3f);
+            const float handUp = 0.14f, handForward = 0.722f;
+            Assert.Greater(ShoulderToHand(pose.TorsoPitchDeg, handUp, handForward), Arm + 0.05f, "the wheelie pose as modelled leaves the gloves 8 cm short of the bars");
+
+            float maxReach = 0.97f * Arm;
+            float pitch = RiderPoseModel.TorsoPitchForReach(pose.TorsoPitchDeg, ShoulderRadius, handUp, handForward, Lateral, maxReach);
+            Assert.Greater(pitch, pose.TorsoPitchDeg, "pitched forward");
+            Assert.AreEqual(maxReach, ShoulderToHand(pitch, handUp, handForward), 1e-3f, "exactly as far as the arms need, no further");
+            Assert.Less(pitch, 40f, "still sitting back: about the neutral torso angle, arms nearly straight");
+        }
+
+        [Test]
+        public void NeutralAndForward_AlreadyReach_AndAreLeftAlone()
+        {
+            var model = new RiderPoseModel();
+            // Neutral: pivot at the seat; forward: 0.10 further forward.
+            var neutral = model.Compute(0f, 0f, 20f);
+            Assert.Less(ShoulderToHand(neutral.TorsoPitchDeg, 0.07f, 0.622f), 0.97f * Arm);
+            Assert.AreEqual(neutral.TorsoPitchDeg, RiderPoseModel.TorsoPitchForReach(neutral.TorsoPitchDeg, ShoulderRadius, 0.07f, 0.622f, Lateral, 0.97f * Arm), 1e-5f);
+            var forward = model.Compute(1f, 0f, 20f);
+            Assert.AreEqual(forward.TorsoPitchDeg, RiderPoseModel.TorsoPitchForReach(forward.TorsoPitchDeg, ShoulderRadius, 0.07f, 0.522f, Lateral, 0.97f * Arm), 1e-5f);
+        }
+
+        [Test]
+        public void TorsoPitchForReach_IsMonotonic_AndHandlesTheLimits()
+        {
+            // The further back the pivot, the further forward the torso must come; never backwards.
+            float prev = -100f;
+            for (float back = 0f; back <= 0.25f; back += 0.01f)
+            {
+                float pitch = RiderPoseModel.TorsoPitchForReach(18f, ShoulderRadius, 0.14f, 0.62f + back, Lateral, 0.97f * Arm);
+                Assert.GreaterOrEqual(pitch, prev - 1e-4f, "pivot back " + back);
+                Assert.GreaterOrEqual(pitch, 18f - 1e-4f);
+                Assert.IsFalse(float.IsNaN(pitch));
+                prev = pitch;
+            }
+            // Out of reach at every pitch: point the shoulders straight at the bars (hand 1 up and 1 forward of the pivot = 45°).
+            Assert.AreEqual(45f, RiderPoseModel.TorsoPitchForReach(10f, 0.4f, 1f, 1f, 0f, 0.5f), 1e-3f);
+            // Reach shorter than the sideways offset alone: the same.
+            Assert.AreEqual(45f, RiderPoseModel.TorsoPitchForReach(10f, 0.4f, 1f, 1f, 0.6f, 0.5f), 1e-3f);
+            // Reachable at any pitch (long arms): untouched.
+            Assert.AreEqual(-30f, RiderPoseModel.TorsoPitchForReach(-30f, 0.4f, 0.2f, 0.2f, 0f, 2f), 1e-6f);
+            // Degenerate geometry: untouched.
+            Assert.AreEqual(12f, RiderPoseModel.TorsoPitchForReach(12f, 0f, 0.2f, 0.2f, 0f, 0.5f), 1e-6f);
+            Assert.AreEqual(12f, RiderPoseModel.TorsoPitchForReach(12f, 0.4f, 0f, 0f, 0f, 0.5f), 1e-6f);
+            // Leaning too far over the front is pulled back the same way.
+            float over = RiderPoseModel.TorsoPitchForReach(170f, ShoulderRadius, 0.14f, 0.722f, Lateral, 0.97f * Arm);
+            Assert.Less(over, 170f);
+            Assert.AreEqual(0.97f * Arm, ShoulderToHand(over, 0.14f, 0.722f), 1e-3f);
+        }
+
+        [Test]
+        public void WithTorsoPitch_KeepsTheHeadLookingAhead_AndTheRest()
+        {
+            var model = new RiderPoseModel();
+            var o = model.Compute(-1f, 30f, 20f);
+            var moved = model.WithTorsoPitch(o, 31.5f);
+            Assert.AreEqual(31.5f, moved.TorsoPitchDeg, 1e-6f);
+            Assert.AreEqual(-31.5f * model.Config.HeadLookAhead, moved.HeadPitchDeg, 1e-5f);
+            Assert.AreEqual(o.TorsoRollDeg, moved.TorsoRollDeg, 1e-6f);
+            Assert.AreEqual(o.HeadRollDeg, moved.HeadRollDeg, 1e-6f);
+            Assert.AreEqual(o.PelvisOffset.Z, moved.PelvisOffset.Z, 1e-6f);
+            Assert.AreEqual(model.Config.MaxTorsoPitchDeg, model.WithTorsoPitch(o, 500f).TorsoPitchDeg, 1e-6f, "capped like Compute");
         }
 
         [Test]

@@ -3,6 +3,7 @@ using NoHesi.Audio;
 using NoHesi.Core;
 using NoHesi.Core.Scenes;
 using NoHesi.Progression;
+using NoHesi.UI;
 using UnityEngine;
 
 namespace NoHesi.Scenes
@@ -10,6 +11,36 @@ namespace NoHesi.Scenes
     /// <summary>Small helpers shared by the scene bootstraps: configured component creation, input, start poses, showcase bikes.</summary>
     public static class BootstrapUtil
     {
+        /// <summary>
+        /// Resources name of the PanelSettings asset the editor generates (No Hesi > Generate Build Support Assets, and
+        /// before every player build). The UI's own panel is created in code, so nothing else would reference UI
+        /// Toolkit's runtime shaders and a player build would strip them; this asset carries the references.
+        /// </summary>
+        public const string PanelSettingsResource = "NoHesiPanelSettings";
+        /// <summary>Resources folder of the generated template materials that keep the shader variants of the code-created materials in a player build.</summary>
+        public const string ShaderVariantsResourceFolder = "ShaderVariants";
+
+        static UnityEngine.UIElements.PanelSettings uiShaderAnchor;
+
+        /// <summary>
+        /// Loads the generated PanelSettings asset (once; kept referenced so its shaders stay loaded). With the asset in
+        /// memory the shaders it references are loaded too, so the panel the UiRoot creates in code finds them by name
+        /// in a player build exactly as it does in the Editor. Returns false when the asset has not been generated,
+        /// which only matters in a player build (the build preprocessor generates it).
+        /// </summary>
+        public static bool PreloadUiShaders()
+        {
+            if (uiShaderAnchor == null) uiShaderAnchor = Resources.Load<UnityEngine.UIElements.PanelSettings>(PanelSettingsResource);
+            return uiShaderAnchor != null;
+        }
+
+        /// <summary>The scene's UI root, created after the UI shaders are known to be loaded. Every bootstrap goes through here.</summary>
+        public static UiRoot EnsureUi()
+        {
+            PreloadUiShaders();
+            return UiRoot.EnsureExists();
+        }
+
         /// <summary>Creates a GameObject, adds the component while the object is inactive so Inspector-style fields can be set before Awake, then activates it.</summary>
         public static T AddConfigured<T>(string name, Transform parent, Action<T> configure) where T : Component
         {

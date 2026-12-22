@@ -437,7 +437,8 @@ namespace NoHesi
                 LeanDeg = t.LeanDeg,
                 PitchDeg = t.PitchDeg,
                 WasWheelie = true,
-                Severity = Mathf.Clamp01(0.5f + groundSpeed / 40f),
+                // The equipped gear takes its share off here, before anyone hears the number (the crash system keeps an announced severity as it is).
+                Severity = CrashSeverity.ApplyProtection(0.5f + groundSpeed / 40f, CrashSystem.GearProtection01()),
                 ObjectTag = LoopOutTag,
             };
             raisingCrash = true;

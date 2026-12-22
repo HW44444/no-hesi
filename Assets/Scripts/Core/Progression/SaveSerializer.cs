@@ -96,6 +96,8 @@ namespace NoHesi.Core
             o.Set("fullscreen", s.fullscreen);
             o.Set("bindings", BindingsToJson(s.bindings));
             o.Set("gamepadBindings", BindingsToJson(s.gamepadBindings));
+            o.Set("startTimeOfDay", s.startTimeOfDay);
+            o.Set("startWeather", s.startWeather);
             return o;
         }
 
@@ -269,6 +271,9 @@ namespace NoHesi.Core
             s.fullscreen = o.GetBool("fullscreen", s.fullscreen);
             ReadBindings(o.Get("bindings"), s.bindings ?? (s.bindings = new List<BindingOverride>()));
             ReadBindings(o.Get("gamepadBindings"), s.gamepadBindings ?? (s.gamepadBindings = new List<BindingOverride>()));
+            // Free-ride start conditions (design §2.2): -1 = rolled; anything outside the known options reads as rolled.
+            s.startTimeOfDay = Scenes.RunConditions.Sanitise(o.GetInt("startTimeOfDay", s.startTimeOfDay), Scenes.RunConditions.TimeOfDayCount);
+            s.startWeather = Scenes.RunConditions.Sanitise(o.GetInt("startWeather", s.startWeather), Scenes.RunConditions.WeatherCount);
             return s;
         }
 

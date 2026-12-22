@@ -51,6 +51,19 @@ namespace NoHesi.Tests.Scenes
             foreach (var def in ScenarioCatalog.All) Assert.IsFalse(def.NeedsWall && def.NeedsOpenArea, def.Name);
         }
 
+        [Test]
+        public void Catalog_ReferenceAndLeanScenariosRunOnWarmTyres()
+        {
+            // Design §6.6: tyres spawn at 85 % grip. The design's reference numbers (§6.9: 0-100, 100-0, max lean)
+            // and the wet stop that is compared with the dry one are those of a bike that has been ridden.
+            foreach (var kind in new[] { ScenarioKind.Acceleration0To100, ScenarioKind.Braking100To0, ScenarioKind.WetTraction,
+                         ScenarioKind.Cornering100, ScenarioKind.CountersteerStep, ScenarioKind.MaxLean })
+                Assert.IsTrue(ScenarioCatalog.Get(kind).WarmTyres, kind + " runs on warm tyres");
+            foreach (var kind in new[] { ScenarioKind.LowSpeedBalance, ScenarioKind.WheelieInitiation, ScenarioKind.BalanceHold, ScenarioKind.LoopOut,
+                         ScenarioKind.Collision120, ScenarioKind.LowSide })
+                Assert.IsFalse(ScenarioCatalog.Get(kind).WarmTyres, kind + " runs on the tyres as spawned");
+        }
+
         // ---------------------------------------------------------------- lifecycle
 
         [Test]

@@ -12,8 +12,10 @@ namespace NoHesi.Scenes
     /// list (one row per scenario with its target and the latest verdict), a console of headline results and a
     /// live readout; runs the selected scenario through <see cref="ScenarioRunnerModel"/> by scripting a
     /// <see cref="ScriptedInputSource"/> every physics step, logs the result to the screen and Debug.Log, and
-    /// resets the bike (pose, speed, wheelie and crash state, weather, wall) between runs. While idle the bike is
-    /// handed back to the scene's input source so the track can be ridden by hand.
+    /// resets the bike (pose, speed, wheelie and crash state, weather, wall) between runs. Straight-line scenarios
+    /// start on the road; the steering ones (<see cref="ScenarioDefinition.NeedsOpenArea"/>) start on the scene's skid
+    /// pad, because a held lean leaves a barriered carriageway long before the script has measured anything. While
+    /// idle the bike is handed back to the scene's input source so the track can be ridden by hand.
     /// </summary>
     [DefaultExecutionOrder(40)]
     public sealed class ScenarioRunner : MonoBehaviour
@@ -29,6 +31,12 @@ namespace NoHesi.Scenes
         [Tooltip("Distance along the road where every scenario starts (m).")] public float startDistanceM = 0f;
         [Tooltip("Lane of the start pose: -1 = rightmost, -2 = centre, otherwise an index from the left.")] public int startLane = -2;
         [Tooltip("Lift of the reset pose above the road surface (m).")] public float startLiftM = 0.02f;
+
+        [Header("Open area (skid pad)")]
+        [Tooltip("Start the steering scenarios (cornering, countersteer, max lean, low-side) on the open area instead of the road. Off, or in a scene without one, they start on the road like the rest and will meet its barrier.")] public bool useOpenArea = true;
+        [Tooltip("The scene has an open area with the start pose below (the PhysicsTest bootstrap fills these in through SetOpenArea).")] public bool hasOpenArea = false;
+        [Tooltip("Start pose on the open area: world position on its surface.")] public Vector3 openAreaStart = Vector3.zero;
+        [Tooltip("Start pose on the open area: heading (deg, 0 = +Z). The scripts steer to the right of it.")] public float openAreaYawDeg = 0f;
 
         [Header("Wet scenarios")]
         [Tooltip("Grip multiplier of the wet road registered for wet scenarios (design: 0.62 of dry).")] [Range(0.05f, 1f)] public float wetGripMultiplier = 0.62f;
@@ -47,6 +55,7 @@ namespace NoHesi.Scenes
         [Tooltip("Move the highlight up.")] public KeyCode upKey = KeyCode.PageUp;
         [Tooltip("Move the highlight down.")] public KeyCode downKey = KeyCode.PageDown;
         [Tooltip("Show/hide the panel.")] public KeyCode togglePanelKey = KeyCode.F1;
+        [Tooltip("Put the bike back on the start line, upright and at rest, for riding by hand (also after a scenario that ended in a crash).")] public KeyCode resetBikeKey = KeyCode.Home;
 
         [Header("Panel")]
         [Tooltip("Build the UI Toolkit panel (off for headless tests).")] public bool buildUi = true;
@@ -79,6 +88,7 @@ namespace NoHesi.Scenes
         Vector3 startPos;
         Quaternion startRot = Quaternion.identity;
         bool scriptedBound;
+        bool startedOnOpenArea;
         string lastHeadline = "";
 
         // ---- ui ----
@@ -100,6 +110,14 @@ namespace NoHesi.Scenes
         public string LastHeadline => lastHeadline;
         public MotorcycleController Controller => controller;
         public GameObject Wall => wall;
+        /// <summary>True while the collision wall stands across the road.</summary>
+        public bool WallActive => wall != null && wall.activeSelf;
+        /// <summary>Whether the last reset put the bike on the open area (false: on the road).</summary>
+        public bool StartedOnOpenArea => startedOnOpenArea;
+        /// <summary>World position of the last reset pose.</summary>
+        public Vector3 StartPosition => startPos;
+        /// <summary>The wet weather state is registered in place of the scene's weather right now.</summary>
+        public bool WetWeatherActive => wetRegistered;
 
         void Awake()
         {
@@ -117,7 +135,11 @@ namespace NoHesi.Scenes
         void OnDisable()
         {
             if (model != null && model.IsRunning) model.Abort();
+            armed = false;
+            betweenPending = false;
+            if (board != null) board.CancelQueue();
             RestoreWeather();
+            HideWall();
             HandBackControl();
         }
 
@@ -125,6 +147,14 @@ namespace NoHesi.Scenes
         {
             if (wall != null) Destroy(wall);
             if (layer != null) layer.RemoveFromHierarchy();
+        }
+
+        /// <summary>Tells the runner where the scene's open area is: the start pose on its surface and its heading.</summary>
+        public void SetOpenArea(Vector3 surfacePosition, float yawDeg)
+        {
+            hasOpenArea = true;
+            openAreaStart = surfacePosition;
+            openAreaYawDeg = yawDeg;
         }
 
         /// <summary>Binds the bike explicitly (otherwise GameServices.Player is used).</summary>
@@ -177,25 +207,70 @@ namespace NoHesi.Scenes
             armed = false;
             betweenPending = false;
             board.CancelQueue();
-            RestoreWeather();
-            HandBackControl();
+            EndSession();
             if (wasRunning) SetStatus("aborted");
             RefreshRows();
         }
 
-        /// <summary>Clears every recorded result and the console.</summary>
+        /// <summary>
+        /// Clears every recorded result and the console. The board's queue goes with them, so a run-all stops after
+        /// the scenario in progress; that scenario itself keeps running and its status stays on screen.
+        /// </summary>
         public void ClearResults()
         {
             board.Clear();
+            if (betweenPending)
+            {
+                // The pause between two queued scenarios: nothing is left to start, so the session is over.
+                betweenPending = false;
+                EndSession();
+            }
             RefreshRows();
             RefreshConsole();
+            if (summary != null) summary.text = board.SummaryLine();
+            if (!IsRunning) SetStatus("idle");
+        }
+
+        /// <summary>
+        /// Puts the bike back on the start line of the road, upright and at rest, with the crash and wheelie state
+        /// cleared, and hands it to the scene's input source. Aborts whatever was running.
+        /// </summary>
+        public void ResetBikeToStart()
+        {
+            if (!Resolve()) { SetStatus("no bike"); return; }
+            model.Abort();
+            armed = false;
+            betweenPending = false;
+            board.CancelQueue();
+            startedOnOpenArea = false;
+            ResolveRoadPose();
+            if (crash != null) crash.ResetState();
+            controller.ResetTo(startPos, startRot, 0f);
+            if (wheelie != null) wheelie.ResetState();
+            EndSession();
             SetStatus("idle");
+            RefreshRows();
+        }
+
+        /// <summary>Everything a finished, aborted or cancelled session leaves behind: the wet weather, the wall, the scripted input.</summary>
+        void EndSession()
+        {
+            RestoreWeather();
+            HideWall();
+            HandBackControl();
         }
 
         void StartNextQueued()
         {
-            if (!board.TryDequeue(out var kind)) { HandBackControl(); RefreshRows(); return; }
-            if (!Resolve()) { board.CancelQueue(); SetStatus("no bike"); return; }
+            if (!board.TryDequeue(out var kind))
+            {
+                // Nothing left (the queue was cancelled while waiting between two runs).
+                betweenPending = false;
+                EndSession();
+                RefreshRows();
+                return;
+            }
+            if (!Resolve()) { board.CancelQueue(); betweenPending = false; SetStatus("no bike"); return; }
             pendingKind = kind;
             betweenPending = false;
             ResetBikeFor(ScenarioCatalog.Get(kind));
@@ -210,19 +285,32 @@ namespace NoHesi.Scenes
         void ResetBikeFor(ScenarioDefinition def)
         {
             if (model.IsRunning) model.Abort();
-            ResolveStartPose();
+            ResolveStartPose(def);
             if (!scriptedBound) { controller.SetInputSource(scripted); scriptedBound = true; }
             scripted.Next = RiderInput.None;
             if (crash != null) crash.ResetState();
             controller.ResetTo(startPos, startRot, Mathf.Max(0f, def.StartSpeedMs));
-            // The 0-100 and 100-0 figures of design §6.9 are those of warm tyres; a reset leaves them cold (85 % grip).
-            if (def.Kind == ScenarioKind.Acceleration0To100 || def.Kind == ScenarioKind.Braking100To0) controller.SetTyreWarmup(1f);
+            // A reset leaves the tyres cold (85 % grip); the reference-number and lean scenarios are those of warm tyres.
+            if (def.WarmTyres) controller.SetTyreWarmup(1f);
             if (wheelie != null) wheelie.ResetState();
             if (def.Wet) RegisterWet(); else RestoreWeather();
             PlaceWall(def);
         }
 
-        void ResolveStartPose()
+        /// <summary>Start pose of a scenario: on the open area when it needs one and the scene has one, else on the road.</summary>
+        void ResolveStartPose(ScenarioDefinition def)
+        {
+            startedOnOpenArea = def.NeedsOpenArea && useOpenArea && hasOpenArea;
+            if (startedOnOpenArea)
+            {
+                startPos = openAreaStart + Vector3.up * startLiftM;
+                startRot = Quaternion.Euler(0f, openAreaYawDeg, 0f);
+                return;
+            }
+            ResolveRoadPose();
+        }
+
+        void ResolveRoadPose()
         {
             if (!BootstrapUtil.TryStartPose(road, startDistanceM, startLane, startLiftM, out startPos, out startRot))
             {
@@ -231,11 +319,16 @@ namespace NoHesi.Scenes
             }
         }
 
+        void HideWall()
+        {
+            if (wall != null && wall.activeSelf) wall.SetActive(false);
+        }
+
         void PlaceWall(ScenarioDefinition def)
         {
             if (!def.NeedsWall)
             {
-                if (wall != null) wall.SetActive(false);
+                HideWall();
                 return;
             }
             Vector3 forward = startRot * Vector3.forward;
@@ -317,10 +410,7 @@ namespace NoHesi.Scenes
                 PitchRateDegS = t.PitchRateDegS,
                 DistanceM = t.DistanceM,
                 BalancePointDeg = t.BalancePointDeg,
-                FrontSlip = t.FrontSlip,
-                RearSlip = t.RearSlip,
                 FrontGrounded = t.FrontGrounded,
-                RearGrounded = t.RearGrounded,
                 Crashed = controller.IsCrashed || (crash != null && crash.HasCrashed),
                 LoopOut = wheelie != null && wheelie.LoopOutRaised
             };
@@ -346,8 +436,8 @@ namespace NoHesi.Scenes
             }
             else
             {
-                RestoreWeather();
-                HandBackControl();
+                // The bike goes back to the rider: nothing of the scenario may stay in the way (the wall is across the road).
+                EndSession();
                 SetStatus(result.Passed ? "pass" : "fail");
             }
         }
@@ -362,6 +452,7 @@ namespace NoHesi.Scenes
             if (Input.GetKeyDown(runKey)) Run(Selected);
             if (Input.GetKeyDown(runAllKey)) RunAll();
             if (Input.GetKeyDown(abortKey)) Abort();
+            if (Input.GetKeyDown(resetBikeKey)) ResetBikeToStart();
 
             if (readout == null) return;
             if (!model.IsRunning && !armed) return;
@@ -380,7 +471,7 @@ namespace NoHesi.Scenes
 
         void BuildUi()
         {
-            var uiRoot = UiRoot.EnsureExists();
+            var uiRoot = BootstrapUtil.EnsureUi();
             if (uiRoot == null || uiRoot.Root == null) return;
             layer = uiRoot.CreateLayer("scenario-layer", uiRoot.MenuLayer != null ? uiRoot.MenuLayer : uiRoot.Root);
             panel = UiStyle.MakePanel(12f, UiStyle.PanelBg, 10f);
@@ -398,9 +489,10 @@ namespace NoHesi.Scenes
 
             var buttons = UiStyle.Row(4f);
             buttons.pickingMode = PickingMode.Position;
-            buttons.Add(UiStyle.MakeButton("RUN ALL", RunAll, rowFontSize, 120f));
-            buttons.Add(UiStyle.MakeButton("ABORT", Abort, rowFontSize, 100f));
-            buttons.Add(UiStyle.MakeButton("CLEAR", ClearResults, rowFontSize, 100f));
+            buttons.Add(PanelButton("RUN ALL", RunAll, rowFontSize, 110f));
+            buttons.Add(PanelButton("ABORT", Abort, rowFontSize, 90f));
+            buttons.Add(PanelButton("CLEAR", ClearResults, rowFontSize, 90f));
+            buttons.Add(PanelButton("RESET BIKE", ResetBikeToStart, rowFontSize, 120f));
             panel.Add(buttons);
 
             int n = ScenarioCatalog.Count;
@@ -416,13 +508,13 @@ namespace NoHesi.Scenes
                 UiStyle.SetRadius(row, 4f);
                 row.style.paddingLeft = 4; row.style.paddingRight = 4;
                 row.RegisterCallback<MouseDownEvent>(_ => Select(index));
-                var runButton = UiStyle.MakeButton("RUN", () => Run((ScenarioKind)index), rowFontSize - 2f, 60f);
+                var runButton = PanelButton("RUN", () => Run((ScenarioKind)index), rowFontSize - 2f, 60f);
                 runButton.style.height = rowFontSize * 1.6f;
                 row.Add(runButton);
                 var col = UiStyle.Column();
                 col.style.flexGrow = 1;
                 col.Add(UiStyle.MakeLabel(def.Name, rowFontSize, UiStyle.Text, FontStyle.Bold));
-                col.Add(UiStyle.MakeLabel(def.Target, rowFontSize - 4f, UiStyle.TextDim));
+                col.Add(UiStyle.MakeLabel(def.NeedsOpenArea && useOpenArea && hasOpenArea ? def.Target + "  (skid pad)" : def.Target, rowFontSize - 4f, UiStyle.TextDim));
                 row.Add(col);
                 var marker = UiStyle.MakeLabel("", rowFontSize, UiStyle.TextDim, FontStyle.Bold, TextAnchor.MiddleRight);
                 marker.style.minWidth = 56f;
@@ -450,13 +542,26 @@ namespace NoHesi.Scenes
             panel.Add(consolePanel);
             var hint = UiStyle.MakeLabel(KeyHint(), rowFontSize - 5f, UiStyle.TextDim);
             hint.style.marginTop = 4;
+            hint.style.whiteSpace = WhiteSpace.Normal;   // six shortcuts do not fit on one line of the panel
             panel.Add(hint);
             RefreshRows();
         }
 
+        /// <summary>
+        /// A mouse-only button. The runner has its own keyboard shortcuts and its run key (Return) is also UI Toolkit's
+        /// Submit: a focusable button that was clicked once would fire again on every later Return, together with the
+        /// runner's own handler, and the riding keys would move the focus between the panel's buttons.
+        /// </summary>
+        static Button PanelButton(string text, System.Action onClick, float fontSize, float minWidth)
+        {
+            var b = UiStyle.MakeButton(text, onClick, fontSize, minWidth);
+            b.focusable = false;
+            return b;
+        }
+
         string KeyHint()
         {
-            return runKey + " run   " + runAllKey + " run all   " + abortKey + " abort   " + upKey + "/" + downKey + " select   " + togglePanelKey + " panel";
+            return runKey + " run   " + runAllKey + " run all   " + abortKey + " abort   " + upKey + "/" + downKey + " select   " + resetBikeKey + " reset bike   " + togglePanelKey + " panel";
         }
 
         void RefreshRows()

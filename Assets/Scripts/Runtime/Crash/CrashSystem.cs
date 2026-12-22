@@ -12,11 +12,13 @@ namespace NoHesi
     /// lean, rear grip snap high-side, wheelie landing quality of design §7.6, loop-out fallback), applies the Hard/Slam
     /// landing effects through MotorcycleController.ApplyLanding and, on a release decision:
     ///   controller.SetCrashed(true) → severity from CrashSeverity (gear protection included) → ragdoll launched with
-    ///   CrashSeverity.RagdollImpulse → bike tumbles with BikeTumbleKick, slides on a higher-friction frame, loses the
+    ///   CrashSeverity.RagdollImpulseAgainst in the crash's level frame (horizontal heading, world up), relative to
+    ///   whatever was struck → bike tumbles with BikeTumbleKick, slides on a higher-friction frame, loses the
     ///   rider's mass and locks its brakes after a delay → RunEvents.Crashed raised exactly once + a notification.
     /// A Crashed event raised by someone else (the WheelieSystem's loop-out) is processed the same way but not re-raised,
-    /// and keeps the cause and severity that event carried.
-    /// A ResetTo on the controller (crashed → not crashed) or RunEvents.RunStarted re-arms everything and re-mounts the rider.
+    /// and keeps the cause and severity that event carried (the raiser applies the gear protection: GearProtection01).
+    /// A ResetTo on the controller (crashed → not crashed, or the odometer jumping back while riding) or
+    /// RunEvents.RunStarted re-arms everything and re-mounts the rider.
     /// </summary>
     [DefaultExecutionOrder(60)]
     [DisallowMultipleComponent]
@@ -50,8 +52,9 @@ namespace NoHesi
         [Header("Ragdoll")]
         public RagdollLaunchTuning launch = new RagdollLaunchTuning();
         [Tooltip("Create a RiderRagdoll in code when none is bound (the bootstrap may also create one and call SetRagdoll).")] public bool createRagdollIfMissing = true;
-        [Tooltip("Joint looseness handed to the ragdoll at severity 1 (0 = stiff, 1 = limp).")] [Range(0f, 1f)] public float loosenessAtMaxSeverity = 0.9f;
-        [Tooltip("Joint looseness at severity 0.")] [Range(0f, 1f)] public float loosenessAtMinSeverity = 0.2f;
+        [Tooltip("Looseness handed to the ragdoll at severity 1 (0 = stiff: the body parts get the ragdoll's stiffAngularDrag, 1 = limp: limpAngularDrag). Design §8.3: higher severity = looser.")] [Range(0f, 1f)] public float loosenessAtMaxSeverity = 0.9f;
+        [Tooltip("Looseness at severity 0.")] [Range(0f, 1f)] public float loosenessAtMinSeverity = 0.2f;
+        [Tooltip("The rider leaves with the velocity of the seat, not of the bike's centre of mass (a bike rotating under the rider carries them with it). This caps how far the two may differ (m/s), so one wild physics step cannot fire the rider off.")] public float seatVelocityLimitMs = 6f;
 
         [Header("Bike")]
         public BikeTumbleTuning tumble = new BikeTumbleTuning();
@@ -69,6 +72,10 @@ namespace NoHesi
             public float AngleDeg;
             public bool Solid;
             public string Tag;
+            /// <summary>World velocity of what was hit (zero for something static).</summary>
+            public Vector3 ObstacleVelocity;
+            /// <summary>The rider's body touched the object; the bike itself was not hit.</summary>
+            public bool RiderOnly;
         }
 
         struct PendingRiderContact
@@ -77,6 +84,7 @@ namespace NoHesi
             public float SpeedMs;
             public float AngleDeg;
             public string Tag;
+            public Vector3 ObstacleVelocity;
         }
 
         // ---- wiring ----
@@ -95,9 +103,10 @@ namespace NoHesi
         RiderRagdoll subscribedRagdoll;
         LandingQuality lastLandingQuality;
         Vector3 lastVelocity;
+        float lastDistanceM;
         float brakeTimer;
         float protection;
-        float originalStaticFriction = 0.15f, originalDynamicFriction = 0.15f;
+        float originalStaticFriction, originalDynamicFriction;      // the builder's frame friction, captured in Resolve
         bool frictionCaptured;
         bool brakesLocked;
 
@@ -115,6 +124,13 @@ namespace NoHesi
         public LandingQuality LastLandingQuality => lastLandingQuality;
         /// <summary>Raised when a wheelie landing has been judged (twice for a landing the suspension upgrades after 0.1 s).</summary>
         public event Action<LandingQuality> LandingJudged;
+        /// <summary>Protection 0..1 of the gear equipped in the save (0 without a save service). Systems that announce a crash
+        /// of their own put it into the severity they raise: CrashSeverity.ApplyProtection(severity, GearProtection01()).</summary>
+        public static float GearProtection01()
+        {
+            var save = GameServices.Save;
+            return save != null ? Economy.GetProtection(save.Data) : 0f;
+        }
         /// <summary>Mid-point of the bike's centre of mass and the rider's pelvis (the bike alone before a ragdoll exists).</summary>
         public Vector3 CrashCameraFocus
         {
@@ -207,6 +223,7 @@ namespace NoHesi
             {
                 var m = frameCollider.material;
                 if (m != null) { originalStaticFriction = m.staticFriction; originalDynamicFriction = m.dynamicFriction; }
+                else originalStaticFriction = originalDynamicFriction = controller.BuildSettings != null ? controller.BuildSettings.frameFriction : tumble.crashFriction;
                 frictionCaptured = true;
             }
             if (ragdoll == null)
@@ -229,10 +246,7 @@ namespace NoHesi
 
         void RefreshProtection()
         {
-            protection = 0f;
-            if (!protectionFromGear) return;
-            var save = GameServices.Save;
-            if (save != null) protection = Economy.GetProtection(save.Data);
+            protection = protectionFromGear ? GearProtection01() : 0f;
         }
 
         // ------------------------------------------------------------------ events
@@ -257,24 +271,23 @@ namespace NoHesi
             Crash(info.Cause, in p, in t, speed, info.WasWheelie || info.Cause == CrashCause.LoopOut, false, info.Severity);
         }
 
-        /// <summary>The mounted rider's head or torso sensor touched something solid (raised by the RiderRagdoll).</summary>
-        void OnRiderContact(Collider other, RiderRagdoll.Part part)
+        /// <summary>The mounted rider's head or torso sensor touched something solid (raised by the RiderRagdoll with the
+        /// surface normal of the sweep's hit; zero when none is known).</summary>
+        void OnRiderContact(Collider other, RiderRagdoll.Part part, Vector3 normal)
         {
             if (!riderContactCrashes || hasCrashed || other == null || controller == null || controller.Body == null) return;
             Vector3 partPos = ragdoll != null && ragdoll.GetBone(part) != null ? ragdoll.GetBone(part).position : controller.Body.worldCenterOfMass;
-            Vector3 otherVelocity = other.attachedRigidbody != null ? other.attachedRigidbody.GetPointVelocity(partPos) : Vector3.zero;
+            Vector3 otherVelocity = ObstacleVelocity(other, partPos);
             Vector3 rel = controller.Velocity - otherVelocity;
             float speed = rel.magnitude;
-            // Impact angle from where the object is: 0 = riding straight into it, 90 = brushing past it.
-            Vector3 toObject = other.bounds.ClosestPoint(partPos) - partPos;
-            float angle = 0f;
-            if (speed > 0.5f && toObject.sqrMagnitude > 1e-6f)
-                angle = Mathf.Min(90f, Vector3.Angle(rel, toObject));
             if (riderContact.Valid && speed <= riderContact.SpeedMs) return;
             riderContact.Valid = true;
             riderContact.SpeedMs = speed;
-            riderContact.AngleDeg = angle;
+            // 0 = straight into the surface, 90 = brushing along it (a barrier or tunnel wall touched with the shoulder).
+            // Without a normal (the sensor already overlapped the object) the contact counts as head-on.
+            riderContact.AngleDeg = ImpactAngleDeg(rel, normal);
             riderContact.Tag = TagFor(other.gameObject.layer);
+            riderContact.ObstacleVelocity = otherVelocity;
         }
 
         void OnBikeCollision(Collision c)
@@ -288,8 +301,7 @@ namespace NoHesi
             Vector3 n = contact.normal;
             Vector3 rel = c.relativeVelocity;
             float closing = Mathf.Abs(Vector3.Dot(rel, n));
-            float relMag = rel.magnitude;
-            float angle = relMag > 0.5f ? Mathf.Acos(Mathf.Clamp01(Mathf.Abs(Vector3.Dot(rel, n)) / relMag)) * Mathf.Rad2Deg : 0f;
+            float angle = ImpactAngleDeg(rel, n);
             int layer = c.collider.gameObject.layer;
             bool solid = layer == Layers.Traffic || layer == Layers.Police || layer == Layers.Environment;
             float score = perKg + (solid ? closing : 0f);
@@ -303,7 +315,34 @@ namespace NoHesi
                 pending.AngleDeg = angle;
                 pending.Solid = solid;
                 pending.Tag = TagFor(layer);
+                pending.ObstacleVelocity = ObstacleVelocity(c.collider, contact.point);
+                pending.RiderOnly = false;
             }
+        }
+
+        /// <summary>Angle (deg) between a relative velocity and the surface it meets: 0 = straight into it, 90 = along it.
+        /// 0 when the speed is too small to have a direction or no normal is known.</summary>
+        static float ImpactAngleDeg(Vector3 relativeVelocity, Vector3 normal)
+        {
+            float speed = relativeVelocity.magnitude, n = normal.magnitude;
+            if (speed <= 0.5f || n < 1e-4f) return 0f;
+            return Mathf.Acos(Mathf.Clamp01(Mathf.Abs(Vector3.Dot(relativeVelocity, normal)) / (speed * n))) * Mathf.Rad2Deg;
+        }
+
+        /// <summary>World velocity of whatever was touched, at 'point': zero for something static. Traffic and police cars
+        /// are kinematic bodies moved with MovePosition; should the engine report no velocity for one, its own component is
+        /// asked. Only called on a contact, never per step.</summary>
+        static Vector3 ObstacleVelocity(Collider other, Vector3 point)
+        {
+            Rigidbody rb = other != null ? other.attachedRigidbody : null;
+            if (rb == null) return Vector3.zero;
+            Vector3 v = rb.GetPointVelocity(point);
+            if (rb.isKinematic && v.sqrMagnitude < 0.01f)
+            {
+                if (rb.TryGetComponent(out Traffic.TrafficVehicle traffic)) return traffic.Velocity;
+                if (rb.TryGetComponent(out Police.PoliceVehicle police)) return police.Velocity;
+            }
+            return v;
         }
 
         static string TagFor(int layer)
@@ -330,11 +369,17 @@ namespace NoHesi
 
             if (hasCrashed)
             {
-                if (!controller.IsCrashed) { ResetState(); return; }   // ResetTo cleared the flag: respawn
+                if (!controller.IsCrashed) { ResetState(); lastDistanceM = t.DistanceM; return; }   // ResetTo cleared the flag: respawn
                 PostCrashStep(dt);
                 pending = default;
                 return;
             }
+
+            // A ResetTo while riding (ResetTo zeroes the odometer): the landing judge still holds the airborne time of a
+            // wheelie at the old place, the slip timers and the pending contact belong there too. None of it may be
+            // judged against the pose the bike was teleported into.
+            if (t.DistanceM + ResetDistanceDropM < lastDistanceM) ResetState();
+            lastDistanceM = t.DistanceM;
 
             var cfg = detection.ToSettings();
             cfg.Landing = landing.ToSettings();
@@ -381,10 +426,15 @@ namespace NoHesi
                 if (kind == ReleaseKind.Collision && rc.Valid && !IsBikeCollision(in p, in cfg.Thresholds))
                 {
                     // The rider's body, not the frame, hit the object: no impulse on the bike, the contact describes the crash.
-                    p = new PendingCollision { Valid = true, ClosingSpeedMs = rc.SpeedMs, AngleDeg = rc.AngleDeg, Solid = true, Tag = rc.Tag };
+                    p = new PendingCollision { Valid = true, ClosingSpeedMs = rc.SpeedMs, AngleDeg = rc.AngleDeg, Solid = true, Tag = rc.Tag, ObstacleVelocity = rc.ObstacleVelocity, RiderOnly = true };
                 }
-                float speed = kind == ReleaseKind.Collision ? Vector3.Dot(lastVelocity, controller.transform.forward) : t.SpeedMs;
-                if (kind == ReleaseKind.Collision && Mathf.Abs(speed) < Mathf.Abs(t.SpeedMs)) speed = t.SpeedMs;
+                // The speed the bike had before the wall took it (along its heading, like the telemetry's own speed).
+                float speed = t.SpeedMs;
+                if (kind == ReleaseKind.Collision)
+                {
+                    float before = Vector3.Dot(lastVelocity, MotorcycleController.HeadingOf(controller.transform));
+                    if (Mathf.Abs(before) > Mathf.Abs(speed)) speed = before;
+                }
                 Crash(CrashSeverity.ToCrashCause(kind), in p, in t, speed, wheelie || detector.LastInputs.LandingWashout, true);
                 return;
             }
@@ -400,6 +450,9 @@ namespace NoHesi
             }
             lastVelocity = controller.Velocity;
         }
+
+        /// <summary>The odometer dropping by more than this (m) between two steps is a ResetTo, not riding.</summary>
+        const float ResetDistanceDropM = 0.5f;
 
         static bool IsBikeCollision(in PendingCollision p, in ReleaseThresholds t)
             => p.Valid && (p.ImpulsePerKg > t.CollisionImpulsePerKg || (p.Solid && p.ClosingSpeedMs > t.CollisionClosingSpeedMs));
@@ -431,7 +484,7 @@ namespace NoHesi
 
             float sev = externalSeverity > 0f
                 ? Mathf.Clamp01(externalSeverity)
-                : CrashSeverity.Severity01(speedMs, p.ImpulsePerKg, p.AngleDeg, t.LeanDeg, wasWheelie, protection, severity.ToSettings());
+                : CrashSeverity.Severity01(cause, speedMs, p.ImpulsePerKg, p.AngleDeg, t.LeanDeg, wasWheelie, protection, severity.ToSettings());
             lastCrash = new CrashInfo
             {
                 Cause = cause,
@@ -445,24 +498,32 @@ namespace NoHesi
                 ObjectTag = p.Tag ?? TagNone,
             };
 
+            // Read before SetCrashed and the tumble kick change anything: what the rider is carried along with.
+            Vector3 riderVelocity = RiderVelocityBeforeCrash(cause);
             controller.SetCrashed(true);
 
-            // Launch the rider from the velocity the bike had before the impact (the collision has already killed part of it).
+            // The launch is built in the crash's level frame (horizontal heading, world up, horizontal right), never from
+            // the bike's own pitched and rolled axes: in a loop-out the bike's −forward points into the road, in a low-side
+            // its right does. Momentum is lost relative to what was struck (p.ObstacleVelocity; zero for anything static).
             // RagdollImpulse returns a true Unity world-space angular velocity (left-handed: +forward rolls left), so it goes
             // to the ragdoll unchanged; the bike kick below is in Core's scalar signs and is converted here.
-            Vector3 preVelocity = cause == CrashCause.Collision && lastVelocity.sqrMagnitude > 0.01f ? lastVelocity : controller.Velocity;
             Transform bt = controller.transform;
-            var l = CrashSeverity.RagdollImpulse(sev, ToCore(preVelocity), ToCore(bt.forward), ToCore(bt.up), ToCore(bt.right), t.LeanDeg, cause, launch.ToSettings());
+            CrashSeverity.LevelFrame(ToCore(bt.forward), ToCore(bt.right), ToCore(Vector3.up), out PhysicsVec3 forward, out PhysicsVec3 right);
+            var l = CrashSeverity.RagdollImpulseAgainst(sev, ToCore(riderVelocity), ToCore(p.ObstacleVelocity), forward, ToCore(Vector3.up), right, t.LeanDeg, cause, launch.ToSettings());
             if (ragdoll != null)
             {
                 ragdoll.jointLooseness = Mathf.Lerp(loosenessAtMinSeverity, loosenessAtMaxSeverity, sev);
-                ragdoll.Release(new Vector3(l.Velocity.X, l.Velocity.Y, l.Velocity.Z), new Vector3(l.AngularVelocity.X, l.AngularVelocity.Y, l.AngularVelocity.Z));
+                ragdoll.Release(ToUnity(l.Velocity), ToUnity(l.AngularVelocity));
             }
 
-            // Make the bike tumble: angular velocity change in the bike's frame (Core: + nose up / + right; Unity: -X / -Z).
-            var kick = CrashSeverity.BikeTumbleKick(cause, sev, t.LeanDeg, tumble.ToSettings());
+            // Make the bike tumble: an angular velocity change about the level frame's axes (Core: + nose up / + roll right /
+            // + yaw right; Unity, left-handed: nose up is − about right, a roll to the right is − about forward). A collision
+            // kicks the bike only as far as the bike itself was hit head-on: not at all when the rider's body clipped
+            // something and the frame was never touched (the riderless bike carries on and falls over by itself).
+            float frontal = p.RiderOnly ? 0f : Mathf.Abs(Mathf.Cos(p.AngleDeg * Mathf.Deg2Rad));
+            var kick = CrashSeverity.BikeTumbleKick(cause, sev, t.LeanDeg, frontal, tumble.ToSettings());
             var body = controller.Body;
-            body.AddRelativeTorque(new Vector3(-kick.PitchRadS, kick.YawRadS, -kick.RollRadS), ForceMode.VelocityChange);
+            body.AddTorque(ToUnity(right) * -kick.PitchRadS + Vector3.up * kick.YawRadS + ToUnity(forward) * -kick.RollRadS, ForceMode.VelocityChange);
             SetFrameFriction(tumble.crashFriction, tumble.crashFriction);
             // Through the controller so the explicit inertia tensor is rescaled with the mass.
             if (tumble.dropRiderMass && controller.Spec != null) controller.SetBodyMass(Mathf.Max(1f, controller.Spec.massKg));
@@ -498,7 +559,22 @@ namespace NoHesi
             m.dynamicFriction = dynamicFriction;
         }
 
+        /// <summary>The velocity the rider leaves with. In a collision it is the bike's velocity from before the impact (the
+        /// contact has already taken part of it); otherwise it is the velocity of the seat under the rider, which differs
+        /// from the centre of mass's when the bike is rotating (pitching over in a loop-out, snapping upright in a
+        /// high-side), limited to seatVelocityLimitMs of difference.</summary>
+        Vector3 RiderVelocityBeforeCrash(CrashCause cause)
+        {
+            if (cause == CrashCause.Collision && lastVelocity.sqrMagnitude > 0.01f) return lastVelocity;
+            Vector3 centre = controller.Velocity;
+            Vector3 seat = ragdoll != null && ragdoll.Pelvis != null ? ragdoll.Pelvis.transform.position
+                : controller.RiderAnchor != null ? controller.RiderAnchor.position : controller.Body.worldCenterOfMass;
+            Vector3 carried = controller.Body.GetPointVelocity(seat) - centre;
+            return centre + Vector3.ClampMagnitude(carried, Mathf.Max(0f, seatVelocityLimitMs));
+        }
+
         static PhysicsVec3 ToCore(Vector3 v) => new PhysicsVec3(v.x, v.y, v.z);
+        static Vector3 ToUnity(PhysicsVec3 v) => new Vector3(v.X, v.Y, v.Z);
 
         /// <summary>Re-arms the detector, restores the bike's friction, mass and brakes and re-mounts the rider.</summary>
         public void ResetState()
@@ -510,6 +586,7 @@ namespace NoHesi
             riderContact = default;
             lastLandingQuality = LandingQuality.None;
             lastVelocity = Vector3.zero;
+            lastDistanceM = 0f;
             detector.Reset();
             if (controller != null && controller.Body != null)
             {

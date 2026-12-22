@@ -5,6 +5,7 @@ using NoHesi.Core.UI;
 using NoHesi.Progression;
 using UnityEngine;
 using UnityEngine.UIElements;
+using RunConditions = NoHesi.Core.Scenes.RunConditions;
 
 namespace NoHesi.UI
 {
@@ -334,6 +335,27 @@ namespace NoHesi.UI
                 OptionToggle(runPanel, "ABS", settings.abs, v => { var d = Settings(); if (d != null) { d.abs = v; Commit(); } });
                 OptionToggle(runPanel, "Stability assist", settings.stabilityAssist, v => { var d = Settings(); if (d != null) { d.stabilityAssist = v; Commit(); } });
                 OptionToggle(runPanel, "Wheelie assist", settings.wheelieAssist, v => { var d = Settings(); if (d != null) { d.wheelieAssist = v; Commit(); } });
+                // Free-ride start conditions (design §2.2): "Random" keeps the weighted career roll of the gameplay bootstrap.
+                Button timeOfDay = null, weather = null;
+                timeOfDay = UiStyle.MakeButton("Time: " + RunConditions.TimeOfDayLabel(settings.startTimeOfDay), () =>
+                {
+                    var d = Settings(); if (d == null) return;
+                    d.startTimeOfDay = RunConditions.Next(d.startTimeOfDay, RunConditions.TimeOfDayCount);
+                    timeOfDay.text = "Time: " + RunConditions.TimeOfDayLabel(d.startTimeOfDay);
+                    Commit();
+                }, fontSize * 0.85f, 180f);
+                weather = UiStyle.MakeButton("Weather: " + RunConditions.WeatherLabel(settings.startWeather), () =>
+                {
+                    var d = Settings(); if (d == null) return;
+                    d.startWeather = RunConditions.Next(d.startWeather, RunConditions.WeatherCount);
+                    weather.text = "Weather: " + RunConditions.WeatherLabel(d.startWeather);
+                    Commit();
+                }, fontSize * 0.85f, 180f);
+                var conditions = UiStyle.Row();
+                conditions.style.justifyContent = Justify.SpaceBetween;
+                conditions.Add(timeOfDay); Nav(timeOfDay);
+                conditions.Add(weather); Nav(weather);
+                runPanel.Add(conditions);
             }
             else runPanel.Add(UiStyle.MakeLabel("No save service: options unavailable.", fontSize * 0.75f, UiStyle.TextDim));
             right.Add(runPanel);

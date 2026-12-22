@@ -8,8 +8,9 @@ using UnityEngine;
 namespace NoHesi.Scenes
 {
     /// <summary>
-    /// Garage/shop: a shared ShopService registered in GameServices, the UI Toolkit shop, and the selected bike on a
-    /// lit floor under an orbiting camera. The bike is rebuilt whenever the service reports a change.
+    /// Garage/shop: a shared ShopService registered in GameServices, the UI Toolkit shop, and the selected bike with
+    /// its rider on a lit floor under an orbiting camera. The bike is rebuilt whenever the service reports a change of
+    /// selection, and the rider is recoloured when gear is bought or equipped (design §13.2: live preview on the rider).
     /// </summary>
     public sealed class ShopBootstrap : BootstrapBase
     {
@@ -18,6 +19,7 @@ namespace NoHesi.Scenes
         [Tooltip("Floor size (m).")] public float floorSizeM = 40f;
         [Tooltip("Floor colour.")] public Color floorColor = new Color(0.14f, 0.14f, 0.16f);
         [Tooltip("Turntable rotation of the bike (deg/s).")] public float turntableDegPerS = 12f;
+        [Tooltip("Seat the rider on the bike wearing the equipped gear, so buying or equipping gear shows at once.")] public bool showRider = true;
         [Tooltip("Accent light colour over the bike.")] public Color accentColor = new Color(1f, 0.3f, 0.8f);
         [Tooltip("Accent light intensity.")] public float accentIntensity = 3f;
 
@@ -72,6 +74,7 @@ namespace NoHesi.Scenes
                 s.position = Vector3.zero;
                 s.yawDeg = 30f;
                 s.turntableDegPerS = turntableDegPerS;
+                s.showRider = showRider;
             });
             Showcase.Rebuild();
 
@@ -83,7 +86,7 @@ namespace NoHesi.Scenes
             orbit.SetTarget(Showcase.transform);
             cam.gameObject.AddComponent<AudioSettingsApplier>();
 
-            UiRoot.EnsureExists();
+            BootstrapUtil.EnsureUi();
             Shop = BootstrapUtil.AddConfigured<ShopController>("UI", null, s => s.startVisible = true);
         }
 
