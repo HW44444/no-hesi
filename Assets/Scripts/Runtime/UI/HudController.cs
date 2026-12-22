@@ -14,8 +14,9 @@ namespace NoHesi.UI
     /// tachometer arc with redline zone, odometer and run distance, wallet and animated run money with
     /// combo, minimap drawn from the road centreline (rotates with the heading, traffic / police / lane-drop
     /// markers), upcoming-turn strip, police warning (pulsing red/blue border, threat bar, SPEED UP),
-    /// wheelie balance gauge (visible only while the front wheel is up; purely descriptive), toasts and
-    /// reward popups, and a rain/visor droplet overlay. Gauges repaint every frame; text is coalesced at
+    /// wheelie balance gauge (visible only while the front wheel is up; purely descriptive), notification
+    /// toasts (top centre, above the central 40 % of the screen the design keeps clear), reward popups that fly
+    /// in beside the money readout, and a rain/visor droplet overlay. Gauges repaint every frame; text is coalesced at
     /// <see cref="textRefreshHz"/> and only rebuilt when a displayed value changes, through int→string caches.
     /// Resolves every dependency through GameServices and tolerates each one being absent.
     /// </summary>
@@ -48,7 +49,7 @@ namespace NoHesi.UI
         [Header("Minimap")]
         [Tooltip("Minimap square size (px).")] public float minimapSizePx = 240f;
         [Tooltip("Half-extent shown at rest (m).")] public float minimapExtentMinM = 160f;
-        [Tooltip("Half-extent shown at speed (m). Design: ~1 km of road ahead.")] public float minimapExtentMaxM = 520f;
+        [Tooltip("Half-extent shown at speed (m). The road ahead of the marker is (1 + look-ahead) × this: 650 with look-ahead 0.55 is the design's 1 km.")] public float minimapExtentMaxM = 650f;
         [Tooltip("Speed at which the extent reaches its maximum (m/s).")] public float minimapExtentSpeedMs = 70f;
         [Tooltip("How far down the player marker sits (0 = centre, 1 = bottom edge).")] [Range(0f, 0.9f)] public float minimapLookAhead = 0.55f;
         [Tooltip("Road sampled this far behind the player (m).")] public float minimapBehindM = 120f;
@@ -59,6 +60,8 @@ namespace NoHesi.UI
         [Tooltip("Lookahead for the upcoming strip (m).")] public float upcomingLookaheadM = 600f;
         [Tooltip("Distance readout rounding (m).")] public float upcomingDistanceStepM = 10f;
         [Tooltip("Distance at which the next event is drawn at full brightness (m).")] public float upcomingUrgentM = 300f;
+        [Tooltip("A strip row asks the road for the lane-drop side again when its event has moved by more than this (m), i.e. when the row shows another taper.")] public float upcomingDropResampleM = 5f;
+        [Tooltip("Events nearer than this (m) are no longer listed or marked on the minimap: the road reports the curve / tunnel / taper the bike is already in at 0 m for its whole length.")] public float upcomingMinAheadM = 5f;
 
         [Header("Police warning")]
         [Tooltip("Threat above which the POLICE tag and meter show.")] [Range(0f, 1f)] public float policeTagAbove = 0.4f;
@@ -81,13 +84,20 @@ namespace NoHesi.UI
         [Tooltip("Fraction of the remaining money difference counted per second.")] public float moneyCountFraction = 4f;
         [Tooltip("Minimum counting rate (units per second).")] public float moneyMinRate = 60f;
 
-        [Header("Toasts")]
-        [Tooltip("Toasts on screen at once.")] public int toastCapacity = 6;
+        [Header("Toasts (notifications, top centre)")]
+        [Tooltip("Toasts kept alive at once (older ones are dropped).")] public int toastCapacity = 6;
+        [Tooltip("Newest toasts drawn at once. Three rows of the default font fit above the central 40 % of the screen.")] [Range(1, 6)] public int toastMaxVisible = 3;
         [Tooltip("Seconds a toast stays fully visible.")] public float toastHoldS = 1.0f;
         [Tooltip("Fade-out seconds (design: 1.5 s total).")] public float toastFadeS = 0.5f;
         [Tooltip("Toast font size.")] public float toastFontSize = 34f;
-        [Tooltip("Vertical position of the toast column (fraction of screen height from the top).")] [Range(0f, 0.5f)] public float toastTopFraction = 0.13f;
+        [Tooltip("Bottom edge of the toast column (fraction of the screen height from the top). The column grows upward from here, so it never enters the central 40 % × 40 % the design reserves for the road (which starts at 0.30).")] [Range(0.1f, 0.3f)] public float toastBottomFraction = 0.29f;
+
+        [Header("Reward popups (beside the money, top left)")]
         [Tooltip("Show reward popups for near misses, lane splits and wheelies.")] public bool showRewardPopups = true;
+        [Tooltip("Reward popups drawn at once under the money readout.")] [Range(1, 6)] public int rewardMaxVisible = 3;
+        [Tooltip("Reward popup font size.")] public float rewardFontSize = 26f;
+        [Tooltip("Seconds a popup takes to fly in to its place by the money (unscaled).")] public float rewardFlyInS = 0.25f;
+        [Tooltip("Where a popup starts relative to its resting place (px, +x right, +y down): it flies in from the road side of the screen toward the money readout.")] public Vector2 rewardFlyFromPx = new Vector2(260f, 110f);
 
         [Header("Visor / rain overlay")]
         [Tooltip("Draw a droplet overlay whose opacity follows IWeatherState.VisorDroplets.")] public bool visorOverlay = true;
@@ -109,7 +119,7 @@ namespace NoHesi.UI
         float serviceTimer;
 
         // ---- elements ----
-        VisualElement root, topLeft, topRight, bottomCenter, bottomLeft, policeWidget, policeBorder, visor, toastColumn;
+        VisualElement root, topLeft, topLeftColumn, topRight, bottomCenter, bottomLeft, policeWidget, policeBorder, visor, toastColumn;
         Label walletLabel, runMoneyLabel, comboLabel;
         Label speedLabel, unitLabel, gearLabel, rpmLabel, minLabel, minCaption, runDistLabel, runDistUnit, odoLabel, odoUnit;
         Label policeTag, speedUpLabel;
@@ -119,16 +129,22 @@ namespace NoHesi.UI
         TachometerElement tach;
         MinimapElement minimap;
         WheelieGaugeElement gauge;
-        Label[] toastLabels;
-        string[] toastShownText;
-        int[] toastShownRepeats;
-        long[] toastShownAmount;
+        /// <summary>The labels of one toast queue and what each currently shows (so text is only rebuilt on change).</summary>
+        sealed class ToastView
+        {
+            public Label[] Labels;
+            public string[] Text;
+            public int[] Repeats;
+            public long[] Amount;
+            public float[] Fly;
+        }
+        ToastView toastView, rewardView;
         Texture2D visorTexture;
 
         // ---- models ----
         readonly IntStringCache intCache = new IntStringCache(2500);
         readonly CountUpAnimator moneyAnim = new CountUpAnimator();
-        ToastQueue toasts;
+        ToastQueue toasts, rewards;
         readonly List<RoadEvent> events = new List<RoadEvent>(16);
         RunStatsSnapshot snapshot;
         SpeedUnit units = SpeedUnit.Kmh;
@@ -140,26 +156,47 @@ namespace NoHesi.UI
         long lastWallet = long.MinValue, lastRunMoneyShown = long.MinValue;
         SpeedUnit lastUnits = (SpeedUnit)(-1);
         bool lastDigitsAmber, lastMinVisible = true;
-        readonly string[] lastUpKind = new string[2];
-        readonly int[] lastUpDist = { -1, -1 };
+        const int UpcomingRows = 2;
+        readonly string[] lastUpGlyph = new string[UpcomingRows], lastUpLabel = new string[UpcomingRows];
+        readonly int[] lastUpDist = new int[UpcomingRows], lastUpTint = new int[UpcomingRows];
+        readonly float[] upDropAtM = new float[UpcomingRows];
+        readonly bool[] upDropOnLeft = new bool[UpcomingRows], upRowShown = new bool[UpcomingRows];
         bool built;
+        bool minimapShown = true;
+        float odoBaseM;
+        bool odoBaseSet;
+        bool settingsSaveDirty;
         MotorcycleController unitsSource;
         bool pendingUnitsToggle, prevPolledUnitsToggle;
 
         public VisualElement Root => root;
         public string SpeedText => speedLabel != null ? speedLabel.text : "";
         public string GearText => gearLabel != null ? gearLabel.text : "";
+        /// <summary>Odometer readout: lifetime distance at the start of the run plus the run's distance, in the display unit.</summary>
+        public string OdometerText => odoLabel != null ? odoLabel.text : "";
+        /// <summary>The notification toast column (its bottom edge sits above the screen centre).</summary>
+        public VisualElement ToastColumn => toastColumn;
         public SpeedUnit DisplayUnit => units;
         public MinimapElement Minimap => minimap;
         public WheelieGaugeElement WheelieGauge => gauge;
         public TachometerElement Tachometer => tach;
         public float WheelieGaugeAlpha => gaugeAlpha;
-        public int ToastCount => toasts != null ? toasts.Count : 0;
+        /// <summary>Notification toasts and reward popups alive right now.</summary>
+        public int ToastCount => (toasts != null ? toasts.Count : 0) + (rewards != null ? rewards.Count : 0);
+        /// <summary>Reward popups (near miss / lane split / wheelie) alive right now.</summary>
+        public int RewardCount => rewards != null ? rewards.Count : 0;
         public bool IsBuilt => built;
+        /// <summary>Glyph of an upcoming-strip row ("" while the row is hidden).</summary>
+        public string UpcomingGlyph(int row) => upRows != null && row >= 0 && row < upRows.Length && upRowShown[row] ? upGlyph[row].text : "";
+        /// <summary>Label of an upcoming-strip row ("" while the row is hidden).</summary>
+        public string UpcomingLabel(int row) => upRows != null && row >= 0 && row < upRows.Length && upRowShown[row] ? upText[row].text : "";
+        /// <summary>True while the unit toggled in-run has not been written to the save file yet (the write waits until the run is paused or over).</summary>
+        public bool HasUnsavedSettings => settingsSaveDirty;
 
         void Awake()
         {
             toasts = new ToastQueue(Mathf.Max(1, toastCapacity)) { HoldS = toastHoldS, FadeS = toastFadeS };
+            rewards = new ToastQueue(Mathf.Max(1, toastCapacity)) { HoldS = toastHoldS, FadeS = toastFadeS };
             moneyAnim.FractionPerSecond = moneyCountFraction;
             moneyAnim.MinUnitsPerSecond = moneyMinRate;
             intCache.Prewarm();
@@ -172,6 +209,7 @@ namespace NoHesi.UI
             RunEvents.LaneSplit += OnLaneSplit;
             RunEvents.WheelieEnded += OnWheelieEnded;
             RunEvents.RunStarted += OnRunStarted;
+            RunEvents.RunEnded += OnRunEnded;
             Build();
         }
 
@@ -182,7 +220,9 @@ namespace NoHesi.UI
             RunEvents.LaneSplit -= OnLaneSplit;
             RunEvents.WheelieEnded -= OnWheelieEnded;
             RunEvents.RunStarted -= OnRunStarted;
+            RunEvents.RunEnded -= OnRunEnded;
             BindUnitsSource(null);
+            FlushSettingsSave(true);
             if (root != null) root.RemoveFromHierarchy();
             if (toastColumn != null) toastColumn.RemoveFromHierarchy();
             root = null; toastColumn = null; built = false;
@@ -215,6 +255,9 @@ namespace NoHesi.UI
             if (ui == null || !ui.IsReady) return;
             if (root != null) root.RemoveFromHierarchy();
             root = ui.CreateLayer("hud", ui.HudLayer);
+            // The elements below are new: every "last shown" value must be forgotten, or values that did not change
+            // since the previous build (re-enabled HUD) would stay at the labels' placeholder texts.
+            ResetDisplayCaches();
 
             // --- police border (behind everything else in the HUD) ---
             policeBorder = new VisualElement { pickingMode = PickingMode.Ignore };
@@ -227,15 +270,18 @@ namespace NoHesi.UI
             UiStyle.Absolute(visor, 0, 0, 0, 0);
             if (visorOverlay)
             {
+                if (visorTexture != null) Destroy(visorTexture);
                 visorTexture = HelmetOverlay.GenerateDroplets(Mathf.Clamp(visorTextureSize, 32, 1024), Mathf.Max(1, visorDropletCount), visorSeed, 2f, 7f);
                 visor.style.backgroundImage = new StyleBackground(visorTexture);
             }
             visor.style.opacity = 0f;
             root.Add(visor);
 
-            // --- top-left: money ---
+            // --- top-left: money, with the reward popups stacked under it ---
+            topLeftColumn = UiStyle.Column();
+            UiStyle.Absolute(topLeftColumn, left: edgeMargin, top: edgeMargin);
+            topLeftColumn.style.alignItems = Align.FlexStart;
             topLeft = UiStyle.MakePanel(14f, UiStyle.PanelBg);
-            UiStyle.Absolute(topLeft, left: edgeMargin, top: edgeMargin);
             topLeft.style.flexDirection = FlexDirection.Row;
             topLeft.style.alignItems = Align.Center;
             walletLabel = UiStyle.MakeLabel("$0", 40f, UiStyle.Text, FontStyle.Bold);
@@ -244,14 +290,16 @@ namespace NoHesi.UI
             comboLabel = UiStyle.MakeLabel("", 26f, UiStyle.Magenta, FontStyle.Bold);
             comboLabel.style.marginLeft = 12;
             topLeft.Add(walletLabel); topLeft.Add(runMoneyLabel); topLeft.Add(comboLabel);
-            root.Add(topLeft);
+            topLeftColumn.Add(topLeft);
+            rewardView = MakeToastView(topLeftColumn, Mathf.Min(rewards.Capacity, Mathf.Max(1, rewardMaxVisible)), rewardFontSize, 6f, TextAnchor.MiddleLeft);
+            root.Add(topLeftColumn);
 
             // --- top-right: upcoming strip ---
             topRight = UiStyle.MakePanel(12f, UiStyle.PanelBg);
             UiStyle.Absolute(topRight, right: edgeMargin, top: edgeMargin);
             topRight.style.minWidth = 300;
-            upRows = new VisualElement[2]; upGlyph = new Label[2]; upText = new Label[2]; upDist = new Label[2]; upUnit = new Label[2];
-            for (int i = 0; i < 2; i++)
+            upRows = new VisualElement[UpcomingRows]; upGlyph = new Label[UpcomingRows]; upText = new Label[UpcomingRows]; upDist = new Label[UpcomingRows]; upUnit = new Label[UpcomingRows];
+            for (int i = 0; i < UpcomingRows; i++)
             {
                 var row = UiStyle.Row(4f);
                 row.style.justifyContent = Justify.FlexEnd;
@@ -347,26 +395,14 @@ namespace NoHesi.UI
             gauge.style.opacity = 0f;
             root.Add(gauge);
 
-            // --- toasts (top layer) ---
+            // --- toasts (top layer): a column whose bottom edge is fixed above the screen centre and that grows upward ---
             if (toastColumn != null) toastColumn.RemoveFromHierarchy();
             toastColumn = UiStyle.Column();
             toastColumn.pickingMode = PickingMode.Ignore;
             UiStyle.Absolute(toastColumn, left: 0, right: 0);
-            toastColumn.style.top = Length.Percent(toastTopFraction * 100f);
+            toastColumn.style.bottom = Length.Percent((1f - Mathf.Clamp01(toastBottomFraction)) * 100f);
             toastColumn.style.alignItems = Align.Center;
-            int cap = toasts.Capacity;
-            toastLabels = new Label[cap]; toastShownText = new string[cap]; toastShownRepeats = new int[cap]; toastShownAmount = new long[cap];
-            for (int i = 0; i < cap; i++)
-            {
-                var l = UiStyle.MakeLabel("", toastFontSize, UiStyle.Text, FontStyle.Bold, TextAnchor.MiddleCenter);
-                l.style.opacity = 0f;
-                l.style.marginBottom = 4;
-                l.style.backgroundColor = UiStyle.PanelBg;
-                UiStyle.SetPadding(l, 8f); UiStyle.SetRadius(l, 6f);
-                l.style.paddingLeft = 18; l.style.paddingRight = 18;
-                toastColumn.Add(l);
-                toastLabels[i] = l;
-            }
+            toastView = MakeToastView(toastColumn, Mathf.Min(toasts.Capacity, Mathf.Max(1, toastMaxVisible)), toastFontSize, 8f, TextAnchor.MiddleCenter);
             ui.ToastLayer.Add(toastColumn);
 
             built = true;
@@ -375,17 +411,57 @@ namespace NoHesi.UI
             UpdateTexts(0f);
         }
 
+        /// <summary>Hidden labels (oldest first, top to bottom) for the newest toasts of one queue.</summary>
+        ToastView MakeToastView(VisualElement parent, int rows, float fontSize, float padding, TextAnchor align)
+        {
+            var view = new ToastView { Labels = new Label[rows], Text = new string[rows], Repeats = new int[rows], Amount = new long[rows], Fly = new float[rows] };
+            for (int i = 0; i < rows; i++)
+            {
+                var l = UiStyle.MakeLabel("", fontSize, UiStyle.Text, FontStyle.Bold, align);
+                l.style.opacity = 0f;
+                l.style.marginTop = 4;
+                l.style.backgroundColor = UiStyle.PanelBg;
+                UiStyle.SetPadding(l, padding); UiStyle.SetRadius(l, 6f);
+                l.style.paddingLeft = padding * 2f + 2f; l.style.paddingRight = padding * 2f + 2f;
+                UiStyle.SetVisible(l, false);
+                parent.Add(l);
+                view.Labels[i] = l;
+            }
+            return view;
+        }
+
+        void ResetDisplayCaches()
+        {
+            lastSpeed = -1; lastGear = -1; lastRpmHundreds = -1; lastMin = -1; lastRunTenths = -1; lastOdoTenths = -1; lastComboTenths = -1;
+            lastWallet = long.MinValue; lastRunMoneyShown = long.MinValue;
+            lastUnits = (SpeedUnit)(-1);
+            lastDigitsAmber = false; lastMinVisible = true;
+            minimapShown = true;
+            for (int i = 0; i < UpcomingRows; i++)
+            {
+                lastUpGlyph[i] = null; lastUpLabel[i] = null; lastUpDist[i] = -1; lastUpTint[i] = -1;
+                upDropAtM[i] = float.NegativeInfinity; upDropOnLeft[i] = false; upRowShown[i] = false;
+            }
+        }
+
         void ApplyVisibility()
         {
             if (!built) return;
             bool full = !minimalHud;
-            UiStyle.SetVisible(topLeft, full);
+            UiStyle.SetVisible(topLeftColumn, full);
             UiStyle.SetVisible(topRight, full);
-            UiStyle.SetVisible(bottomLeft, full && (save == null || save.Data == null || save.Data.settings.showMinimap));
+            SetMinimapShown(full && (save == null || save.Data == null || save.Data.settings.showMinimap));
             UiStyle.SetVisible(tach, full);
             UiStyle.SetVisible(rpmLabel.parent, full);
             UiStyle.SetVisible(runDistLabel.parent, full);
             UiStyle.SetVisible(odoLabel.parent, full);
+        }
+
+        void SetMinimapShown(bool show)
+        {
+            if (show == minimapShown) return;
+            minimapShown = show;
+            UiStyle.SetVisible(bottomLeft, show);
         }
 
         // ------------------------------------------------------------------ services
@@ -398,6 +474,7 @@ namespace NoHesi.UI
             if (road == null) road = GameServices.Road;
             if (weather == null) weather = GameServices.Weather;
             if (save == null) save = GameServices.Save;
+            if (!odoBaseSet) CaptureOdometerBase();
             if (traffic == null) traffic = GameServices.Get<TrafficManager>();
             if (policeSystem == null) policeSystem = GameServices.Get<PoliceSystem>();
             if (player != null && !ReferenceEquals(player.Spec, lastSpec))
@@ -408,6 +485,18 @@ namespace NoHesi.UI
             }
             if (isActiveAndEnabled) BindUnitsSource(player as MotorcycleController);
             ShowPendingSaveNotice();
+        }
+
+        /// <summary>
+        /// The odometer is the lifetime distance at the start of the run plus the run's distance. The base is taken
+        /// once: the SaveSystem adds the run to the lifetime total the moment the run ends, while the run clock keeps
+        /// its distance, so reading the live total would count the finished run twice behind the summary screen.
+        /// </summary>
+        void CaptureOdometerBase()
+        {
+            if (save == null || save.Data == null || save.Data.stats == null) return;
+            odoBaseM = save.Data.stats.totalDistanceM;
+            odoBaseSet = true;
         }
 
         /// <summary>A save that had to be reset at boot is announced here when the player reaches a run before any menu (design §12.6).</summary>
@@ -453,18 +542,41 @@ namespace NoHesi.UI
             ToggleUnits();
         }
 
-        /// <summary>Flips MPH / KM/H: in the saved settings (written at once) when the HUD follows them, else just on this HUD.</summary>
+        /// <summary>
+        /// Flips MPH / KM/H: in the saved settings when the HUD follows them, else just on this HUD. The setting
+        /// changes at once; the save file is written when the run is paused or over (<see cref="FlushSettingsSave"/>),
+        /// not in the middle of the ride, where a synchronous file write is a frame hitch at speed.
+        /// </summary>
         public void ToggleUnits()
         {
             if (useSavedUnits && save != null && save.Data != null && save.Data.settings != null)
             {
                 save.Data.settings.speedUnit = SettingsMath.NextUnit(save.Data.settings.speedUnit);
                 units = save.Data.settings.speedUnit;
-                save.Save();
+                settingsSaveDirty = true;
             }
             else units = SettingsMath.NextUnit(units);
             if (toastUnitsToggle && toasts != null) toasts.Push(Units.SpeedLabel(units), Time.unscaledTime, ToastKind.Info);
             if (built) UpdateTexts(0f);
+        }
+
+        /// <summary>
+        /// Writes a setting changed from the HUD once no run is being ridden (paused, ended, or no run clock at
+        /// all); <paramref name="force"/> writes regardless (the HUD is going away).
+        /// </summary>
+        void FlushSettingsSave(bool force)
+        {
+            if (!settingsSaveDirty) return;
+            if (!force && run != null && run.IsRunning && Time.timeScale > 0f) return;
+            settingsSaveDirty = false;
+            if (save != null) save.Save();
+        }
+
+        /// <summary>The SaveSystem writes the file when it credits the run, and that write carries the changed setting.</summary>
+        void OnRunEnded(RunSummary summary)
+        {
+            var saveSystem = NoHesi.Progression.SaveSystem.Instance;
+            if (settingsSaveDirty && saveSystem != null && saveSystem.autoSaveOnRunEnd && ReferenceEquals(save, saveSystem)) settingsSaveDirty = false;
         }
 
         // ------------------------------------------------------------------ per frame
@@ -481,6 +593,7 @@ namespace NoHesi.UI
             float speed = player != null ? Mathf.Abs(tel.SpeedMs) : 0f;
 
             PollUnitsToggle();
+            FlushSettingsSave(false);
             UpdateTachometer(in tel, now);
             UpdateWheelieGauge(in tel, dt);
             UpdatePolice(speed, now);
@@ -554,7 +667,8 @@ namespace NoHesi.UI
 
         void UpdateMinimap(float speed, float dt)
         {
-            if (minimap == null || minimalHud) return;
+            // Hidden (minimal HUD or the "Show minimap" setting): nothing to sample, fill or repaint.
+            if (minimap == null || minimalHud || !minimapShown) return;
             if (player == null) return;
             var t = player.Transform;
             if (t == null) return;
@@ -579,7 +693,8 @@ namespace NoHesi.UI
                 int h = 0;
                 for (int i = 0; i < events.Count && h < minimap.Hazards.Length; i++)
                 {
-                    if (events[i].Kind != UpcomingEventFormat.KindLaneDrop) continue;
+                    // A taper whose start has been passed reports 0 m: the marker would sit under the player triangle.
+                    if (events[i].Kind != UpcomingEventFormat.KindLaneDrop || events[i].DistanceAheadM <= upcomingMinAheadM) continue;
                     var hs = road.SampleAt(along + events[i].DistanceAheadM);
                     if (hs.Valid) minimap.Hazards[h++] = hs.Center;
                 }
@@ -627,26 +742,46 @@ namespace NoHesi.UI
 
         void UpdateToasts(float now)
         {
-            if (toastLabels == null) return;
-            toasts.Step(now);
-            int count = toasts.Count;
-            for (int i = 0; i < toastLabels.Length; i++)
+            DrawToasts(toasts, toastView, now, 0f, Vector2.zero);
+            DrawToasts(rewards, rewardView, now, rewardFlyInS, rewardFlyFromPx);
+        }
+
+        /// <summary>
+        /// Shows the newest toasts of a queue in its labels (oldest of them first). The queue may hold more than
+        /// there are labels; the older ones age out unseen. With <paramref name="flyS"/> &gt; 0 a new toast slides in
+        /// from <paramref name="flyFrom"/> to its place.
+        /// </summary>
+        void DrawToasts(ToastQueue queue, ToastView view, float now, float flyS, Vector2 flyFrom)
+        {
+            if (view == null || queue == null) return;
+            queue.Step(now);
+            int count = queue.Count;
+            int first = queue.FirstVisible(view.Labels.Length);
+            for (int i = 0; i < view.Labels.Length; i++)
             {
-                var l = toastLabels[i];
-                if (i >= count)
+                var l = view.Labels[i];
+                int index = first + i;
+                if (index >= count)
                 {
-                    if (toastShownText[i] != null) { toastShownText[i] = null; l.style.opacity = 0f; UiStyle.SetVisible(l, false); }
+                    if (view.Text[i] != null) { view.Text[i] = null; l.style.opacity = 0f; UiStyle.SetVisible(l, false); }
                     continue;
                 }
-                var t = toasts.Get(i);
-                if (!ReferenceEquals(toastShownText[i], t.Text) || toastShownRepeats[i] != t.Repeats || toastShownAmount[i] != t.Amount)
+                var t = queue.Get(index);
+                if (!ReferenceEquals(view.Text[i], t.Text) || view.Repeats[i] != t.Repeats || view.Amount[i] != t.Amount)
                 {
-                    toastShownText[i] = t.Text; toastShownRepeats[i] = t.Repeats; toastShownAmount[i] = t.Amount;
+                    view.Text[i] = t.Text; view.Repeats[i] = t.Repeats; view.Amount[i] = t.Amount;
                     l.text = ComposeToast(t);
                     l.style.color = ToastColor(t.Kind);
                     UiStyle.SetVisible(l, true);
+                    view.Fly[i] = -1f;
                 }
                 l.style.opacity = t.Alpha;
+                float fly = ToastQueue.FlyOffset01(t.Age, flyS);
+                if (fly != view.Fly[i])
+                {
+                    view.Fly[i] = fly;
+                    l.style.translate = new Translate(flyFrom.x * fly, flyFrom.y * fly, 0f);
+                }
             }
         }
 
@@ -711,7 +846,7 @@ namespace NoHesi.UI
             float runDist = run != null ? run.DistanceM : tel.DistanceM;
             int rt = HudFormat.DistanceTenths(runDist, units);
             if (rt != lastRunTenths) { lastRunTenths = rt; runDistLabel.text = HudFormat.FormatTenths(rt); }
-            float total = (save != null && save.Data != null ? save.Data.stats.totalDistanceM : 0f) + runDist;
+            float total = odoBaseM + runDist;
             int ot = HudFormat.DistanceTenths(total, units);
             if (ot != lastOdoTenths) { lastOdoTenths = ot; odoLabel.text = HudFormat.FormatTenths(ot); }
 
@@ -738,7 +873,7 @@ namespace NoHesi.UI
             UpdateUpcoming();
 
             // Minimap visibility follows the setting.
-            if (!minimalHud && save != null && save.Data != null) UiStyle.SetVisible(bottomLeft, save.Data.settings.showMinimap);
+            if (!minimalHud && save != null && save.Data != null) SetMinimapShown(save.Data.settings.showMinimap);
         }
 
         void UpdateUpcoming()
@@ -758,18 +893,22 @@ namespace NoHesi.UI
                         for (int i = 0; i < events.Count && shown < upRows.Length; i++)
                         {
                             var ev = events[i];
-                            if (!UpcomingEventFormat.IsRelevant(ev.Kind, ev.DistanceAheadM, upcomingLookaheadM)) continue;
+                            // Not the segment the bike is already in (reported at 0 m for its whole length).
+                            if (!UpcomingEventFormat.IsUpcoming(ev.Kind, ev.DistanceAheadM, upcomingLookaheadM, upcomingMinAheadM)) continue;
+                            bool laneDrop = ev.Kind == UpcomingEventFormat.KindLaneDrop;
+                            bool dropsOnLeft = laneDrop && LaneDropOnLeft(shown, sample.DistanceAlong + ev.DistanceAheadM);
+                            // Both are literals: compared by reference every tick, so a second curve of the same kind
+                            // but another radius class, or a drop on the other side, replaces the text.
+                            string glyph = UpcomingEventFormat.Glyph(UpcomingEventFormat.ArrowFor(ev.Kind, dropsOnLeft));
+                            string label = UpcomingEventFormat.Label(ev.Kind, ev.Magnitude);
+                            if (!ReferenceEquals(lastUpGlyph[shown], glyph)) { lastUpGlyph[shown] = glyph; upGlyph[shown].text = glyph; }
+                            if (!ReferenceEquals(lastUpLabel[shown], label)) { lastUpLabel[shown] = label; upText[shown].text = label; }
+                            int tint = laneDrop ? 1 : 0;
+                            if (tint != lastUpTint[shown]) { lastUpTint[shown] = tint; upGlyph[shown].style.color = laneDrop ? UiStyle.Amber : UiStyle.Cyan; }
                             int d = UpcomingEventFormat.DistanceRounded(ev.DistanceAheadM, upcomingDistanceStepM);
-                            if (!string.Equals(lastUpKind[shown], ev.Kind))
-                            {
-                                lastUpKind[shown] = ev.Kind;
-                                upGlyph[shown].text = UpcomingEventFormat.Glyph(UpcomingEventFormat.ArrowFor(ev.Kind, sample.LaneDropsOnLeft));
-                                upText[shown].text = UpcomingEventFormat.Label(ev.Kind, ev.Magnitude);
-                                upGlyph[shown].style.color = ev.Kind == UpcomingEventFormat.KindLaneDrop ? UiStyle.Amber : UiStyle.Cyan;
-                            }
                             if (d != lastUpDist[shown]) { lastUpDist[shown] = d; upDist[shown].text = intCache.Get(d); }
                             upRows[shown].style.opacity = 0.55f + 0.45f * UpcomingEventFormat.Urgency(ev.DistanceAheadM, upcomingUrgentM);
-                            UiStyle.SetVisible(upRows[shown], true);
+                            if (!upRowShown[shown]) { upRowShown[shown] = true; UiStyle.SetVisible(upRows[shown], true); }
                             shown++;
                         }
                     }
@@ -777,13 +916,37 @@ namespace NoHesi.UI
             }
             for (int i = shown; i < upRows.Length; i++)
             {
-                if (lastUpKind[i] != null || lastUpDist[i] >= 0) { lastUpKind[i] = null; lastUpDist[i] = -1; UiStyle.SetVisible(upRows[i], false); }
+                if (!upRowShown[i]) continue;
+                upRowShown[i] = false;
+                upDropAtM[i] = float.NegativeInfinity;
+                UiStyle.SetVisible(upRows[i], false);
             }
+        }
+
+        /// <summary>
+        /// Side of the lane drop at a distance along the road. The player's own sample only looks 150 m ahead and
+        /// the strip lists events from much further, so the side is sampled at the taper itself, once per event
+        /// (re-sampled when the row shows a different taper).
+        /// </summary>
+        bool LaneDropOnLeft(int row, float atDistanceM)
+        {
+            if (Mathf.Abs(atDistanceM - upDropAtM[row]) > upcomingDropResampleM)
+            {
+                upDropAtM[row] = atDistanceM;
+                var at = road.SampleAt(atDistanceM + 1f);
+                upDropOnLeft[row] = at.Valid && at.LaneDropsOnLeft;
+            }
+            return upDropOnLeft[row];
         }
 
         // ------------------------------------------------------------------ events
 
-        void OnRunStarted() { moneyAnim.Snap(0); lastRunMoneyShown = long.MinValue; }
+        void OnRunStarted()
+        {
+            moneyAnim.Snap(0); lastRunMoneyShown = long.MinValue;
+            if (save == null) save = GameServices.Save;
+            CaptureOdometerBase();
+        }
 
         void OnNotification(string text)
         {
@@ -794,18 +957,23 @@ namespace NoHesi.UI
             toasts.Push(text, Time.unscaledTime, kind);
         }
 
-        void OnNearMiss(NearMissInfo n) { if (showRewardPopups) toasts.Push("NEAR MISS", Time.unscaledTime, ToastKind.NearMiss, n.Reward); }
-        void OnLaneSplit(LaneSplitInfo l) { if (showRewardPopups) toasts.Push("LANE SPLIT", Time.unscaledTime, ToastKind.LaneSplit, l.Reward); }
+        // Rewards go beside the money readout (design §13.1), not into the centre column: in dense traffic they
+        // come several a second, exactly when the middle of the screen has to stay readable.
+        void OnNearMiss(NearMissInfo n) { if (showRewardPopups) rewards.Push("NEAR MISS", Time.unscaledTime, ToastKind.NearMiss, n.Reward); }
+        void OnLaneSplit(LaneSplitInfo l) { if (showRewardPopups) rewards.Push("LANE SPLIT", Time.unscaledTime, ToastKind.LaneSplit, l.Reward); }
 
         void OnWheelieEnded(WheelieResult w)
         {
             if (!showRewardPopups) return;
             if (w.LoopedOut) toasts.Push("LOOP OUT", Time.unscaledTime, ToastKind.Warning);
             else if (w.Crashed) return;     // ended by a crash: nothing was landed, nothing is paid
-            else toasts.Push("WHEELIE", Time.unscaledTime, ToastKind.Wheelie, w.Reward);
+            else rewards.Push("WHEELIE", Time.unscaledTime, ToastKind.Wheelie, w.Reward);
         }
 
-        /// <summary>Pushes a toast from code (tests, other systems without RunEvents).</summary>
+        /// <summary>Pushes a notification toast (top centre) from code (tests, other systems without RunEvents).</summary>
         public void Toast(string text, ToastKind kind = ToastKind.Info, long amount = 0) => toasts.Push(text, Time.unscaledTime, kind, amount);
+
+        /// <summary>Pushes a reward popup (beside the money readout) from code.</summary>
+        public void Reward(string text, ToastKind kind, long amount) => rewards.Push(text, Time.unscaledTime, kind, amount);
     }
 }

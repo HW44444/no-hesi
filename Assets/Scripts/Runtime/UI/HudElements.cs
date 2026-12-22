@@ -164,7 +164,7 @@ namespace NoHesi.UI
 
     /// <summary>
     /// Vertical wheelie balance gauge (design §7.7): track, red loop-out band above the balance tick, the
-    /// fixed tick at θ/θ_b = 1 and the moving pitch marker whose colour blends green → amber → red.
+    /// fixed tick at θ/θ_b = 1 and the moving pitch marker whose colour blends white → amber → red (0.85, 1.0).
     /// Purely presentational: it reads the balance values and never writes anything back.
     /// </summary>
     public sealed class WheelieGaugeElement : VisualElement
@@ -173,14 +173,14 @@ namespace NoHesi.UI
 
         public float Marker01;          // current normalised pitch position on the gauge
         public float Tick01 = WheelieGaugeMath.BalanceTick01();
-        public float ColorBlend;        // 0 green .. 1 amber .. 2 red
+        public float ColorBlend;        // 0 white .. 1 amber .. 2 red
         public float TrackWidth = 6f;
         public float MarkerWidth = 26f;
         public float MarkerHeight = 6f;
         public Color TrackColor = new Color(1f, 1f, 1f, 0.25f);
         public Color DangerBand = new Color(1f, 0.16f, 0.16f, 0.45f);
         public Color TickColor = Color.white;
-        public Color SafeColor = UiStyle.Green;
+        public Color SafeColor = UiStyle.Text;       // design §7.7: white → amber → red
         public Color CautionColor = UiStyle.Amber;
         public Color DangerColor = UiStyle.Danger;
 

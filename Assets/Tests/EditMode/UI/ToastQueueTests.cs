@@ -92,5 +92,39 @@ namespace NoHesi.Tests.UI
             q.Step(1000f);
             Assert.AreEqual(0, q.Count);
         }
-    }
+    
+        [Test]
+        public void FirstVisible_ShowsTheNewest()
+        {
+            var q = new ToastQueue(6);
+            Assert.AreEqual(0, q.FirstVisible(3));
+            q.Push("A", 0f); q.Push("B", 0f);
+            Assert.AreEqual(0, q.FirstVisible(3), "fewer than fit: all of them");
+            q.Push("C", 0f); q.Push("D", 0f); q.Push("E", 0f);
+            Assert.AreEqual(2, q.FirstVisible(3), "five alive, three rows: the newest three");
+            Assert.AreEqual("C", q.Get(q.FirstVisible(3)).Text);
+            Assert.AreEqual("E", q.Get(q.FirstVisible(3) + 2).Text);
+            Assert.AreEqual(4, q.FirstVisible(0), "at least one row");
+            Assert.AreEqual(0, q.FirstVisible(10));
+        }
+
+        [Test]
+        public void FlyOffset_EasesFromOneToZero()
+        {
+            Assert.AreEqual(1f, ToastQueue.FlyOffset01(0f, 0.25f));
+            Assert.AreEqual(1f, ToastQueue.FlyOffset01(-1f, 0.25f));
+            Assert.AreEqual(0f, ToastQueue.FlyOffset01(0.25f, 0.25f));
+            Assert.AreEqual(0f, ToastQueue.FlyOffset01(3f, 0.25f));
+            Assert.AreEqual(0f, ToastQueue.FlyOffset01(0.1f, 0f), "no fly time: already in place");
+            Assert.AreEqual(0.125f, ToastQueue.FlyOffset01(0.125f, 0.25f), 1e-5f);
+            float prev = 1f;
+            for (float t = 0f; t <= 0.3f; t += 0.005f)
+            {
+                float v = ToastQueue.FlyOffset01(t, 0.25f);
+                Assert.That(v, Is.InRange(0f, 1f));
+                Assert.LessOrEqual(v, prev + 1e-6f, "monotone toward its place");
+                prev = v;
+            }
+        }
+}
 }

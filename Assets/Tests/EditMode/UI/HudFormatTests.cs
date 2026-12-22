@@ -105,5 +105,44 @@ namespace NoHesi.Tests.UI
             c.Prewarm();
             for (int i = 0; i <= 400; i++) Assert.AreEqual(i.ToString(), c.Get(i));
         }
-    }
+    
+        // ---- short distances (wheelies) ----
+
+        [TestCase(0f, "0 m")]
+        [TestCase(40f, "40 m")]
+        [TestCase(94.6f, "95 m")]
+        [TestCase(999.4f, "999 m")]
+        [TestCase(1000f, "1.0 km")]
+        [TestCase(1234f, "1.2 km")]
+        [TestCase(-5f, "0 m")]
+        [TestCase(float.NaN, "0 m")]
+        public void ShortDistance_Metric(float meters, string expected) => Assert.AreEqual(expected, HudFormat.FormatShortDistance(meters, SpeedUnit.Kmh));
+
+        [TestCase(0f, "0 ft")]
+        [TestCase(95f, "312 ft")]
+        [TestCase(30.48f, "100 ft")]
+        [TestCase(800f, "2625 ft")]
+        [TestCase(804.672f, "0.5 mi")]
+        [TestCase(3218.7f, "2.0 mi")]
+        public void ShortDistance_Imperial(float meters, string expected) => Assert.AreEqual(expected, HudFormat.FormatShortDistance(meters, SpeedUnit.Mph));
+
+        [Test]
+        public void ShortDistance_AWheelieNeverReadsAsZeroKilometres()
+        {
+            // The odometer form floors to tenths of a kilometre: the reason the summary needs its own formatter.
+            Assert.AreEqual("0.0 km", HudFormat.FormatDistanceWithUnit(95f, SpeedUnit.Kmh));
+            Assert.AreEqual("95 m", HudFormat.FormatShortDistance(95f, SpeedUnit.Kmh));
+            Assert.AreEqual("195 m", HudFormat.FormatShortDistance(40f + 60f + 95f, SpeedUnit.Kmh));
+        }
+
+        [Test]
+        public void CountWithCombo()
+        {
+            Assert.AreEqual("12", HudFormat.FormatCountWithCombo(12, 0));
+            Assert.AreEqual("12", HudFormat.FormatCountWithCombo(12, 1), "a single trick is not a combo");
+            Assert.AreEqual("12  (best combo 5)", HudFormat.FormatCountWithCombo(12, 5));
+            Assert.AreEqual("0", HudFormat.FormatCountWithCombo(-3, 0));
+            Assert.AreEqual("140  (best combo 37)", HudFormat.FormatCountWithCombo(140, 37));
+        }
+}
 }

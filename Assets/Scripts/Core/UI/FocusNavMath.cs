@@ -32,6 +32,8 @@ namespace NoHesi.Core.UI
         public const float OrthoWeight = 2f;
         /// <summary>A candidate that does not overlap the current item sideways may be at most this many times further sideways than forward (plus the current item's own size).</summary>
         public const float ConeSlope = 2f;
+        /// <summary>Pixels two rectangles may overlap along the pressed direction and still count as one after the other (layout rounding).</summary>
+        public const float EdgeTolerance = 1f;
 
         static bool Usable(bool[] enabled, int i) => enabled == null || (i < enabled.Length && enabled[i]);
 
@@ -97,8 +99,9 @@ namespace NoHesi.Core.UI
         }
 
         /// <summary>
-        /// The nearest usable item in the pressed direction, judged from the rectangles. A candidate must lie
-        /// beyond the current item's far edge; it is ranked by forward gap plus <see cref="OrthoWeight"/> × the
+        /// The nearest usable item in the pressed direction, judged from the rectangles. A candidate must start
+        /// at or beyond the current item's far edge (a wide control in the row above a narrow one is not "to its
+        /// left"); it is ranked by forward gap plus <see cref="OrthoWeight"/> × the
         /// sideways gap (0 when the two overlap sideways), then by centre offset, then by closeness in list
         /// order. Candidates far off to the side (outside <see cref="ConeSlope"/>) are ignored. When nothing
         /// lies that way the move wraps to the far end of the same row / column. Returns the current index when
@@ -124,8 +127,8 @@ namespace NoHesi.Core.UI
                 if (i == current || !Usable(enabled, i)) continue;
                 NavRect r = rects[i];
                 if (!r.Valid) continue;
-                Forward(r, horizontal, sign, out float near, out _, out float centre);
-                if (centre <= curFar) continue;                                   // not beyond the current item
+                Forward(r, horizontal, sign, out float near, out _, out _);
+                if (near < curFar - EdgeTolerance) continue;                      // overlaps or lies behind: not "that way"
                 Ortho(r, horizontal, out float oa, out float ob);
                 float primaryGap = MathUtil.Max(0f, near - curFar);
                 float orthoGap = MathUtil.Max(0f, MathUtil.Max(oa - curOb, curOa - ob));

@@ -98,8 +98,9 @@ namespace NoHesi.Core.UI
         }
 
         /// <summary>
-        /// Colour blend 0..2: 0 = green, 1 = amber (at cautionAt), 2 = red (at dangerAt). Green starts
-        /// shifting toward amber at cautionAt − rampWidth so the change is readable before the threshold.
+        /// Colour blend 0..2: 0 = the safe colour (white, design §7.7), 1 = amber (at cautionAt), 2 = red (at
+        /// dangerAt). The safe colour starts shifting toward amber at cautionAt − rampWidth so the change is
+        /// readable before the threshold.
         /// </summary>
         public static float ColorBlend(float normalizedPitch, float cautionAt = DefaultCautionAt, float dangerAt = DefaultDangerAt, float rampWidth = 0.25f)
         {

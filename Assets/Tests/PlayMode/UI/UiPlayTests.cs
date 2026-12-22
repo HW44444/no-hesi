@@ -132,6 +132,7 @@ namespace NoHesi.Tests.PlayMode.UI
             RunEvents.RaiseNearMiss(new NearMissInfo { Reward = 40 });
             yield return null;
             Assert.AreEqual(2, h.ToastCount);
+            Assert.AreEqual(1, h.RewardCount, "the near miss is a reward popup by the money, the notification a centre toast");
             float t = 0f;
             while (t < 1.5f) { yield return null; t += Time.unscaledDeltaTime; }
             Assert.AreEqual(0, h.ToastCount, "toasts expired");
@@ -269,15 +270,18 @@ namespace NoHesi.Tests.PlayMode.UI
             yield return null;
             Assert.IsTrue(shop.IsVisible);
             Assert.AreEqual(ShopController.Tab.Motorcycles, shop.CurrentTab);
-            // Items follow the roster: [0] the owned starter bike's Select, [1] the Kestrel's Buy.
-            var buy = (UnityEngine.UIElements.Button)ui.Navigation.Active.Items[1];
+            // After the tab buttons and Back the items follow the roster: the owned starter bike's Select, the Kestrel's Buy, ...
+            int first = shop.HeaderItemCount;
+            Assert.AreEqual(4, first, "three tabs and Back lead the focus group");
+            var buy = (UnityEngine.UIElements.Button)ui.Navigation.Active.Items[first + 1];
             Assert.AreEqual("Buy", buy.text);
+            Assert.AreSame(buy, ui.Navigation.Highlighted(ui.Navigation.Active), "opens on the first usable content control (the starter's Selected button is disabled)");
             Press(buy);
             Assert.IsFalse(save.data.OwnsBike(BikeCatalog.Kestrel650), "one press does not spend the money");
             Assert.AreEqual(200000, save.data.money);
             StringAssert.StartsWith("Confirm", buy.text);
             // Pressing another bike's Buy moves the confirmation there.
-            var buy2 = (UnityEngine.UIElements.Button)ui.Navigation.Active.Items[2];
+            var buy2 = (UnityEngine.UIElements.Button)ui.Navigation.Active.Items[first + 2];
             Press(buy2);
             Assert.AreEqual("Buy", buy.text);
             StringAssert.StartsWith("Confirm", buy2.text);
@@ -288,7 +292,7 @@ namespace NoHesi.Tests.PlayMode.UI
 
             // An armed confirmation lapses back to Buy.
             shop.confirmTimeoutS = 0.5f;
-            buy = (UnityEngine.UIElements.Button)ui.Navigation.Active.Items[1];
+            buy = (UnityEngine.UIElements.Button)ui.Navigation.Active.Items[first + 1];
             Press(buy);
             StringAssert.StartsWith("Confirm", buy.text);
             float t = 0f;
@@ -353,13 +357,34 @@ namespace NoHesi.Tests.PlayMode.UI
             h.ForceTextRefresh();
             Assert.AreEqual(SpeedUnit.Kmh, h.DisplayUnit);
             Assert.AreEqual("100", h.SpeedText);
+            // During a run the setting flips at once but the file write waits: no disk hitch at speed.
+            var clock = new StubRunClock { IsRunning = true };
+            h.BindRunClock(clock);
             h.ToggleUnits();
-            Assert.AreEqual(SpeedUnit.Mph, save.data.settings.speedUnit, "stored in the save");
-            Assert.AreEqual(1, save.saves);
+            Assert.AreEqual(SpeedUnit.Mph, save.data.settings.speedUnit, "stored in the save data");
             Assert.AreEqual(SpeedUnit.Mph, h.DisplayUnit);
             Assert.AreEqual("62", h.SpeedText);
+            for (int i = 0; i < 5; i++) yield return null;
+            Assert.AreEqual(0, save.saves, "not written while the run is being ridden");
+            Assert.IsTrue(h.HasUnsavedSettings);
+            clock.IsRunning = false;
+            yield return null; yield return null;
+            Assert.AreEqual(1, save.saves, "written once the run is over");
+            Assert.IsFalse(h.HasUnsavedSettings);
+            // Paused counts as not riding.
+            clock.IsRunning = true;
             h.ToggleUnits();
             Assert.AreEqual(SpeedUnit.Kmh, save.data.settings.speedUnit);
+            yield return null;
+            Assert.AreEqual(1, save.saves);
+            Time.timeScale = 0f;
+            yield return null; yield return null;
+            Assert.AreEqual(2, save.saves, "written while paused");
+            Time.timeScale = 1f;
+            // And a HUD that goes away never loses the change.
+            h.ToggleUnits();
+            hudGo.SetActive(false);
+            Assert.AreEqual(3, save.saves);
         }
     }
 }

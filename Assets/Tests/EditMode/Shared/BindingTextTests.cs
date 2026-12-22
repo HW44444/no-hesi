@@ -86,5 +86,65 @@ namespace NoHesi.Tests.Shared
         [TestCase("", "")]
         [TestCase(null, "")]
         public void KeyNames_ExpandTheDesignDocumentSpellings(string text, string expected) => Assert.AreEqual(expected, BindingText.NormalizeKeyName(text));
+
+        // ---- ResolveKeyConflicts: saved rebinds laid over the defaults (codes are arbitrary ints; 0 = unbound) ----
+
+        [Test]
+        public void Conflicts_AnUnlistedActionWhoseDefaultWasTaken_SwapsToTheTakersDefault()
+        {
+            // Defaults: A=10, B=20, C=30. The save moves A onto B's key.
+            var defaults = new[] { 10, 20, 30 };
+            var bound = new[] { 20, 20, 30 };
+            var overridden = new[] { true, false, false };
+            Assert.IsTrue(BindingText.ResolveKeyConflicts(bound, defaults, overridden, 0));
+            CollectionAssert.AreEqual(new[] { 20, 10, 30 }, bound, "B takes A's old key, exactly what the capture screen does");
+        }
+
+        [Test]
+        public void Conflicts_WhenTheTakersDefaultIsInUse_TheUnlistedActionIsUnbound()
+        {
+            // The save moves A onto B's key and C onto A's old key: nothing is free for B.
+            var defaults = new[] { 10, 20, 30 };
+            var bound = new[] { 20, 20, 10 };
+            var overridden = new[] { true, false, true };
+            Assert.IsTrue(BindingText.ResolveKeyConflicts(bound, defaults, overridden, 0));
+            CollectionAssert.AreEqual(new[] { 20, 0, 10 }, bound);
+        }
+
+        [Test]
+        public void Conflicts_ExplicitChoicesAreNeverTouched_AndNoConflictMeansNoChange()
+        {
+            var defaults = new[] { 10, 20, 30 };
+            var same = new[] { 40, 40, 30 };   // the save binds A and B to one key on purpose
+            Assert.IsFalse(BindingText.ResolveKeyConflicts(same, defaults, new[] { true, true, false }, 0));
+            CollectionAssert.AreEqual(new[] { 40, 40, 30 }, same);
+
+            var clean = new[] { 50, 20, 30 };
+            Assert.IsFalse(BindingText.ResolveKeyConflicts(clean, defaults, new[] { true, false, false }, 0));
+            CollectionAssert.AreEqual(new[] { 50, 20, 30 }, clean);
+
+            var unbound = new[] { 0, 0, 30 };  // two unbound actions do not conflict with each other
+            Assert.IsFalse(BindingText.ResolveKeyConflicts(unbound, new[] { 0, 0, 30 }, new[] { true, false, false }, 0));
+        }
+
+        [Test]
+        public void Conflicts_ASaveWrittenAgainstOlderDefaults_EndsWithOneKeyPerAction()
+        {
+            // Older build: LookBack = X, WheelieAssist = T. The player had moved LookBack to V. Today's defaults put
+            // WheelieAssist on V and LookBack on Tab, so the save's V collides with an action it never mentions.
+            const int v = 118, tab = 9;
+            var defaults = new[] { tab, v };          // [LookBack, WheelieAssist]
+            var bound = new[] { v, v };
+            Assert.IsTrue(BindingText.ResolveKeyConflicts(bound, defaults, new[] { true, false }, 0));
+            CollectionAssert.AreEqual(new[] { v, tab }, bound);
+        }
+
+        [Test]
+        public void Conflicts_BadArguments_AreIgnored()
+        {
+            Assert.IsFalse(BindingText.ResolveKeyConflicts(null, new[] { 1 }, new[] { true }, 0));
+            Assert.IsFalse(BindingText.ResolveKeyConflicts(new[] { 1, 1 }, new[] { 1 }, new[] { true, false }, 0));
+            Assert.IsFalse(BindingText.ResolveKeyConflicts(new[] { 1, 1 }, new[] { 1, 2 }, new[] { true }, 0));
+        }
     }
 }

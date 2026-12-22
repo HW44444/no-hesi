@@ -71,5 +71,30 @@ namespace NoHesi.Tests.UI
             Assert.IsFalse(UpcomingEventFormat.IsRelevant("", 100f, 600f));
             Assert.IsFalse(UpcomingEventFormat.IsRelevant("Tunnel", -5f, 600f));
         }
-    }
+    
+        [Test]
+        public void IsUpcoming_LeavesOutTheSegmentThePlayerIsIn()
+        {
+            // The road reports the curve / tunnel the bike is already inside at 0 m for its whole length.
+            Assert.IsFalse(UpcomingEventFormat.IsUpcoming("LeftCurve", 0f, 600f, 5f));
+            Assert.IsFalse(UpcomingEventFormat.IsUpcoming("Tunnel", 5f, 600f, 5f));
+            Assert.IsTrue(UpcomingEventFormat.IsUpcoming("Tunnel", 5.1f, 600f, 5f));
+            Assert.IsTrue(UpcomingEventFormat.IsUpcoming("LaneDrop", 400f, 600f, 5f));
+            Assert.IsFalse(UpcomingEventFormat.IsUpcoming("LaneDrop", 700f, 600f, 5f), "past the lookahead");
+            Assert.IsFalse(UpcomingEventFormat.IsUpcoming("Unknown", 100f, 600f, 5f));
+            Assert.IsFalse(UpcomingEventFormat.IsUpcoming("LaneDrop", float.NaN, 600f, 5f));
+            Assert.IsTrue(UpcomingEventFormat.IsRelevant("LeftCurve", 0f, 600f), "IsRelevant itself still accepts 0 m");
+        }
+
+        [Test]
+        public void LaneDrop_GlyphPointsAwayFromTheLaneThatEnds()
+        {
+            // A lane ending on the left sends the rider right, and the other way round.
+            Assert.AreEqual("▲►", UpcomingEventFormat.Glyph(UpcomingEventFormat.ArrowFor(UpcomingEventFormat.KindLaneDrop, true)));
+            Assert.AreEqual("◄▲", UpcomingEventFormat.Glyph(UpcomingEventFormat.ArrowFor(UpcomingEventFormat.KindLaneDrop, false)));
+            // Labels of two curves of the same kind differ by radius class, and are distinct literals.
+            Assert.AreNotSame(UpcomingEventFormat.Label("LeftCurve", 0.02f), UpcomingEventFormat.Label("LeftCurve", 0.001f));
+            Assert.AreNotSame(UpcomingEventFormat.Label("LaneDrop", 1f), UpcomingEventFormat.Label("LaneDrop", 2f));
+        }
+}
 }
