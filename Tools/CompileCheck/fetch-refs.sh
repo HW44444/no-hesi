@@ -18,5 +18,12 @@ if [ ! -f "$REFS/editor/UnityEditor.dll" ]; then
   curl -fsSL -o "$REFS/editor.nupkg" "https://api.nuget.org/v3-flatcontainer/unity3d.sdk/2021.1.14.1/unity3d.sdk.2021.1.14.1.nupkg" \
     && (cd "$REFS/editor" && unzip -qo ../editor.nupkg 'lib/UnityEditor.dll' && mv lib/UnityEditor.dll . && rm -rf lib) || status=1
 fi
+# The NuGet archives store no file permissions, so unzip creates files nobody but root can read; the compiler then
+# reports every UnityEngine type as missing instead of an access error.
+chmod -R u+rwX,go+rX "$REFS/engine" "$REFS/editor" 2>/dev/null
+if [ ! -r "$REFS/engine/UnityEngine.CoreModule.dll" ]; then
+  echo "The UnityEngine reference assemblies in $REFS/engine are missing or not readable" >&2
+  status=1
+fi
 if [ $status -eq 0 ]; then echo "Reference assemblies ready in $REFS"; else echo "Some reference assemblies could not be downloaded (see above)" >&2; fi
 exit $status

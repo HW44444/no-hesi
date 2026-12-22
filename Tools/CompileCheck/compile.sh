@@ -15,6 +15,9 @@ if [ "${NOHESI_LOCKED:-}" != "1" ]; then
 fi
 export MSBUILDDISABLENODEREUSE=1 DOTNET_CLI_TELEMETRY_OPTOUT=1 DOTNET_NOLOGO=1
 "$HERE/fetch-refs.sh" >/dev/null
+if [ ! -r "$HERE/refs/engine/UnityEngine.CoreModule.dll" ]; then
+  echo "FAILED: no UnityEngine reference assemblies to compile against (see the message above)"; exit 1
+fi
 AREAS="$*"
 status=0
 build() {
