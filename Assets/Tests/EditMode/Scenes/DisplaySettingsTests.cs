@@ -34,14 +34,6 @@ namespace NoHesi.Tests.Scenes
         }
 
         [Test]
-        public void MotionBlur_IsOffOnLowTier_OrWhenDisabled()
-        {
-            Assert.IsFalse(DisplaySettings.Resolve(new GameSettingsData { motionBlur = true, graphicsTier = GraphicsTier.Low }, 3).MotionBlur);
-            Assert.IsFalse(DisplaySettings.Resolve(new GameSettingsData { motionBlur = false, graphicsTier = GraphicsTier.High }, 3).MotionBlur);
-            Assert.IsTrue(DisplaySettings.Resolve(new GameSettingsData { motionBlur = true, graphicsTier = GraphicsTier.Medium }, 3).MotionBlur);
-        }
-
-        [Test]
         public void NullSettings_UseDefaults_AndVolumeIsClamped()
         {
             var plan = DisplaySettings.Resolve(null, 3);

@@ -23,9 +23,8 @@ namespace NoHesi.Core.Scenes
         ScenarioResult result;
 
         // scratch state
-        float prevSpeed, airborneTimer, leanAtStep, brakeStartDistance, leanSum;
-        int leanSamples;
-        bool lifted, crashSeen, stepped;
+        float prevSpeed, airborneTimer, leanAtStep, brakeStartDistance, leanSum, leanTime;
+        bool lifted, crashSeen;
 
         public ScenarioRunnerModel(ScenarioThresholds thresholds = null) { t = thresholds ?? new ScenarioThresholds(); }
 
@@ -51,8 +50,8 @@ namespace NoHesi.Core.Scenes
             elapsed = 0f; phase = 0; phaseTime = 0f;
             m = ScenarioMetrics.Empty;
             prevSpeed = def.StartSpeedMs;
-            airborneTimer = 0f; leanAtStep = 0f; brakeStartDistance = 0f; leanSum = 0f; leanSamples = 0;
-            lifted = false; crashSeen = false; stepped = false;
+            airborneTimer = 0f; leanAtStep = 0f; brakeStartDistance = 0f; leanSum = 0f; leanTime = 0f;
+            lifted = false; crashSeen = false;
             result = default;
         }
 
@@ -187,9 +186,10 @@ namespace NoHesi.Core.Scenes
             }
             if (phaseTime >= t.CorneringHoldS - t.CorneringAverageWindowS)
             {
+                // Time-weighted mean of the samples in the window: the sum and its divisor cover the same steps.
                 leanSum += s.LeanDeg * dt;
-                leanSamples++;
-                m.SteadyLeanDeg = leanSum / MathUtil.Max(1e-4f, phaseTime - (t.CorneringHoldS - t.CorneringAverageWindowS));
+                leanTime += dt;
+                m.SteadyLeanDeg = leanSum / leanTime;
             }
             if (phaseTime >= t.CorneringHoldS) { Complete(false); return RiderInput.None; }
             return new RiderInput { Throttle = throttle, Steer = t.CorneringSteer };
@@ -205,7 +205,6 @@ namespace NoHesi.Core.Scenes
                 {
                     NextPhase();
                     leanAtStep = s.LeanDeg;
-                    stepped = true;
                 }
                 else return new RiderInput { Throttle = throttle, Steer = BalanceSteer(s) };
             }
@@ -316,7 +315,8 @@ namespace NoHesi.Core.Scenes
                 case ScenarioKind.LowSpeedBalance: return !m.Crashed && m.MaxLeanDeg <= t.LowSpeedMaxLeanDeg && m.TimedOut;
                 case ScenarioKind.Cornering100: return !m.Crashed && m.SteadyLeanDeg >= t.CorneringPassMinDeg && m.SteadyLeanDeg <= t.CorneringPassMaxDeg;
                 case ScenarioKind.CountersteerStep: return !m.Crashed && m.MinLeanAfterStepDeg <= -t.CountersteerMinOppositeDeg && m.LeanAfterStepDeg >= t.CountersteerLeanAfter1sDeg;
-                case ScenarioKind.MaxLean: return m.MaxLeanDeg >= t.MaxLeanPassDeg;
+                // Reaching the angle by falling over (or by hitting something) is not holding it.
+                case ScenarioKind.MaxLean: return !m.Crashed && m.MaxLeanDeg >= t.MaxLeanPassDeg;
                 case ScenarioKind.WheelieInitiation: return m.LiftTimeS >= 0f && m.LiftTimeS <= t.WheelieLiftPassS && !m.Crashed;
                 case ScenarioKind.BalanceHold: return !m.Crashed && !m.LoopedOut && m.FrontUpS >= t.BalanceHoldPassS;
                 case ScenarioKind.LoopOut: return (m.Crashed || m.LoopedOut) && m.CrashTimeS >= 0f && m.CrashTimeS <= t.LoopOutPassS;

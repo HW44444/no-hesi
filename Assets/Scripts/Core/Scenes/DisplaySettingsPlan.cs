@@ -2,7 +2,10 @@ using NoHesi.Core.UI;
 
 namespace NoHesi.Core.Scenes
 {
-    /// <summary>What the boot scene applies to the engine from the saved settings.</summary>
+    /// <summary>
+    /// What the scene bootstraps apply to the engine from the saved settings. Whether the motion blur may run is not
+    /// part of it: the rider camera decides that every frame (setting and tier) and reports it through MotionBlurDriver.
+    /// </summary>
     public struct DisplaySettingsPlan
     {
         /// <summary>Quality level index (0 = Low … count-1 = High).</summary>
@@ -11,8 +14,6 @@ namespace NoHesi.Core.Scenes
         public int VSyncCount;
         /// <summary>Application.targetFrameRate (-1 = platform default / unlimited).</summary>
         public int TargetFrameRate;
-        /// <summary>Whether the post-process motion blur should be active at all on this tier.</summary>
-        public bool MotionBlur;
         /// <summary>0..1 audio master volume to apply to the listener.</summary>
         public float MasterVolume;
     }
@@ -29,7 +30,6 @@ namespace NoHesi.Core.Scenes
                 QualityLevel = SettingsMath.QualityLevelFor(s.graphicsTier, qualityLevelCount),
                 VSyncCount = s.vsync ? 1 : 0,
                 TargetFrameRate = s.vsync ? -1 : (s.targetFrameRate > 0 ? s.targetFrameRate : -1),
-                MotionBlur = s.motionBlur && s.graphicsTier != GraphicsTier.Low,
                 MasterVolume = MathUtil.Clamp01(s.masterVolume)
             };
             return plan;

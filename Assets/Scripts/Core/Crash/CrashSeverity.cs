@@ -42,8 +42,8 @@ namespace NoHesi.Core
         public float LowSideLeanMarginDeg;       // beyond spec.maxLeanDeg
         public float LowSideGroundedS;           // seconds over the limit with both wheels down
         public float FallLeanDeg;                // absolute lean that is a fall regardless of anything else
-        public float FrontSlipLeanDeg;           // a front washout only counts while leaned past this
-        public float HighSideLeanDeg;            // a rear grip snap only counts while leaned past this
+        public float FrontSlipLeanDeg;           // a front washout only counts while leaned past this (design §8.2: 30)
+        public float HighSideLeanDeg;            // a rear grip snap only counts while leaned past this (design §8.2: 35)
         public float MinSpeedForSlipCrashesMs;   // below this slip signals are noise (walking pace)
         public float ExtremeLeanDeg;             // lean past which a sustained slide is a crash (design: 50)
         public float ExtremeLeanSlideS;          // seconds of sliding past ExtremeLeanDeg before the release (design: 0.15)
@@ -56,8 +56,8 @@ namespace NoHesi.Core
             LowSideLeanMarginDeg = 6f,
             LowSideGroundedS = 0.1f,
             FallLeanDeg = 70f,
-            FrontSlipLeanDeg = 35f,
-            HighSideLeanDeg = 30f,
+            FrontSlipLeanDeg = 30f,
+            HighSideLeanDeg = 35f,
             MinSpeedForSlipCrashesMs = 3f,
             ExtremeLeanDeg = 50f,
             ExtremeLeanSlideS = 0.15f,
@@ -74,10 +74,12 @@ namespace NoHesi.Core
         public float ImpulseFullMs;
         /// <summary>Factor applied to a perfectly glancing (90°) impact; head-on is 1.</summary>
         public float GlancingFactor;
-        /// <summary>Lean (deg) from which a crash starts to count as a slide, and the factor reached at LeanSlideFullDeg.</summary>
+        /// <summary>Lean (deg) from which a low-side, extreme-lean crash or fall starts to count as a slide, and the factor
+        /// reached at LeanSlideFullDeg (design §8.3: 0.7, the rider slides).</summary>
         public float LeanSlideStartDeg, LeanSlideFullDeg, LeanSlideFactor;
-        /// <summary>Multiplier when the rider was in a wheelie (launched rather than slid).</summary>
-        public float WheelieFactor;
+        /// <summary>Multiplier when the rider is launched rather than slid: high-sides, loop-outs and any crash out of a
+        /// wheelie (design §8.3: 1.3).</summary>
+        public float LaunchFactor;
         /// <summary>Fraction removed at protection 1 (0.3 = up to 30 % less severe).</summary>
         public float MaxProtectionReduction;
 
@@ -90,8 +92,8 @@ namespace NoHesi.Core
             GlancingFactor = 0.5f,
             LeanSlideStartDeg = 35f,
             LeanSlideFullDeg = 70f,
-            LeanSlideFactor = 0.75f,
-            WheelieFactor = 1.3f,
+            LeanSlideFactor = 0.7f,
+            LaunchFactor = 1.3f,
             MaxProtectionReduction = 0.3f,
         };
     }
@@ -127,7 +129,8 @@ namespace NoHesi.Core
         };
     }
 
-    /// <summary>Angular velocity kick (rad/s, Core signs: pitch + nose up, roll + right, yaw + right) given to the bike on a crash.</summary>
+    /// <summary>Angular velocity kick (rad/s, Core signs: pitch + nose up, roll + right, yaw + right) given to the bike on a
+    /// crash, about the axes of the crash's level frame (horizontal right, horizontal heading, world up).</summary>
     public struct BikeTumble
     {
         public float PitchRadS;
@@ -176,12 +179,13 @@ namespace NoHesi.Core
         /// <summary>
         /// Severity 0..1. Speed dominates (10 m/s ≈ 0.25, 30 ≈ 0.7, 60 ≈ 1.0 head-on); the collision impulse adds
         /// to it (combined as 1 − (1−a)(1−b) so both stay monotonic and bounded); a glancing impact counts half of a
-        /// head-on one; a deep lean (slide) softens it; a wheelie launch worsens it; protection removes up to 30 %.
+        /// head-on one; the orientation factor of design §8.3 follows from the cause (see OrientationFactor);
+        /// protection removes up to 30 %.
         /// </summary>
-        public static float Severity01(float speedMs, float impulsePerKg, float impactAngleDeg, float leanDeg, bool wasWheelie, float protection01)
-            => Severity01(speedMs, impulsePerKg, impactAngleDeg, leanDeg, wasWheelie, protection01, CrashSeveritySettings.Default);
+        public static float Severity01(CrashCause cause, float speedMs, float impulsePerKg, float impactAngleDeg, float leanDeg, bool wasWheelie, float protection01)
+            => Severity01(cause, speedMs, impulsePerKg, impactAngleDeg, leanDeg, wasWheelie, protection01, CrashSeveritySettings.Default);
 
-        public static float Severity01(float speedMs, float impulsePerKg, float impactAngleDeg, float leanDeg, bool wasWheelie, float protection01, in CrashSeveritySettings s)
+        public static float Severity01(CrashCause cause, float speedMs, float impulsePerKg, float impactAngleDeg, float leanDeg, bool wasWheelie, float protection01, in CrashSeveritySettings s)
         {
             float speedTerm = SpeedTerm(speedMs, s);
             float impulseTerm = s.ImpulseFullMs > 0f ? MathUtil.Clamp01(MathUtil.Abs(impulsePerKg) / s.ImpulseFullMs) : 0f;
@@ -190,15 +194,41 @@ namespace NoHesi.Core
             float cosAngle = MathUtil.Abs(MathUtil.Cos(MathUtil.Clamp(impactAngleDeg, -180f, 180f) * MathUtil.Deg2Rad));
             float angleFactor = MathUtil.Lerp(MathUtil.Clamp01(s.GlancingFactor), 1f, cosAngle);
 
-            float slide = MathUtil.InverseLerp(s.LeanSlideStartDeg, s.LeanSlideFullDeg, MathUtil.Abs(leanDeg));
-            float leanFactor = MathUtil.Lerp(1f, MathUtil.Clamp01(s.LeanSlideFactor), slide);
-
-            float wheelieFactor = wasWheelie ? MathUtil.Max(1f, s.WheelieFactor) : 1f;
-
-            float raw = energy * angleFactor * leanFactor * wheelieFactor;
-            float protection = 1f - MathUtil.Clamp01(s.MaxProtectionReduction) * MathUtil.Clamp01(protection01);
-            return MathUtil.Clamp01(raw * protection);
+            float raw = energy * angleFactor * OrientationFactor(cause, leanDeg, wasWheelie, s);
+            return MathUtil.Clamp01(raw * ProtectionFactor(protection01, s));
         }
+
+        /// <summary>
+        /// Design §8.3 orientation factor. The rider is launched (LaunchFactor, 1.3) in a high-side, a loop-out and any
+        /// crash out of a wheelie; slides (down to LeanSlideFactor, 0.7, the deeper the lean) in a low-side, an
+        /// extreme-lean crash or a fall; and takes a collision as it comes (1.0). A launch is never softened by the lean:
+        /// a high-side at 45° is worse than an upright crash at the same speed, not gentler.
+        /// </summary>
+        public static float OrientationFactor(CrashCause cause, float leanDeg, bool wasWheelie, in CrashSeveritySettings s)
+        {
+            if (wasWheelie || cause == CrashCause.HighSide || cause == CrashCause.LoopOut) return MathUtil.Max(1f, s.LaunchFactor);
+            if (cause == CrashCause.LowSide || cause == CrashCause.ExtremeLean || cause == CrashCause.Fall)
+            {
+                float slide = MathUtil.InverseLerp(s.LeanSlideStartDeg, s.LeanSlideFullDeg, MathUtil.Abs(leanDeg));
+                return MathUtil.Lerp(1f, MathUtil.Clamp01(s.LeanSlideFactor), slide);
+            }
+            return 1f;
+        }
+
+        /// <summary>What the gear leaves of a severity: 1 − MaxProtectionReduction × protection (both clamped).</summary>
+        public static float ProtectionFactor(float protection01, in CrashSeveritySettings s)
+            => 1f - MathUtil.Clamp01(s.MaxProtectionReduction) * MathUtil.Clamp01(protection01);
+
+        /// <summary>
+        /// Gear protection applied to a severity that was not computed by Severity01 (a system that announces its own
+        /// crash, e.g. the wheelie system's loop-out, calls this before it raises the event, so every listener and the
+        /// crash system see the same protected number).
+        /// </summary>
+        public static float ApplyProtection(float severity01, float protection01)
+            => ApplyProtection(severity01, protection01, CrashSeveritySettings.Default);
+
+        public static float ApplyProtection(float severity01, float protection01, in CrashSeveritySettings s)
+            => MathUtil.Clamp01(MathUtil.Clamp01(severity01) * ProtectionFactor(protection01, s));
 
         // ------------------------------------------------------------------ release decision
 
@@ -247,8 +277,27 @@ namespace NoHesi.Core
         // ------------------------------------------------------------------ ragdoll launch
 
         /// <summary>
-        /// World-space launch for the ragdoll. 'velocity' is the bike's velocity just before the crash; forward/up/right
-        /// are the bike's world axes (unit); leanDeg + = right (Core sign). The result is a true world-space angular
+        /// The level frame a crash is launched in: 'forward' is the bike's horizontal heading (the ground track of the
+        /// wheel plane, so it neither tips up with the bike in a wheelie nor rolls with it in a corner) and 'right' is
+        /// horizontal too; up is worldUp. A launch built from the bike's own pitched and rolled axes would throw a
+        /// loop-out's "backwards" into the road (the bike's −forward points down at 75° of pitch) and a low-side's
+        /// "into the lean" into the asphalt. Falls back to the projected forward axis when the bike lies on its side.
+        /// </summary>
+        public static void LevelFrame(PhysicsVec3 bikeForward, PhysicsVec3 bikeRight, PhysicsVec3 worldUp, out PhysicsVec3 forward, out PhysicsVec3 right)
+        {
+            PhysicsVec3 up = CrashVec.Normalized(worldUp);
+            if (up.Magnitude < 0.5f) up = new PhysicsVec3(0f, 1f, 0f);
+            PhysicsVec3 heading = CrashVec.Cross(bikeRight, up);
+            if (heading.Magnitude < 1e-3f) heading = bikeForward - up * CrashVec.Dot(bikeForward, up);   // lying on its side: the axle points up
+            if (heading.Magnitude < 1e-3f) heading = CrashVec.AnyPerpendicular(up);
+            forward = CrashVec.Normalized(heading);
+            right = CrashVec.Cross(up, forward);
+        }
+
+        /// <summary>
+        /// World-space launch for the ragdoll. 'velocity' is the velocity the rider had just before the crash;
+        /// forward/up/right are the LEVEL frame of the crash (see LevelFrame: horizontal heading, world up, horizontal
+        /// right; unit vectors); leanDeg + = right (Core sign). The result is a true world-space angular
         /// velocity in the caller's LEFT-HANDED frame (Unity: x right, y up, z forward), usable as Rigidbody.angularVelocity
         /// without any sign conversion: a point at radius r moves with ω × r, so a positive rate about 'right' tumbles the
         /// rider forward (head over the bars) and a positive rate about 'forward' rolls the rider to the LEFT. A roll to
@@ -257,6 +306,23 @@ namespace NoHesi.Core
         /// </summary>
         public static RagdollLaunch RagdollImpulse(float severity, PhysicsVec3 velocity, PhysicsVec3 forward, PhysicsVec3 up, PhysicsVec3 right, float leanDeg, CrashCause cause)
             => RagdollImpulse(severity, velocity, forward, up, right, leanDeg, cause, RagdollImpulseSettings.Default);
+
+        /// <summary>
+        /// Launch against a moving obstacle: momentum is lost relative to what was struck, not relative to the road. The
+        /// cause's shaping (a collision keeps only a share of the speed) is applied to the velocity relative to
+        /// 'obstacleVelocity' and the obstacle's velocity is added back, so clipping a car that does 58 m/s at 60 m/s
+        /// leaves the rider at about the car's speed instead of flinging them backwards off it as a wall would.
+        /// Pass zero for a static object or a crash without one.
+        /// </summary>
+        public static RagdollLaunch RagdollImpulseAgainst(float severity, PhysicsVec3 velocity, PhysicsVec3 obstacleVelocity, PhysicsVec3 forward, PhysicsVec3 up, PhysicsVec3 right, float leanDeg, CrashCause cause, in RagdollImpulseSettings s)
+        {
+            RagdollLaunch l = RagdollImpulse(severity, velocity - obstacleVelocity, forward, up, right, leanDeg, cause, s);
+            l.Velocity = l.Velocity + obstacleVelocity;
+            return l;
+        }
+
+        public static RagdollLaunch RagdollImpulseAgainst(float severity, PhysicsVec3 velocity, PhysicsVec3 obstacleVelocity, PhysicsVec3 forward, PhysicsVec3 up, PhysicsVec3 right, float leanDeg, CrashCause cause)
+            => RagdollImpulseAgainst(severity, velocity, obstacleVelocity, forward, up, right, leanDeg, cause, RagdollImpulseSettings.Default);
 
         public static RagdollLaunch RagdollImpulse(float severity, PhysicsVec3 velocity, PhysicsVec3 forward, PhysicsVec3 up, PhysicsVec3 right, float leanDeg, CrashCause cause, in RagdollImpulseSettings s)
         {
@@ -304,14 +370,22 @@ namespace NoHesi.Core
         // ------------------------------------------------------------------ bike tumble
 
         /// <summary>
-        /// Angular velocity change for the bike at the moment of the crash: a loop-out keeps rotating backwards,
-        /// a high-side flips the bike about its forward axis to the outside of the corner, a low-side rolls it further
-        /// into the lean and spins the rear round, a collision pitches it nose-down over the obstacle.
+        /// Angular velocity change for the bike at the moment of the crash, about the axes of the crash's level frame
+        /// (pitch about the horizontal right, roll about the horizontal heading, yaw about world up): a loop-out keeps
+        /// rotating backwards and topples to one side, a high-side flips the bike about its heading to the outside of the
+        /// corner, a low-side rolls it further into the lean and spins the rear round, a collision pitches it nose-down
+        /// over the obstacle.
+        /// 'frontal01' scales the collision kick: 1 for a head-on hit of the bike itself, |cos(impact angle)| for an
+        /// oblique one, 0 when the bike was not hit at all (the rider's helmet clipped something and the riderless bike
+        /// simply carries on and falls over under physics). It is ignored for every other cause.
         /// </summary>
         public static BikeTumble BikeTumbleKick(CrashCause cause, float severity, float leanDeg)
-            => BikeTumbleKick(cause, severity, leanDeg, BikeTumbleSettings.Default);
+            => BikeTumbleKick(cause, severity, leanDeg, 1f, BikeTumbleSettings.Default);
 
         public static BikeTumble BikeTumbleKick(CrashCause cause, float severity, float leanDeg, in BikeTumbleSettings s)
+            => BikeTumbleKick(cause, severity, leanDeg, 1f, in s);
+
+        public static BikeTumble BikeTumbleKick(CrashCause cause, float severity, float leanDeg, float frontal01, in BikeTumbleSettings s)
         {
             float sev = MathUtil.Clamp01(severity);
             float leanSign = MathUtil.Abs(leanDeg) < 1f ? 1f : MathUtil.Sign(leanDeg);
@@ -327,10 +401,13 @@ namespace NoHesi.Core
                     k.YawRadS = leanSign * s.HighSideYaw;
                     break;
                 case CrashCause.Collision:
-                    k.PitchRadS = -(s.CollisionPitch + s.CollisionPitchPerSev * sev);
-                    k.RollRadS = leanSign * (s.CollisionRoll + s.CollisionRollPerSev * sev);
-                    k.YawRadS = leanSign * s.CollisionYaw;
-                    break;
+                    {
+                        float frontal = MathUtil.Clamp01(frontal01);
+                        k.PitchRadS = -(s.CollisionPitch + s.CollisionPitchPerSev * sev) * frontal;
+                        k.RollRadS = leanSign * (s.CollisionRoll + s.CollisionRollPerSev * sev) * frontal;
+                        k.YawRadS = leanSign * s.CollisionYaw * frontal;
+                        break;
+                    }
                 case CrashCause.Fall:
                     k.RollRadS = leanSign * (s.FallRoll + s.FallRollPerSev * sev);
                     break;

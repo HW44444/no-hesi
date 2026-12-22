@@ -15,7 +15,7 @@ namespace NoHesi.Tests.Scenes
 
         static ScenarioTelemetry Grounded(float speed, float lean = 0f, float pitch = 0f, float distance = 0f) => new ScenarioTelemetry
         {
-            SpeedMs = speed, LeanDeg = lean, PitchDeg = pitch, DistanceM = distance, FrontGrounded = true, RearGrounded = true, BalancePointDeg = 47f
+            SpeedMs = speed, LeanDeg = lean, PitchDeg = pitch, DistanceM = distance, FrontGrounded = true, BalancePointDeg = 47f
         };
 
         // ---------------------------------------------------------------- catalog
@@ -36,6 +36,19 @@ namespace NoHesi.Tests.Scenes
             Assert.IsTrue(ScenarioCatalog.Get(ScenarioKind.Collision120).NeedsWall);
             Assert.AreEqual(33.33f, ScenarioCatalog.Get(ScenarioKind.Collision120).StartSpeedMs, 0.01f);
             Assert.AreSame(ScenarioCatalog.All[0], ScenarioCatalog.Get((ScenarioKind)99), "out-of-range falls back to the first");
+        }
+
+        [Test]
+        public void Catalog_SteeringScenariosRunOnTheOpenArea_AndTheStraightLineOnesOnTheRoad()
+        {
+            // A held lean at 100 km/h leaves a 3-lane carriageway (5.4 m from the centre lane to its edge) in under 2 s.
+            foreach (var kind in new[] { ScenarioKind.Cornering100, ScenarioKind.CountersteerStep, ScenarioKind.MaxLean, ScenarioKind.LowSide })
+                Assert.IsTrue(ScenarioCatalog.Get(kind).NeedsOpenArea, kind + " needs the skid pad");
+            foreach (var kind in new[] { ScenarioKind.Acceleration0To100, ScenarioKind.Braking100To0, ScenarioKind.LowSpeedBalance, ScenarioKind.WetTraction,
+                         ScenarioKind.WheelieInitiation, ScenarioKind.BalanceHold, ScenarioKind.LoopOut, ScenarioKind.Collision120 })
+                Assert.IsFalse(ScenarioCatalog.Get(kind).NeedsOpenArea, kind + " stays on the straight");
+            // The wall is across the road: a scenario cannot need both.
+            foreach (var def in ScenarioCatalog.All) Assert.IsFalse(def.NeedsWall && def.NeedsOpenArea, def.Name);
         }
 
         // ---------------------------------------------------------------- lifecycle
@@ -213,6 +226,33 @@ namespace NoHesi.Tests.Scenes
             Assert.AreEqual(m.Thresholds.CorneringSettleS + m.Thresholds.CorneringHoldS, m.ElapsedS, 0.03f);
         }
 
+        [Test]
+        public void Cornering_SteadyLeanIsTheMeanOfTheWindowSamples_FromTheFirstOne()
+        {
+            // A lean that ramps linearly through the averaging window: the mean is the mid-window value, with no
+            // bias from dividing a sum of n samples by the time of n-1 steps, and no spike on the first sample.
+            var m = new ScenarioRunnerModel();
+            m.Start(ScenarioKind.Cornering100);
+            var th = m.Thresholds;
+            float windowStart = th.CorneringSettleS + th.CorneringHoldS - th.CorneringAverageWindowS;
+            float t = 0f, sum = 0f, firstInWindow = -1f;
+            int n = 0;
+            while (m.IsRunning)
+            {
+                t += Dt;   // the model's clock after this step
+                float lean = 20f + 5f * Math.Max(0f, t - windowStart);
+                m.Step(Grounded(27.78f, lean: lean), Dt);
+                if (m.Metrics.SteadyLeanDeg >= 0f)
+                {
+                    if (firstInWindow < 0f) { firstInWindow = m.Metrics.SteadyLeanDeg; Assert.AreEqual(lean, firstInWindow, 1e-3f, "the first sample is its own mean"); }
+                    sum += lean; n++;
+                    Assert.AreEqual(sum / n, m.Metrics.SteadyLeanDeg, 0.01f, "running mean after " + n + " samples");
+                }
+            }
+            Assert.Greater(n, 150, "about two seconds of samples");
+            Assert.AreEqual(25f, m.Metrics.SteadyLeanDeg, 0.1f, "20 deg rising 5 deg/s over 2 s averages 25 deg");
+        }
+
         // ---------------------------------------------------------------- countersteer
 
         [Test]
@@ -276,7 +316,7 @@ namespace NoHesi.Tests.Scenes
             m.Step(crashed, Dt);
             Assert.IsTrue(m.IsComplete);
             Assert.AreEqual(61f, m.Metrics.MaxLeanDeg, 1e-5f);
-            Assert.IsTrue(m.Result.Passed, "a crash past the pass angle still passes the max-lean measurement");
+            Assert.IsFalse(m.Result.Passed, "an angle reached by crashing (falling over, hitting something) is not a held lean");
             StringAssert.Contains("crashed", m.Result.Headline);
         }
 
@@ -471,6 +511,12 @@ namespace NoHesi.Tests.Scenes
             collide.ImpactSpeedMs = 33f;
             Assert.IsTrue(ScenarioRunnerModel.Evaluate(ScenarioKind.Collision120, collide, t));
             Assert.IsFalse(ScenarioRunnerModel.Evaluate((ScenarioKind)42, collide, t));
+            var lean = ScenarioMetrics.Empty; lean.MaxLeanDeg = 48f;
+            Assert.IsTrue(ScenarioRunnerModel.Evaluate(ScenarioKind.MaxLean, lean, t));
+            lean.Crashed = true;
+            Assert.IsFalse(ScenarioRunnerModel.Evaluate(ScenarioKind.MaxLean, lean, t), "max lean must be held, not crashed through");
+            lean.Crashed = false; lean.MaxLeanDeg = 39f;
+            Assert.IsFalse(ScenarioRunnerModel.Evaluate(ScenarioKind.MaxLean, lean, t));
         }
 
         [Test]
@@ -508,7 +554,6 @@ namespace NoHesi.Tests.Scenes
                         DistanceM = steps * 0.3f,
                         BalancePointDeg = (float)rng.NextDouble() * 60f,
                         FrontGrounded = rng.NextDouble() > 0.3,
-                        RearGrounded = true,
                         Crashed = steps > 4000 && rng.NextDouble() > 0.99
                     };
                     var input = m.Step(s, Dt);

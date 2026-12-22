@@ -2,7 +2,7 @@ namespace NoHesi.Core.Scenes
 {
     /// <summary>
     /// Slow orbit around a showcase target (main menu and shop backdrops). Produces the camera offset from the
-    /// target in a right-handed frame (x right, y up, z forward) and the look-at height. Frame-rate independent:
+    /// target in Unity's frame (x right, y up, z forward) and the look-at height. Frame-rate independent:
     /// the angle advances by DegreesPerSecond·dt and the height bobs sinusoidally with a fixed period.
     /// </summary>
     public sealed class OrbitCameraModel
@@ -11,7 +11,7 @@ namespace NoHesi.Core.Scenes
         public float RadiusM = 7.5f;
         /// <summary>Mean camera height above the target origin (m).</summary>
         public float HeightM = 2.0f;
-        /// <summary>Orbit rate (deg/s). Positive = anticlockwise seen from above.</summary>
+        /// <summary>Orbit rate (deg/s). Positive = clockwise seen from above in Unity's frame (the camera moves from +Z towards +X).</summary>
         public float DegreesPerSecond = 7f;
         /// <summary>Amplitude of the vertical bob (m).</summary>
         public float HeightBobM = 0.35f;

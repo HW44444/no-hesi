@@ -27,10 +27,7 @@ namespace NoHesi.Core.Scenes
         public float PitchRateDegS;
         public float DistanceM;          // odometer since the last reset
         public float BalancePointDeg;    // 0 = unknown
-        public float FrontSlip;
-        public float RearSlip;
         public bool FrontGrounded;
-        public bool RearGrounded;
         public bool Crashed;
         public bool LoopOut;             // the wheelie system raised a loop-out
     }
@@ -51,6 +48,11 @@ namespace NoHesi.Core.Scenes
         public bool NeedsWall;
         /// <summary>Distance of the wall ahead of the start pose (m).</summary>
         public float WallDistanceM;
+        /// <summary>
+        /// The script steers hard enough to leave a barriered carriageway within its measurement window (a held lean at
+        /// 100 km/h moves the bike 100 m sideways), so the runner starts it on the scene's open skid pad instead of the road.
+        /// </summary>
+        public bool NeedsOpenArea;
         /// <summary>One line describing the pass criterion (shown in the list).</summary>
         public string Target;
     }
@@ -63,15 +65,15 @@ namespace NoHesi.Core.Scenes
             new ScenarioDefinition { Kind = ScenarioKind.Acceleration0To100, Name = "Acceleration 0-100 km/h", Description = "Full throttle from standstill, rider forward, automatic gearbox.", StartSpeedMs = 0f, TimeoutS = 10f, Target = "2.6-3.6 s" },
             new ScenarioDefinition { Kind = ScenarioKind.Braking100To0, Name = "Braking 100-0 km/h", Description = "Both brakes from 100 km/h on dry asphalt, ABS on.", StartSpeedMs = 27.78f, TimeoutS = 12f, Target = "30-48 m" },
             new ScenarioDefinition { Kind = ScenarioKind.LowSpeedBalance, Name = "Low-speed balance", Description = "Hold 2 m/s for 10 s steering into the fall.", StartSpeedMs = 2f, TimeoutS = 10f, Target = "lean < 12 deg, no crash" },
-            new ScenarioDefinition { Kind = ScenarioKind.Cornering100, Name = "100 km/h cornering", Description = "Steer 0.6 held for 6 s at 100 km/h.", StartSpeedMs = 27.78f, TimeoutS = 7f, Target = "steady lean 15-50 deg" },
-            new ScenarioDefinition { Kind = ScenarioKind.CountersteerStep, Name = "Countersteer step", Description = "Steer step to +1 at 108 km/h: the bike must first roll the other way.", StartSpeedMs = 30f, TimeoutS = 2.5f, Target = "initial lean < -0.3 deg, then > +15 deg" },
-            new ScenarioDefinition { Kind = ScenarioKind.MaxLean, Name = "Max lean", Description = "Steer ramped to full over 4 s at 100 km/h.", StartSpeedMs = 27.78f, TimeoutS = 8f, Target = "max lean >= 40 deg" },
+            new ScenarioDefinition { Kind = ScenarioKind.Cornering100, Name = "100 km/h cornering", Description = "Steer 0.6 held for 6 s at 100 km/h.", StartSpeedMs = 27.78f, TimeoutS = 7f, NeedsOpenArea = true, Target = "steady lean 15-50 deg" },
+            new ScenarioDefinition { Kind = ScenarioKind.CountersteerStep, Name = "Countersteer step", Description = "Steer step to +1 at 108 km/h: the bike must first roll the other way.", StartSpeedMs = 30f, TimeoutS = 2.5f, NeedsOpenArea = true, Target = "initial lean < -0.3 deg, then > +15 deg" },
+            new ScenarioDefinition { Kind = ScenarioKind.MaxLean, Name = "Max lean", Description = "Steer ramped to full over 4 s at 100 km/h.", StartSpeedMs = 27.78f, TimeoutS = 8f, NeedsOpenArea = true, Target = "max lean >= 40 deg, no crash" },
             new ScenarioDefinition { Kind = ScenarioKind.WetTraction, Name = "Wet traction", Description = "Braking 100-0 km/h on a fully wet road (grip x0.62).", StartSpeedMs = 27.78f, TimeoutS = 14f, Wet = true, Target = ">= 40 m (longer than dry)" },
             new ScenarioDefinition { Kind = ScenarioKind.WheelieInitiation, Name = "Wheelie initiation", Description = "Weight back, full throttle in 1st from 8 m/s.", StartSpeedMs = 8f, TimeoutS = 6f, Target = "front lifts within 1.5 s" },
             new ScenarioDefinition { Kind = ScenarioKind.BalanceHold, Name = "Balance hold", Description = "Lift, then hold the wheelie below the balance point with throttle and rear brake for 8 s.", StartSpeedMs = 10f, TimeoutS = 9f, Target = "front up >= 3 s, no loop-out" },
             new ScenarioDefinition { Kind = ScenarioKind.LoopOut, Name = "Loop-out", Description = "Throttle held past the balance point with no brake.", StartSpeedMs = 8f, TimeoutS = 6f, Target = "loop-out crash within 5 s" },
             new ScenarioDefinition { Kind = ScenarioKind.Collision120, Name = "Collision at 120 km/h", Description = "Hold 120 km/h into a concrete wall.", StartSpeedMs = 33.33f, TimeoutS = 8f, NeedsWall = true, WallDistanceM = 150f, Target = "crash, impact >= 25 m/s" },
-            new ScenarioDefinition { Kind = ScenarioKind.LowSide, Name = "Low-side", Description = "Full steer plus front brake on a wet road at 90 km/h.", StartSpeedMs = 25f, TimeoutS = 6f, Wet = true, Target = "crash while leaned" }
+            new ScenarioDefinition { Kind = ScenarioKind.LowSide, Name = "Low-side", Description = "Full steer plus front brake on a wet road at 90 km/h.", StartSpeedMs = 25f, TimeoutS = 6f, Wet = true, NeedsOpenArea = true, Target = "crash while leaned" }
         };
 
         public static ScenarioDefinition[] All => all;

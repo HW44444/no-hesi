@@ -37,7 +37,7 @@ namespace NoHesi.Core.Scenes
         public int Count => entries.Length;
         public int LogCapacity => log.Length;
         public int LogCount => logCount;
-        /// <summary>Number of scenarios still waiting in the run-all queue (including the one in progress).</summary>
+        /// <summary>Number of scenarios still waiting in the queue. The one in progress is not counted: TryDequeue took it out.</summary>
         public int QueuedCount => queueCount - queueCursor;
         public bool QueueActive => queueCursor < queueCount;
 
