@@ -261,8 +261,8 @@ namespace NoHesi.Tests.PlayMode
             yield return BikeTestRig.SimulateSeconds(0.3f);
             Assert.AreSame(wheelie, GameServices.Get<WheelieSystem>());
             Assert.AreEqual(0f, wheelie.RiderWeightApplied, 1e-4f);
-            float neutralZ = bike.Body.centerOfMass.z;
-            float neutralY = bike.Body.centerOfMass.y;
+            float neutralZ = bike.CentreOfMassLocal.z;
+            float neutralY = bike.CentreOfMassLocal.y;
             input.Next = new RiderInput { RiderWeight = -1f };
             yield return BikeTestRig.SimulateSeconds(0.1f);
             Assert.Less(wheelie.RiderWeightApplied, -0.3f, "the rider starts moving at once");
@@ -273,8 +273,8 @@ namespace NoHesi.Tests.PlayMode
             float expectedY = -spec.riderWeightShiftHeightM * Mathf.Max(0.1f, spec.wheelieEase);
             Assert.AreEqual(expectedZ, bike.RiderOffset.z, 1e-3f, "offset range = spec × wheelieEase");
             Assert.AreEqual(expectedY, bike.RiderOffset.y, 1e-3f);
-            Assert.AreEqual(neutralZ + expectedZ, bike.Body.centerOfMass.z, 2e-3f, "the controller moves the CoM 1:1");
-            Assert.AreEqual(neutralY + expectedY, bike.Body.centerOfMass.y, 2e-3f);
+            Assert.AreEqual(neutralZ + expectedZ, bike.CentreOfMassLocal.z, 2e-3f, "the controller moves the CoM 1:1");
+            Assert.AreEqual(neutralY + expectedY, bike.CentreOfMassLocal.y, 2e-3f);
             Assert.Less(wheelie.BalanceAngleDeg, wheelie.Balance.BalanceAngleDeg(0f), "leaning back lowers the balance angle");
             Assert.AreEqual(wheelie.BalanceAngleDeg, bike.Telemetry.BalancePointDeg, 0.5f);
             Assert.AreEqual(wheelie.BalanceAngleDeg - bike.Telemetry.PitchDeg, bike.Telemetry.BalanceMarginDeg, 0.5f);

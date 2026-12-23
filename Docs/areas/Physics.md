@@ -13,7 +13,7 @@ and the controller is a thin applier.
 Input (IRiderInputSource.Read)
   -> road + weather     ONE road sample every `roadSampleInterval` steps: surface type, local wetness, bridge flag
   -> kinematics         speed along the horizontal heading; exact lean / pitch / heading rates
-  -> WeightTransferModel CoM (rider offset + hang-off), tuck -> CdA   -> Rigidbody.centerOfMass
+  -> WeightTransferModel CoM (rider offset + hang-off), tuck -> CdA   -> AddTorque (ShiftTorque; Rigidbody.centerOfMass stays as built)
   -> TireModel          mu per wheel -> WheelFrictionCurve    -> forward/sidewaysFriction; holdable lean
   -> EngineModel        rpm, clutch, gears, limiter, shift cut, TC -> rear WheelCollider.motorTorque (+ driveline inertia)
   -> AbsModel x2        slip-based brake modulation          -> WheelCollider.brakeTorque

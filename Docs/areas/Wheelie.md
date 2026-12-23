@@ -34,7 +34,7 @@ h = cgHeightM + y_rider − squat               y_rider = −riderWeightShiftHei
                                               squat   = rearSquatScale · (m·g − staticRearLoad) / rearSpringN   (≤ travel left)
 ```
 (`w` = rider weight −1 back .. +1 forward, `ease` = `spec.wheelieEase`; the rider offset is handed to
-`ApplyRiderOffset`, which the physics applies 1:1 to `Rigidbody.centerOfMass`.)
+`ApplyRiderOffset`, which the physics applies 1:1 to the combined centre of mass.)
 
 *Asymmetric reach* (design §6.4: +0.14 m forward, −0.16 m back): the tank and the bars stop the rider sooner than
 the seat does, so the spec carries two ranges. `riderWeightShiftForwardM` ≤ 0 means "same as back".

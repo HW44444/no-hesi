@@ -66,6 +66,10 @@ namespace NoHesi
         [Tooltip("Largest torque (Nm) used to spin a wheel up.")] public float spinUpMaxTorqueNm = 6000f;
         [Tooltip("The spin-up ends early once both wheels are within this fraction of the road speed.")] [Range(0.005f, 0.2f)] public float spinUpToleranceFraction = 0.03f;
 
+        [Header("Wheel contact guard (Unity 6)")]
+        [Tooltip("Unity 6 can stop a WheelCollider from touching the road after its Rigidbody is edited (mass, kinematic, collision mode, ...); switching the wheels off and on brings them back. That is always done after a reset or a mass change; with this on, the wheels are also checked against the road while riding and revived if they ever miss it.")] public bool guardWheelContact = true;
+        [Tooltip("Physics steps in a row a wheel must miss a road that is within its reach before it is revived.")] [Range(2, 50)] public int wheelGuardSteps = 5;
+
         [Header("Landing effects (applied by the crash system from design §7.6)")]
         [Tooltip("Peak steer jitter (deg) of a Hard/Slam landing; decays over the duration the crash system requests.")] public float landingJitterAmplitudeDeg = 4f;
         [Tooltip("Frequency (Hz) of the landing steer jitter.")] public float landingJitterHz = 9f;
@@ -106,6 +110,9 @@ namespace NoHesi
         RiderInput lastInput;
         MotorcycleTelemetry telemetry;
         Vector3 riderOffset;
+        Vector3 builtCentreOfMass, centreOfMassLocal;
+        bool wheelsNeedRefresh;
+        int missedRoadSteps, wheelGuardPause, wheelRevivals, startReportSteps;
         bool riderOffsetExternal;
         float pitchTorqueBuffer;
         bool crashed;
@@ -161,6 +168,11 @@ namespace NoHesi
         /// <summary>True once the run is over and the bike brings itself to a stop; the player's controls are ignored.</summary>
         public bool IsRideOver => rideOver;
         public float CurrentGripMultiplier => gripMultiplier;
+        /// <summary>Combined centre of mass of bike and rider right now (local metres). Rigidbody.centerOfMass stays where the
+        /// builder put it; the difference acts as a torque (WeightTransferModel.ShiftTorque).</summary>
+        public Vector3 CentreOfMassLocal => centreOfMassLocal;
+        /// <summary>How often the contact guard had to revive the wheels since the last reset (0 = never needed).</summary>
+        public int WheelRevivals => wheelRevivals;
         /// <summary>Weather grip multiplier at the bike's own position (a tunnel deck is drier than the open road).</summary>
         public float LocalWeatherGripMultiplier => localWeatherGrip;
         /// <summary>Engine inertia currently added to the rear wheel (kg·m²; 0 while the clutch slips or the option is off).</summary>
@@ -214,6 +226,7 @@ namespace NoHesi
         {
             if (body == null) return;
             MotorcycleBuilder.ApplyInertia(body, build, massKg);
+            wheelsNeedRefresh = true;                   // see RefreshWheels
         }
 
         /// <summary>Called by MotorcycleBuilder.Populate to hand over the created hierarchy.</summary>
@@ -222,6 +235,8 @@ namespace NoHesi
             body = rb; frontWheel = front; rearWheel = rear;
             riderAnchor = rider; headAnchor = head; chaseAnchor = chase;
             frontVisual = frontVis; rearVisual = rearVis;
+            builtCentreOfMass = centreOfMassLocal = rb.centerOfMass;
+            wheelsNeedRefresh = true;
         }
 
         void Awake()
@@ -281,6 +296,10 @@ namespace NoHesi
             rearWheel.motorTorque = 0f; rearWheel.brakeTorque = 0f;
             SetReflectedInertia(0f);                    // the spin-up works on the bare wheel
             drivelineAccel = 0f;
+            wheelsNeedRefresh = true;                   // the body was just edited: see RefreshWheels
+            missedRoadSteps = wheelGuardPause = wheelRevivals = 0;
+            startReportSteps = StartReportSteps;
+            centreOfMassLocal = builtCentreOfMass;
             stepsToRoadSample = 0;                      // sample the road under the new position on the next step
             spinUpStepsLeft = spinUpWheelsOnReset && Mathf.Abs(speedMs) > 0.5f ? Mathf.Max(1, spinUpMaxSteps) : 0;
 
@@ -348,7 +367,7 @@ namespace NoHesi
         {
             if (landingShedTimeLeftS <= 0f) { landingSpeedToShedMs = 0f; return; }
             float share = landingSpeedToShedMs * Mathf.Clamp01(dt / landingShedTimeLeftS);
-            body.AddForce(-heading * share, ForceMode.VelocityChange);
+            body.AddForceAtPosition(-heading * (share * body.mass / Mathf.Max(1e-4f, dt)), CentreOfMassWorld(), ForceMode.Force);
             landingSpeedToShedMs -= share;
             landingShedTimeLeftS -= dt;
         }
@@ -460,6 +479,7 @@ namespace NoHesi
             float dt = Time.fixedDeltaTime;
             if (dt <= 0f) return;
             SyncTuning();
+            if (wheelsNeedRefresh) RefreshWheels();
 
             // ---- 1. Input ----
             if (inputSource == null) inputSource = GameServices.Input;
@@ -529,6 +549,7 @@ namespace NoHesi
             frontGrounded = frontWheel.GetGroundHit(out frontHit);
             rearGrounded = rearWheel.GetGroundHit(out rearHit);
             bool anyGrounded = frontGrounded || rearGrounded;
+            GuardWheelContact(up, speed);
             float rearRadS = rearWheel.rpm * Units.RpmToRadS;
             // During the post-reset spin-up the wheels are still being brought up to the road speed; their slip is an
             // artefact of the reset, not of the riding, so the models and the telemetry see them as rolling.
@@ -558,7 +579,17 @@ namespace NoHesi
                 UseLateralShift = true,                             // the hang-off has one knob: lean.hangOffFraction
                 LateralShiftM = leanOut.LateralComShiftM,
             });
-            body.centerOfMass = new Vector3(weightOut.CenterOfMass.X, weightOut.CenterOfMass.Y, weightOut.CenterOfMass.Z);
+            // The Rigidbody's own centerOfMass is left alone: editing a Rigidbody while riding can make Unity 6 drop the
+            // wheels through the road. The torque below turns the bike exactly as a moved centre of mass would.
+            centreOfMassLocal = new Vector3(weightOut.CenterOfMass.X, weightOut.CenterOfMass.Y, weightOut.CenterOfMass.Z);
+            if (!crashed)
+            {
+                Vector3 shift = cachedTransform.TransformDirection(centreOfMassLocal - builtCentreOfMass);
+                Vector3 g = Physics.gravity;
+                var shiftTorque = WeightTransferModel.ShiftTorque(new PhysicsVec3(shift.x, shift.y, shift.z),
+                    new PhysicsVec3(accel.x, accel.y, accel.z), new PhysicsVec3(g.x, g.y, g.z), body.mass);
+                body.AddTorque(shiftTorque.X, shiftTorque.Y, shiftTorque.Z, ForceMode.Force);
+            }
 
             // ---- 6. Tyres ----
             tireModel.Step(speed, dt);
@@ -628,7 +659,7 @@ namespace NoHesi
                 float across = Vector3.Dot(airVelocity, right);
                 float vertical = Vector3.Dot(airVelocity, up);
                 lastDragForce = -0.5f * airDensity * vMag * (weightOut.CdA * (forward * along + up * vertical) + Mathf.Max(0f, sideCdA) * right * across);
-                body.AddForceAtPosition(lastDragForce, body.worldCenterOfMass + up * aeroCentreHeightOffsetM, ForceMode.Force);
+                body.AddForceAtPosition(lastDragForce, CentreOfMassWorld() + up * aeroCentreHeightOffsetM, ForceMode.Force);
             }
             else lastDragForce = Vector3.zero;
             lastLiftForce = Vector3.zero;
@@ -638,7 +669,7 @@ namespace NoHesi
                 // steadies the front and makes wheelies harder at speed only through the real moment balance.
                 float along = Vector3.Dot(airVelocity, forward);
                 lastLiftForce = up * (0.5f * airDensity * spec.liftCoefficient * along * Mathf.Abs(along));
-                Vector3 liftPoint = body.worldCenterOfMass + forward * (liftPointWheelbaseFraction * Mathf.Max(0.5f, spec.wheelbaseM) * (1f - Mathf.Clamp01(spec.cgRearFraction)));
+                Vector3 liftPoint = CentreOfMassWorld() + forward * (liftPointWheelbaseFraction * Mathf.Max(0.5f, spec.wheelbaseM) * (1f - Mathf.Clamp01(spec.cgRearFraction)));
                 body.AddForceAtPosition(lastLiftForce, liftPoint, ForceMode.Force);
             }
             if (rollingResistance && anyGrounded)
@@ -646,7 +677,7 @@ namespace NoHesi
                 float fade = Mathf.Clamp01(Mathf.Abs(speed) / Mathf.Max(0.05f, rollingResistanceFadeMs));
                 float groundedFraction = (frontGrounded ? 0.5f : 0f) + (rearGrounded ? 0.5f : 0f);
                 float rr = spec.rollingResistance * spec.TotalMassKg * MathUtil.Gravity * fade * groundedFraction;
-                body.AddForce(-heading * (Mathf.Sign(speed) * rr), ForceMode.Force);
+                body.AddForceAtPosition(-heading * (Mathf.Sign(speed) * rr), CentreOfMassWorld(), ForceMode.Force);
             }
 
             if (!crashed && landingShedTimeLeftS > 0f) ShedLandingSpeed(heading, dt);
@@ -698,6 +729,54 @@ namespace NoHesi
             telemetry.AltitudeM = cachedTransform.position.y;
 
             TelemetryUpdated?.Invoke(telemetry);
+        }
+
+        /// <summary>World position of the combined centre of mass, rider shift included.</summary>
+        Vector3 CentreOfMassWorld() => body.worldCenterOfMass + cachedTransform.TransformDirection(centreOfMassLocal - builtCentreOfMass);
+
+        const int StartReportSteps = 100;       // one second of riding
+        const float ProbeAboveM = 0.6f, ProbeMarginM = 0.03f;
+
+        /// <summary>
+        /// Switches both wheels off and on, which makes the engine set them up again. In Unity 6 editing the Rigidbody
+        /// under a WheelCollider (mass, isKinematic, collision mode, child bodies) can leave the wheel without any contact with
+        /// the road, so this runs before the first physics step after such an edit. The wheels come back at rest.
+        /// </summary>
+        void RefreshWheels()
+        {
+            wheelsNeedRefresh = false;
+            frontWheel.enabled = false;
+            rearWheel.enabled = false;
+            frontWheel.enabled = true;
+            rearWheel.enabled = true;
+            MotorcycleBuilder.ConfigureSubsteps(rearWheel, build);
+        }
+
+        /// <summary>Revives the wheels when one of them has been missing a road within its reach for several steps, and
+        /// writes one line about the start of the ride to the Console.</summary>
+        void GuardWheelContact(Vector3 up, float speed)
+        {
+            if (startReportSteps > 0 && --startReportSteps == 0 && !crashed)
+                Debug.Log($"[No Hesi] Bike check: front wheel on road {frontGrounded}, rear wheel on road {rearGrounded}, height {cachedTransform.position.y:0.00} m, speed {Units.MsToKmh(speed):0} km/h, wheels revived {wheelRevivals} times, Unity {Application.unityVersion}");
+            if (!guardWheelContact || crashed) { missedRoadSteps = 0; return; }
+            if (wheelGuardPause > 0) { wheelGuardPause--; return; }
+            bool missed = (!frontGrounded && RoadWithinReach(frontWheel, up)) || (!rearGrounded && RoadWithinReach(rearWheel, up));
+            missedRoadSteps = missed ? missedRoadSteps + 1 : 0;
+            if (missedRoadSteps < Mathf.Max(2, wheelGuardSteps)) return;
+            missedRoadSteps = 0;
+            wheelGuardPause = 2 * Mathf.Max(2, wheelGuardSteps);
+            wheelRevivals++;
+            if (wheelRevivals <= 3)
+                Debug.LogWarning($"[No Hesi] A wheel stopped touching the road (front {frontGrounded}, rear {rearGrounded}, height {cachedTransform.position.y:0.00} m); restarting the wheels.");
+            wheelsNeedRefresh = true;
+            if (spinUpWheelsOnReset && Mathf.Abs(speed) > 0.5f) spinUpStepsLeft = Mathf.Max(1, spinUpMaxSteps);
+        }
+
+        /// <summary>True when the road surface is clearly within the wheel's suspension reach (or above the wheel, once it has sunk).</summary>
+        static bool RoadWithinReach(WheelCollider wheel, Vector3 up)
+        {
+            float reach = ProbeAboveM + wheel.radius + wheel.suspensionDistance - ProbeMarginM;
+            return Physics.Raycast(wheel.transform.position + up * ProbeAboveM, -up, reach, Layers.Mask(Layers.Road), QueryTriggerInteraction.Ignore);
         }
 
         void UpdateRiderOffsetFromInput(float riderWeight, float dt)
@@ -856,7 +935,7 @@ namespace NoHesi
         void OnDrawGizmos()
         {
             if (!drawGizmos || body == null) return;
-            Vector3 com = body.worldCenterOfMass;
+            Vector3 com = body.worldCenterOfMass + body.transform.TransformDirection(centreOfMassLocal - builtCentreOfMass);
             Gizmos.color = Color.yellow;
             Gizmos.DrawSphere(com, 0.06f);
             // Lean target: a line tilted by the target lean in the bike's right/up plane.

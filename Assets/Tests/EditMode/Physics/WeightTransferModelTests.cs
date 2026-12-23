@@ -127,5 +127,35 @@ namespace NoHesi.Tests.Physics
             var withRider = m.Compute(new WeightTransferModel.Input { LeanDeg = 40f, UseLateralShift = true, LateralShiftM = 0f, RiderOffset = new PhysicsVec3(-0.05f, 0f, 0f) });
             Assert.AreEqual(-0.05f, withRider.CenterOfMass.X, 1e-6f, "the rider offset still adds");
         }
+
+        static PhysicsVec3 Cross(PhysicsVec3 a, PhysicsVec3 b) => new PhysicsVec3(a.Y * b.Z - a.Z * b.Y, a.Z * b.X - a.X * b.Z, a.X * b.Y - a.Y * b.X);
+
+        [Test]
+        public void ShiftTorque_TurnsAFixedCentreBodyLikeOneWhoseCentreHasMoved()
+        {
+            const float mass = 276f;
+            var g = new PhysicsVec3(0f, -9.81f, 0f);
+            var shift = new PhysicsVec3(0.03f, -0.04f, -0.2f);
+            // Rear and front contact forces (drive, side grip, load), points measured from the fixed centre.
+            var rRear = new PhysicsVec3(0f, -0.62f, -0.7f); var fRear = new PhysicsVec3(150f, 2300f, 1500f);
+            var rFront = new PhysicsVec3(0f, -0.62f, 0.73f); var fFront = new PhysicsVec3(-90f, 700f, -40f);
+            var accel = (fRear + fFront) * (1f / mass) + g;
+            var expected = Cross(rRear - shift, fRear) + Cross(rFront - shift, fFront);
+            var actual = Cross(rRear, fRear) + Cross(rFront, fFront) + WeightTransferModel.ShiftTorque(shift, accel, g, mass);
+            Assert.AreEqual(0f, (expected - actual).Magnitude, 0.05f, "expected " + expected + " got " + actual);
+        }
+
+        [Test]
+        public void ShiftTorque_WeightBackLiftsTheNose_NothingInFreeFall_AndImpactsAreCapped()
+        {
+            var g = new PhysicsVec3(0f, -9.81f, 0f);
+            var back = new PhysicsVec3(0f, 0f, -0.2f);
+            var rest = WeightTransferModel.ShiftTorque(back, PhysicsVec3.Zero, g, 276f);
+            Assert.AreEqual(-0.2f * 276f * 9.81f, rest.X, 0.1f, "-X is nose up in Unity's axes");
+            Assert.AreEqual(0f, WeightTransferModel.ShiftTorque(back, g, g, 276f).Magnitude, 1e-3f, "in free fall a shifted centre feels nothing");
+            float cap = 0.2f * 276f * WeightTransferModel.MaxShiftAccel;
+            Assert.LessOrEqual(WeightTransferModel.ShiftTorque(back, new PhysicsVec3(0f, 5000f, 0f), g, 276f).Magnitude, cap * 1.001f, "an impact spike is capped");
+            Assert.AreEqual(rest.X, WeightTransferModel.ShiftTorque(back, new PhysicsVec3(0f, float.NaN, 0f), g, 276f).X, 0.1f, "a bad sample never reaches the bike");
+        }
     }
 }

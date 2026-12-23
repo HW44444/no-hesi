@@ -133,7 +133,7 @@ namespace NoHesi
                 spec.frontTravelM, spec.frontSpringN, spec.frontDamperNs, spec.frontWheelMassKg, staticFront, spec.frontTireStiffness);
             var rear = CreateWheel(root, "RearWheel", new Vector3(0f, 0f, -wb * 0.5f), spec, s, r,
                 spec.rearTravelM, spec.rearSpringN, spec.rearDamperNs, spec.rearWheelMassKg, staticRear, spec.rearTireStiffness);
-            rear.ConfigureVehicleSubsteps(s.substepSpeedThreshold, s.substepsBelowThreshold, s.substepsAboveThreshold);
+            ConfigureSubsteps(rear, s);
 
             // ---- Anchors ----
             var riderAnchor = Anchor(root, "RiderAnchor", new Vector3(0f, spec.seatHeightM, 0f) + s.riderAnchorOffset);
@@ -183,6 +183,13 @@ namespace NoHesi
             float scale = mass / 275f;
             rb.inertiaTensorRotation = Quaternion.identity;
             rb.inertiaTensor = new Vector3(Mathf.Max(0.1f, s.pitchInertia), Mathf.Max(0.1f, s.yawInertia), Mathf.Max(0.1f, s.rollInertia)) * scale;
+        }
+
+        /// <summary>Sub-stepping of the whole vehicle (one call on any wheel); needed again after the wheels were switched off and on.</summary>
+        internal static void ConfigureSubsteps(WheelCollider wheel, BuildSettings s)
+        {
+            if (s == null) s = new BuildSettings();
+            wheel.ConfigureVehicleSubsteps(s.substepSpeedThreshold, s.substepsBelowThreshold, s.substepsAboveThreshold);
         }
 
         static WheelCollider CreateWheel(Transform root, string name, Vector3 axlePosOnGround, BikeSpec spec, BuildSettings s, float radius,

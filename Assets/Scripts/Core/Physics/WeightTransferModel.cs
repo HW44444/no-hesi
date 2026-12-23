@@ -91,6 +91,23 @@ namespace NoHesi.Core
             return MathUtil.Lerp(auto, MathUtil.Clamp01(s.WeightBackTuckFraction), MathUtil.Clamp01(-riderWeight));
         }
 
+        /// <summary>Largest contact acceleration (m/s²) ShiftTorque follows; anything above is an impact, not riding.</summary>
+        public const float MaxShiftAccel = 40f;
+
+        /// <summary>
+        /// The torque (world axes, Nm) that makes a rigid body with a FIXED centre of mass turn as if that centre were
+        /// displaced by 'shift' (world axes, m). Every contact force F at r turns the shifted body by (r − shift) × F, so
+        /// the difference is −shift × ΣF, and ΣF without gravity is mass·(accel − gravity): shift × mass·(gravity − accel).
+        /// </summary>
+        public static PhysicsVec3 ShiftTorque(PhysicsVec3 shift, PhysicsVec3 accel, PhysicsVec3 gravity, float massKg)
+        {
+            PhysicsVec3 f = gravity - accel;
+            float m = f.Magnitude;
+            if (!(m <= MaxShiftAccel)) f = m > MaxShiftAccel && m < float.PositiveInfinity ? f * (MaxShiftAccel / m) : gravity;
+            f = f * massKg;
+            return new PhysicsVec3(shift.Y * f.Z - shift.Z * f.Y, shift.Z * f.X - shift.X * f.Z, shift.X * f.Y - shift.Y * f.X);
+        }
+
         public Output Compute(in Input i)
         {
             var o = new Output();

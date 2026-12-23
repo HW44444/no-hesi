@@ -559,10 +559,10 @@ namespace NoHesi.Tests.PlayMode
             bike.TelemetryUpdated += t => events++;
             yield return BikeTestRig.SimulateSeconds(0.5f);
             Assert.GreaterOrEqual(events, 45, "TelemetryUpdated should fire once per physics step");
-            float neutralZ = bike.Body.centerOfMass.z;
+            float neutralZ = bike.CentreOfMassLocal.z;
             bike.ApplyRiderOffset(new Vector3(0f, -0.05f, -0.2f));
             yield return BikeTestRig.SimulateSeconds(0.05f);
-            Assert.AreEqual(neutralZ - 0.2f, bike.Body.centerOfMass.z, 1e-3f, "ApplyRiderOffset moves the centre of mass 1:1");
+            Assert.AreEqual(neutralZ - 0.2f, bike.CentreOfMassLocal.z, 1e-3f, "ApplyRiderOffset moves the centre of mass 1:1");
             float maxPitchRate = float.MinValue;
             yield return BikeTestRig.SimulateSeconds(0.08f, t =>
             {
@@ -735,6 +735,23 @@ namespace NoHesi.Tests.PlayMode
                 bike = null;
                 yield return null;
             }
+        }
+
+        [UnityTest]
+        public IEnumerator Wheels_StayOnTheRoad_AfterAResetAMassChangeAndARiderShift()
+        {
+            // Unity 6 can drop WheelColliders through the ground after an edit of their Rigidbody.
+            Spawn(16.7f);
+            Vector3 builtCentre = bike.Body.centerOfMass;
+            bike.SetBodyMass(bike.Spec.TotalMassKg);                 // what the crash system does when a run starts
+            yield return BikeTestRig.SimulateSeconds(1f, t => { input.Next = new RiderInput { Throttle = 0.15f, RiderWeight = -0.3f }; return true; });
+            Assert.IsTrue(bike.Telemetry.FrontGrounded && bike.Telemetry.RearGrounded, "both wheels touch the road");
+            Assert.Greater(bike.transform.position.y, -0.1f, "the bike rides on the road, not in it");
+            Assert.AreEqual(0, bike.WheelRevivals, "the contact guard was not needed");
+            Assert.AreEqual(0f, (bike.Body.centerOfMass - builtCentre).magnitude, 1e-5f, "riding never edits the Rigidbody's centre of mass");
+            bike.SetBodyMass(bike.Spec.massKg);
+            yield return BikeTestRig.SimulateSeconds(0.5f, t => { input.Next = new RiderInput { Throttle = 0.15f }; return true; });
+            Assert.IsTrue(bike.Telemetry.FrontGrounded && bike.Telemetry.RearGrounded, "and still do after a mass change on the move");
         }
     }
 }

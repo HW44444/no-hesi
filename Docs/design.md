@@ -252,7 +252,7 @@ A gentle crosswind (0–4 m/s lateral force equivalent) on bridges and elevated 
 The bike is a Unity `Rigidbody` with two `WheelCollider`s (front, rear) that provide suspension and longitudinal/lateral tyre friction. On top of this, custom forces and torques are applied every `FixedUpdate` (physics step 1/100 s as fixed by `Docs/architecture.md` §3, interpolation on):
 
 1. **Lean torque** about the bike's longitudinal axis, driving the actual lean toward a target lean computed by Core (`LeanModel`).
-2. **Centre-of-mass shift** (`Rigidbody.centerOfMass`) for rider position and lean.
+2. **Centre-of-mass shift** for rider position and lean, applied as the equivalent torque (§6.4).
 3. **Progressive self-righting** torque that grows with lean error and with speed.
 4. **Tyre grip scaling** applied through `WheelFrictionCurve` stiffness values computed by Core (`TyreGripModel`) from lean, load, slip and wetness.
 5. **Aerodynamic drag and downforce** as a force at the aero centre.
@@ -293,7 +293,7 @@ At speed, a real rider initiates a left turn by briefly pushing the left bar (st
 
 ### 6.4 Weight transfer and centre of mass
 
-The bike's `centerOfMass` is updated every step:
+The combined centre of mass is updated every step. `Rigidbody.centerOfMass` itself keeps the value it was built with, because in Unity 6 editing a Rigidbody under WheelColliders can drop the wheels through the road; the difference is applied as the torque `shift × m·(g − a)`, which turns the bike the same way:
 
 ```
 com = com_bike + riderMassFraction · (riderOffset_neutral + weightInput · riderShift)
